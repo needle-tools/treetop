@@ -249,6 +249,7 @@
   export let onMessagesEnter: () => void = () => {};
   export let onMessagesLeave: () => void = () => {};
   export let onMessagesWheel: (e: WheelEvent) => void = () => {};
+  export let onMessagesKeyDown: (e: KeyboardEvent) => void = () => {};
   export let onMessagesPointerDown: () => void = () => {};
   export let onMessagesPointerUp: () => void = () => {};
   export let onMessagesScroll: () => void = () => {};
@@ -3672,6 +3673,7 @@
                           {/if}
                         {/if}
 {/snippet}
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions (Observe native scroll keys without changing the transcript's list semantics.) -->
 <ul
   class="messages"
   class:terminal-transcript={transcriptSurface === "terminal"}
@@ -3680,6 +3682,7 @@
   on:mouseleave={onMessagesLeave}
   on:wheel|capture={handOffNestedWheel}
   on:wheel={onMessagesWheel}
+  on:keydown={onMessagesKeyDown}
   on:pointerdown={onMessagesPointerDown}
   on:pointerup={onMessagesPointerUp}
   on:pointercancel={onMessagesPointerUp}

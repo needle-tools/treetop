@@ -641,6 +641,9 @@
   function onMessagesWheel(ev: WheelEvent): void {
     sessionScroll.onWheel(ev);
   }
+  function onMessagesKeyDown(ev: KeyboardEvent): void {
+    sessionScroll.onKeyDown(ev);
+  }
   function onMessagesPointerDown(): void {
     sessionScroll.onPointerDown();
   }
@@ -6587,6 +6590,7 @@
       {onMessagesEnter}
       {onMessagesLeave}
       {onMessagesWheel}
+      {onMessagesKeyDown}
       {onMessagesPointerDown}
       {onMessagesPointerUp}
       {onMessagesScroll}

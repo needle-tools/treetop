@@ -56,7 +56,7 @@ export interface PausedSessionReaderAnchor {
   key: string;
   offsetTop: number;
   scrollTop: number;
-  duringWheel: boolean;
+  duringScrollInput: boolean;
   pauseSeq: number;
 }
 
@@ -115,9 +115,11 @@ export class SessionScrollController {
   private layoutObserver: ResizeObserver | null = null;
   private viewportObserver: ResizeObserver | null = null;
   private rowObserver: MutationObserver | null = null;
+  private rowLayoutPending = false;
   private cursorSettled = false;
   private pointerScrollIntent = false;
   private wheelFrame: object | null = null;
+  private keyboardFrame: object | null = null;
   private settleTimer: ReturnType<typeof setTimeout> | null = null;
   private pausedLiveWorkBodyKeys = new Set<string>();
   private readonly observedLiveWorkBodies = new WeakMap<
@@ -212,8 +214,10 @@ export class SessionScrollController {
     this.viewportObserver = null;
     this.rowObserver?.disconnect();
     this.rowObserver = null;
+    this.rowLayoutPending = false;
     this.pointerScrollIntent = false;
     this.wheelFrame = null;
+    this.keyboardFrame = null;
     const previous = this.el;
     if (previous && this.renderedOnce) this.saveMemory(previous);
     // Persist pending follow intent first, then retire work owned by the old
@@ -262,7 +266,16 @@ export class SessionScrollController {
         }
       };
       syncRows();
-      this.rowObserver = new MutationObserver(syncRows);
+      this.rowObserver = new MutationObserver(() => {
+        syncRows();
+        // Replacing an optimistic row can briefly clamp native scrolling even
+        // when its replacement leaves the final content height unchanged.
+        // Keep this distinct from a reader's same-height native scroll.
+        if (!this.paused) {
+          this.rowLayoutPending = true;
+          if (this.pendingTailFollowSeq === 0) this.scheduleTailFollow();
+        }
+      });
       this.rowObserver.observe(next, { childList: true });
     }
     if (this.restoreMemory(next)) return;
@@ -278,6 +291,7 @@ export class SessionScrollController {
   }
 
   reset(): void {
+    this.rowLayoutPending = false;
     this.pendingMemoryRestore = null;
     this.tailFollowSeq += 1;
     this.pendingTailFollowSeq = 0;
@@ -291,6 +305,7 @@ export class SessionScrollController {
     this.followExactEnd = false;
     this.pointerScrollIntent = false;
     this.wheelFrame = null;
+    this.keyboardFrame = null;
     this.observedScrollHeight = this.el?.scrollHeight ?? 0;
     this.observedClientHeight = this.el?.clientHeight ?? 0;
     this.observedScrollTop = this.el?.scrollTop ?? 0;
@@ -300,6 +315,7 @@ export class SessionScrollController {
   }
 
   dispose(): void {
+    this.rowLayoutPending = false;
     this.rowObserver?.disconnect();
     this.rowObserver = null;
     this.viewportObserver?.disconnect();
@@ -311,6 +327,7 @@ export class SessionScrollController {
     this.pendingTailFollowShouldStick = false;
     this.readerRestoreSeq += 1;
     this.wheelFrame = null;
+    this.keyboardFrame = null;
     this.pauseSeq += 1;
     this.el = null;
     this.layoutObserver?.disconnect();
@@ -390,6 +407,29 @@ export class SessionScrollController {
     this.pointerScrollIntent = false;
   }
 
+  onKeyDown(event: KeyboardEvent): void {
+    if (event.defaultPrevented || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
+    const target = event.target as HTMLElement | null;
+    if (target?.isContentEditable || target?.closest?.("input, textarea, select")) return;
+    // Space activates these controls instead of scrolling their transcript.
+    if (event.key === " " && target?.closest?.("button, summary, [role=button]")) return;
+    const upward = event.key === "ArrowUp" || event.key === "PageUp" || event.key === "Home" ||
+      (event.key === " " && event.shiftKey);
+    const downward = event.key === "ArrowDown" || event.key === "PageDown" || event.key === "End" ||
+      (event.key === " " && !event.shiftKey);
+    if (!upward && !downward) return;
+    if (!this.keyboardFrame) {
+      const frame = this.keyboardFrame = {};
+      this.scheduler.nextFrame(() => {
+        if (this.keyboardFrame === frame) this.keyboardFrame = null;
+      });
+    }
+    if (upward) {
+      this.pauseSeq += 1;
+      this.setPaused(true);
+    }
+  }
+
   onScroll(): void {
     // A tail update can replace a tall live-work row with a short completed
     // summary before adding the next turn. The browser clamps scrollTop and
@@ -398,6 +438,7 @@ export class SessionScrollController {
     // turns. Explicit wheel intent still updates pause state in onWheel.
     const stableUpwardScroll =
       !!this.el &&
+      !this.rowLayoutPending &&
       this.el.scrollHeight === this.observedScrollHeight &&
       this.el.clientHeight === this.observedClientHeight &&
       this.el.scrollTop < this.observedScrollTop;
@@ -409,6 +450,7 @@ export class SessionScrollController {
       this.pendingTailFollowSeq !== 0 &&
       !this.paused &&
       !this.pointerScrollIntent &&
+      !this.keyboardFrame &&
       !stableUpwardScroll
     ) {
       if (
@@ -419,10 +461,10 @@ export class SessionScrollController {
       }
       return;
     }
-    if (!this.paused && !this.pointerScrollIntent) {
+    if (!this.paused && !this.pointerScrollIntent && !this.keyboardFrame) {
       const el = this.el;
       const layoutChanged =
-        !!el && (el.scrollHeight !== this.observedScrollHeight || el.clientHeight !== this.observedClientHeight);
+        !!el && (this.rowLayoutPending || el.scrollHeight !== this.observedScrollHeight || el.clientHeight !== this.observedClientHeight);
       if (el) {
         this.observedScrollHeight = el.scrollHeight;
         this.observedClientHeight = el.clientHeight;
@@ -445,7 +487,7 @@ export class SessionScrollController {
     // A pointer drag is explicit reader intent. A bare `scroll` is reader
     // intent when geometry stayed stable; the branch above already retained
     // follow for native scroll anchoring caused by a content-height change.
-    if (this.pointerScrollIntent) this.pauseSeq += 1;
+    if (this.pointerScrollIntent || this.keyboardFrame) this.pauseSeq += 1;
     if (this.el) {
       // A small upward gesture is still reader intent, even while it remains
       // inside the end tolerance. Only movement back toward the tail may
@@ -474,6 +516,7 @@ export class SessionScrollController {
       !this.paused &&
       !this.pausedLiveWorkBodyKeys.has(workKey) &&
       !this.pointerScrollIntent &&
+      !this.keyboardFrame &&
       (current.scrollHeight !== previous.scrollHeight ||
         current.clientHeight !== previous.clientHeight)
     ) {
@@ -503,7 +546,7 @@ export class SessionScrollController {
     return anchor
       ? {
           el: this.el, ...anchor, scrollTop: this.el.scrollTop,
-          duringWheel: this.wheelFrame !== null, pauseSeq: this.pauseSeq,
+          duringScrollInput: this.wheelFrame !== null || this.keyboardFrame !== null, pauseSeq: this.pauseSeq,
         }
       : undefined;
   }
@@ -526,14 +569,14 @@ export class SessionScrollController {
       const scrollerTop = anchor.el.getBoundingClientRect().top;
       const nextOffsetTop = target.getBoundingClientRect().top - scrollerTop;
       const delta = nextOffsetTop - anchor.offsetTop;
-      // A render can capture after wheel dispatch but before native scrolling.
+      // A render can capture after input dispatch but before native scrolling.
       // If only scrolling moved this row, it needs no layout correction. Undoing
       // that movement would pull a reader back to the pre-gesture position.
       const scrollDelta = anchor.el.scrollTop - anchor.scrollTop;
-      // A wheel owns its native movement even if streamed layout changed in
+      // Scroll input owns its native movement even if streamed layout changed in
       // the same frame. The capture retains that ownership after the frame
       // marker expires and before the browser dispatches its scroll event.
-      if (anchor.duringWheel && scrollDelta !== 0) return;
+      if (anchor.duringScrollInput && scrollDelta !== 0) return;
       if (scrollDelta !== 0 && Math.abs(delta + scrollDelta) < 0.5) return;
       if (Math.abs(delta) >= 0.5) anchor.el.scrollTop += delta;
       this.recordProgrammaticScroll();
@@ -602,6 +645,11 @@ export class SessionScrollController {
         !selecting &&
         (this.followExactEnd ||
           this.liveWorkDelta(el) !== undefined ||
+          (this.rowLayoutPending && isNearVisualScrollEnd({
+            scrollHeight: this.observedScrollHeight,
+            scrollTop: this.observedScrollTop,
+            clientHeight: this.observedClientHeight,
+          }, VISUAL_TAIL_FOLLOW_NEAR_PX)) ||
           el.clientHeight !== this.observedClientHeight)) ||
       shouldFollowVisualTail({
         force,
@@ -641,6 +689,7 @@ export class SessionScrollController {
           this.pendingTailFollowSeq = 0;
           this.pendingTailFollowForced = false;
           this.pendingTailFollowShouldStick = false;
+          this.rowLayoutPending = false;
           this.syncActive();
         });
       });
@@ -693,6 +742,7 @@ export class SessionScrollController {
     this.observedScrollHeight = el.scrollHeight;
     this.observedClientHeight = el.clientHeight;
     this.observedScrollTop = el.scrollTop;
+    this.rowLayoutPending = false;
     this.syncActive(el);
   }
 
@@ -752,6 +802,7 @@ export class SessionScrollController {
       userHeight: user.height,
       userBottom: user.bottom,
       workTop: work.top,
+      workHeight: work.height,
     });
   }
 

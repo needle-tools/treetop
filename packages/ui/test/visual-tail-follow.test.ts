@@ -39,6 +39,7 @@ describe("visual transcript tail following", () => {
         userHeight: 80,
         userBottom: 390,
         workTop: 430,
+        workHeight: 300,
       }),
     ).toBe(242);
 
@@ -49,8 +50,16 @@ describe("visual transcript tail following", () => {
         userHeight: 40,
         userBottom: 400,
         workTop: 430,
+        workHeight: 300,
       }),
     ).toBe(266);
+  });
+  it.each([
+    { workHeight: 268, expectedDelta: 270 },
+    { workHeight: 400, expectedDelta: 330 },
+  ])("caps the user-tail reservation to the space left by live work ($workHeight)", ({ workHeight, expectedDelta }) => {
+    expect(liveWorkScrollDelta({ viewportTop: 100, viewportHeight: 328,
+      userHeight: 300, userBottom: 400, workTop: 430, workHeight })).toBe(expectedDelta);
   });
   it("anchors a paused reader to the nested row nearest the viewport, not its rebuilt work container", () => {
     expect(

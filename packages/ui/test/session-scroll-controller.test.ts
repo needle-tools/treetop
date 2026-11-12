@@ -128,13 +128,118 @@ function fakeLiveWorkScroller(opts: { zen?: boolean } = {}): {
 }
 
 describe("session scroll controller", () => {
-  test("reset retires wheel ownership before a later layout-only correction", () => {
+  test.each(["ArrowUp", "PageUp", "Home", " "])("%s preserves upward keyboard intent through a pending layout correction", (key) => {
+    const scheduler = new ManualScheduler();
+    const scroller = fakeScroller(() => 220);
+    const controller = createSessionScrollController({ scheduler });
+    controller.setElement(scroller);
+    controller.updateTail("initial");
+    scheduler.flush();
+    scroller.scrollTop = 700;
+    controller.recordProgrammaticScroll();
+    controller.updateTail("replacement-row");
+    controller.onKeyDown({ key, shiftKey: key === " " } as KeyboardEvent);
+    expect(controller.isPaused).toBe(true);
+    Object.assign(scroller, { scrollHeight: 1220, scrollTop: 620 });
+    controller.onScroll();
+    scheduler.flush();
+    expect(scroller.scrollTop).toBe(620);
+    expect(controller.isPaused).toBe(true);
+    controller.dispose();
+  });
+
+  test.each(["ArrowDown", "PageDown", "End", " "])("%s lets native downward movement win over a pending layout correction", (key) => {
+    const scheduler = new ManualScheduler();
+    const scroller = fakeScroller(() => 220);
+    const controller = createSessionScrollController({ scheduler });
+    controller.setElement(scroller);
+    controller.updateTail("initial");
+    scheduler.flush();
+    scroller.scrollTop = 700;
+    controller.recordProgrammaticScroll();
+    controller.updateTail("growing-row");
+    controller.onKeyDown({ key } as KeyboardEvent);
+    Object.assign(scroller, { scrollHeight: 1500, scrollTop: 780 });
+    controller.onScroll();
+    scheduler.flush();
+    expect(scroller.scrollTop).toBe(780);
+    expect(controller.isPaused).toBe(true);
+    controller.dispose();
+  });
+
+  test("a downward key that cannot move preserves a pending output correction", () => {
+    const scheduler = new ManualScheduler();
+    const scroller = fakeScroller(() => 220);
+    const controller = createSessionScrollController({ scheduler });
+    controller.setElement(scroller);
+    controller.updateTail("initial");
+    scheduler.flush();
+    scroller.scrollTop = 700;
+    controller.recordProgrammaticScroll();
+    controller.updateTail("next-output");
+    controller.onKeyDown({ key: "PageDown" } as KeyboardEvent);
+    // Input reaches the old bottom before the queued output expands it.
+    Object.assign(scroller, { scrollHeight: 1500 });
+    scheduler.flush();
+    expect(scroller.scrollTop).toBe(scroller.scrollHeight);
+    expect(controller.isPaused).toBe(false);
+    controller.dispose();
+  });
+
+  test.each([
+    { defaultPrevented: true }, { isComposing: true }, { metaKey: true },
+    { ctrlKey: true }, { altKey: true }, { key: "Enter" },
+    { target: { isContentEditable: true } },
+    { target: { closest: () => ({ tagName: "TEXTAREA" }) } },
+    { key: " ", shiftKey: true, target: { closest: (selector: string) => selector.includes("summary") ? {} : null } },
+  ])("ignores keyboard input handled by a control or shortcut (%j)", (event) => {
+    const scheduler = new ManualScheduler();
+    const scroller = fakeScroller(() => 220);
+    const controller = createSessionScrollController({ scheduler });
+    controller.setElement(scroller);
+    controller.updateTail("initial");
+    scheduler.flush();
+    controller.onKeyDown({ key: "PageUp", ...event } as unknown as KeyboardEvent);
+    expect(controller.isPaused).toBe(false);
+    controller.updateTail("next");
+    scroller.scrollTop = 600;
+    scheduler.flush();
+    expect(scroller.scrollTop).toBe(scroller.scrollHeight);
+    controller.dispose();
+  });
+
+  test("a captured keyboard anchor retains input ownership after its frame expires", () => {
     const scheduler = new ManualScheduler();
     let layoutTop = 620;
     const scroller = fakeScroller(() => layoutTop - scroller.scrollTop);
     const controller = createSessionScrollController({ scheduler });
     controller.setElement(scroller);
-    controller.onWheel({ deltaX: 0, deltaY: 80 } as WheelEvent);
+    controller.setPaused(true);
+    controller.onKeyDown({ key: "PageDown" } as KeyboardEvent);
+    const anchor = controller.capturePausedReaderAnchor()!;
+    controller.restorePausedReaderAnchor(anchor);
+    scheduler.flushNext();
+    scheduler.flushNext();
+    layoutTop += 20;
+    scroller.scrollTop += 80;
+    scheduler.flush();
+    expect(scroller.scrollTop).toBe(480);
+    const laterAnchor = controller.capturePausedReaderAnchor()!;
+    layoutTop += 30;
+    controller.restorePausedReaderAnchor(laterAnchor);
+    scheduler.flush();
+    expect(scroller.scrollTop).toBe(510);
+    controller.dispose();
+  });
+
+  test.each(["wheel", "keyboard"])("reset retires %s ownership before a later layout-only correction", (input) => {
+    const scheduler = new ManualScheduler();
+    let layoutTop = 620;
+    const scroller = fakeScroller(() => layoutTop - scroller.scrollTop);
+    const controller = createSessionScrollController({ scheduler });
+    controller.setElement(scroller);
+    if (input === "wheel") controller.onWheel({ deltaX: 0, deltaY: 80 } as WheelEvent);
+    else controller.onKeyDown({ key: "PageDown" } as KeyboardEvent);
     controller.reset();
     controller.setPaused(true);
     const anchor = controller.capturePausedReaderAnchor()!;

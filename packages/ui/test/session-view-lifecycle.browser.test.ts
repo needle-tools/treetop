@@ -585,6 +585,49 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
     } finally { await currentPage.close(); }
   }, 30000);
 
+  test("native PageUp interrupts follow during same-height transcript row replacement", async () => {
+    const currentPage = await openHarness();
+    try {
+      await currentPage.evaluate(async () => {
+        const { createSessionScrollController } = await import("/src/session-scroll-controller.ts");
+        const el = document.createElement("div");
+        el.id = "reader-keyboard-probe";
+        el.tabIndex = 0;
+        el.style.cssText = "position:fixed;inset:20px;width:500px;height:300px;overflow:auto;background:black;z-index:999999";
+        el.innerHTML = '<div style="height:1000px">History</div><div style="height:500px">New user message</div>';
+        document.body.append(el);
+        // Hold only the controller's scheduled corrections; native keyboard
+        // input and browser layout still run normally between them.
+        const tasks: Array<() => void> = [];
+        const controller = createSessionScrollController({
+          scheduler: { afterRender: task => tasks.push(task), nextFrame: task => tasks.push(task) },
+        });
+        const flush = () => { while (tasks.length) tasks.shift()!(); };
+        el.addEventListener("scroll", () => controller.onScroll());
+        el.addEventListener("keydown", event => controller.onKeyDown(event));
+        controller.setElement(el);
+        controller.updateTail("initial");
+        flush();
+        (window as any).readerKeyboardProbe = { controller, flush };
+      });
+      const probe = currentPage.locator("#reader-keyboard-probe");
+      await probe.click();
+      await currentPage.waitForTimeout(100);
+      const tail = await probe.evaluate(el => el.scrollTop);
+      await probe.evaluate(el => el.lastElementChild!.replaceWith(el.lastElementChild!.cloneNode(true)));
+      await currentPage.keyboard.press("PageUp");
+      await waitForCondition(async () => await probe.evaluate(el => el.scrollTop) < tail - 1, "Native PageUp did not move the transcript");
+      await currentPage.evaluate(() => (window as any).readerKeyboardProbe.flush());
+      assert(await probe.evaluate(el => el.scrollTop) < tail - 1, "Pending row-layout correction undid PageUp");
+      await currentPage.waitForTimeout(180);
+      assert(await probe.evaluate(el => el.scrollTop) < tail - 1, "Follow resumed over keyboard reader intent");
+      assert.equal(await currentPage.evaluate(() => (window as any).readerKeyboardProbe.controller.isPaused), true);
+      await currentPage.evaluate(() => (window as any).readerKeyboardProbe.controller.dispose());
+    } finally {
+      await currentPage.close();
+    }
+  }, 30000);
+
   test("dense terminal replay reaches its final screen without painting dozens of historical frames", async () => {
     const currentPage = await openHarness();
     try {
@@ -2739,6 +2782,77 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
     },
     30_000,
   );
+
+  for (const scenario of [
+    { name: "short request confirmed before response", paragraphs: 0, confirmFirst: true, paused: false },
+    { name: "long request confirmed before response", paragraphs: 12, confirmFirst: true, paused: false },
+    { name: "long request confirmed after response", paragraphs: 12, confirmFirst: false, paused: false },
+    { name: "reader scroll before confirmation", paragraphs: 12, confirmFirst: true, paused: true },
+  ]) {
+    test(`follows the first app-server response while respecting reader intent: ${scenario.name}`, async () => {
+      const currentPage = await openHarness();
+      try {
+        await completeLatestTurn(currentPage);
+        const text = "New request\n\n" + "Please check this part of the implementation.\n\n".repeat(scenario.paragraphs);
+        const composer = currentPage.locator("textarea.composer-input");
+        await composer.fill(text);
+        await composer.press("Enter");
+        await currentPage.locator(".messages .user-message").filter({ hasText: "New request" }).waitFor();
+        await waitForCondition(async () => await currentPage.locator(".messages").evaluate(el =>
+          el.scrollHeight - el.clientHeight - el.scrollTop < 4), "Sending did not follow the new request");
+        await currentPage.waitForTimeout(200);
+        const handle = currentPage.locator(".session-tail-follow");
+        const messages = currentPage.locator(".messages");
+        if (scenario.paused) {
+          const box = (await messages.boundingBox())!;
+          await currentPage.mouse.move(box.x + 4, box.y + 30);
+          await currentPage.mouse.wheel(0, -500);
+          await waitForCondition(async () => await handle.getAttribute("aria-label") === "Jump to latest transcript message", "Reader wheel did not pause follow");
+          await currentPage.waitForTimeout(150);
+        }
+        const readerTop = await messages.evaluate(el => el.scrollTop);
+        const confirmUser = () => emitCodexEvents([
+          { kind: "notification", method: "item/completed", threadId, turnId: "turn-next", receivedAt: new Date().toISOString(),
+            params: { item: { id: "next-user", type: "userMessage", content: [{ type: "text", text }] } } },
+        ]);
+        emitCodexEvents([
+          { kind: "notification", method: "turn/started", threadId, turnId: "turn-next", receivedAt: new Date().toISOString(),
+            params: { threadId, turn: { id: "turn-next" } } },
+        ]);
+        if (scenario.confirmFirst) {
+          confirmUser();
+          await currentPage.waitForTimeout(150);
+          assert.equal(await handle.getAttribute("aria-label"), scenario.paused ? "Jump to latest transcript message" : "Following latest transcript messages", "Confirming the user row must retain reader intent");
+        }
+        emitCodexEvents([
+          { kind: "notification", method: "item/completed", threadId, turnId: "turn-next", receivedAt: new Date().toISOString(),
+            params: { item: { id: "next-first-answer", type: "agentMessage", text: "I will check the implementation.\n\n".repeat(18) + "FIRST_RESPONSE_TAIL" } } },
+        ]);
+        const response = currentPage.getByText("FIRST_RESPONSE_TAIL", { exact: true });
+        await response.waitFor({ state: "attached" });
+        if (!scenario.confirmFirst) confirmUser();
+        await currentPage.waitForTimeout(250);
+        if (scenario.paused) {
+          assert.equal(await handle.getAttribute("aria-label"), "Jump to latest transcript message");
+          assert(Math.abs(await messages.evaluate(el => el.scrollTop) - readerTop) < 4, "Confirmation or first response moved a paused reader");
+        } else {
+          const geometry = await response.evaluate(el => {
+            const viewport = el.closest(".messages")!.getBoundingClientRect();
+            const body = el.closest(".work-foldout-body")?.getBoundingClientRect();
+            const text = el.getBoundingClientRect();
+            return { textTop: text.top, textBottom: text.bottom,
+              top: Math.max(viewport.top, body?.top ?? viewport.top),
+              bottom: Math.min(viewport.bottom, body?.bottom ?? viewport.bottom) };
+          });
+          assert(geometry.textBottom <= geometry.bottom + 4 && geometry.textTop >= geometry.top - 4,
+            `First response tail is offscreen: ${JSON.stringify(geometry)}`);
+          assert.equal(await handle.getAttribute("aria-label"), "Following latest transcript messages");
+        }
+      } finally {
+        await currentPage.close();
+      }
+    }, 30_000);
+  }
 });
 
 

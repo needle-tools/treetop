@@ -10,6 +10,7 @@ export function liveWorkScrollDelta(input: {
   userHeight: number;
   userBottom: number;
   workTop: number;
+  workHeight: number;
 }): number {
   const visibleUserTailHeight = Math.min(
     input.userHeight,
@@ -20,10 +21,13 @@ export function liveWorkScrollDelta(input: {
     Math.max(input.workTop - input.userBottom, 0),
     24,
   );
-  return (
-    input.workTop -
-    (input.viewportTop + visibleUserTailHeight + interRowGap)
+  // The work summary and bounded body must fit too. Reserving the full user
+  // tail in a short pane otherwise clips the newest output below the viewport.
+  const userTailSpace = Math.min(
+    visibleUserTailHeight + interRowGap,
+    Math.max(0, input.viewportHeight - input.workHeight),
   );
+  return input.workTop - (input.viewportTop + userTailSpace);
 }
 
 export interface VisualScrollMetrics {
