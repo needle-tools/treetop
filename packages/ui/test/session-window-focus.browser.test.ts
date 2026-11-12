@@ -8,7 +8,15 @@ import { chromium } from "playwright-core";
 import { createServer } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 
-test("stream recovery and session data stay fresh during continuous typing", { timeout: 60000 }, async () => {
+for (const recoveryCase of ["typing", "in-flight", "covered", "cancelled"] as const) {
+const firstSnapshotInFlight = recoveryCase === "in-flight" || recoveryCase === "cancelled";
+const name = {
+  typing: "stream recovery and session data stay fresh during continuous typing",
+  "in-flight": "stream recovery refreshes after a pre-connection snapshot already in flight",
+  covered: "stream recovery reuses a fresh load started after connection",
+  cancelled: "stream recovery cancels a trailing refresh when the app hides",
+}[recoveryCase];
+test(name, { timeout: 60000 }, async () => {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const cacheDir = await mkdtemp(resolve(tmpdir(), "treetop-focus-vite-"));
   const server = await createServer({ root, configFile: false, cacheDir,
@@ -24,19 +32,24 @@ test("stream recovery and session data stay fresh during continuous typing", { t
     assert(address && typeof address !== "string");
     browser = await chromium.launch({ channel: process.platform === "win32" ? "msedge" : "chrome", headless: true });
     const page = await browser.newPage();
+    const repoRow = page.locator('[data-repo-id="freshness-probe"]');
     let repoRequests = 0;
+    let releaseInitialSnapshot = () => {};
+    const initialSnapshotGate = new Promise<void>(resolve => { releaseInitialSnapshot = resolve; });
     let repoRevision = 0;
     let sessionRevision = 0;
     const errors: string[] = [];
     page.on("pageerror", error => errors.push(error.message));
-    await page.route("**/api/**", route => {
+    await page.route("**/api/**", async route => {
       const path = new URL(route.request().url()).pathname;
       if (path === "/api/repos") {
         repoRequests++;
         const repo = { id: "freshness-probe", name: `Snapshot ${repoRevision}`, path: "/freshness-probe", addedAt: "2026-01-01", worktrees: [], remotes: [] };
+        if (firstSnapshotInFlight && repoRequests === 1) await initialSnapshotGate;
         return route.fulfill({ contentType: "application/x-ndjson", body: JSON.stringify({ type: "manifest", repos: [repo] }) + "\n" + JSON.stringify({ type: "repo", repo }) + "\n" });
       }
       if (path === "/api/agent-usage") return route.fulfill({ json: { agents: {} } });
+      if (path === "/api/work-time") return route.fulfill({ json: { rows: [], paused: false } });
       if (path === "/api/sessions/batch") {
         const { sources } = route.request().postDataJSON();
         return route.fulfill({ json: { results: sources.map(({ source }: { source: string }) => ({
@@ -63,15 +76,52 @@ test("stream recovery and session data stay fresh during continuous typing", { t
         close() { this.readyState = 2; }
       } as unknown as typeof EventSource;
     });
-    await page.goto(`http://127.0.0.1:${address.port}/`, { waitUntil: "networkidle" });
-    await page.waitForTimeout(2200);
-    assert(repoRequests > 0, `App did not load: ${errors.join("; ")}`);
-    await page.getByText("Snapshot 0").first().waitFor();
-    // The initial load can finish before SSE connects. State changed during
-    // that gap still needs a catch-up on the first successful connection.
+    await page.goto(`http://127.0.0.1:${address.port}/`, {
+      waitUntil: firstSnapshotInFlight ? "domcontentloaded" : "networkidle",
+    });
+    if (firstSnapshotInFlight) {
+      await page.waitForFunction(() => !!(window as any).firstStream);
+      const requestDeadline = Date.now() + 4000;
+      while (repoRequests === 0 && Date.now() < requestDeadline) await page.waitForTimeout(10);
+      assert(repoRequests > 0, `App did not request its first snapshot: ${errors.join("; ")}`);
+    } else {
+      await page.waitForTimeout(2200);
+      assert(repoRequests > 0, `App did not load: ${errors.join("; ")}`);
+      await repoRow.getByText("Snapshot 0").waitFor();
+    }
+    // A snapshot taken before connection can finish either before or after
+    // SSE opens. Neither case may swallow the missed-gap catch-up.
     repoRevision = 1;
-    await page.evaluate(() => (window as any).firstStream.onopen());
-    await page.getByText("Snapshot 1").first().waitFor({ timeout: 4000 });
+    await page.evaluate(covered => {
+      const stream = (window as any).firstStream;
+      stream.onopen();
+      if (covered) stream.dispatchEvent(new MessageEvent("change", { data: JSON.stringify({ kind: "rename_repo" }) }));
+    }, recoveryCase === "covered");
+    if (firstSnapshotInFlight) {
+      await page.waitForTimeout(150);
+      assert.equal(repoRequests, 1, "Recovery must share the older load until it settles");
+      if (recoveryCase === "cancelled") {
+        await page.evaluate(() => {
+          Object.defineProperty(document, "hidden", { configurable: true, value: true });
+          document.dispatchEvent(new Event("visibilitychange"));
+        });
+      }
+      releaseInitialSnapshot();
+      if (recoveryCase === "cancelled") {
+        await repoRow.getByText("Snapshot 0").waitFor();
+        await page.waitForTimeout(200);
+        assert.equal(repoRequests, 1, "Hiding must retire the pending trailing catch-up");
+        assert.deepEqual(errors, []);
+        return;
+      }
+    }
+    await repoRow.getByText("Snapshot 1").waitFor({ timeout: 4000 });
+    if (firstSnapshotInFlight || recoveryCase === "covered") {
+      await page.waitForTimeout(200);
+      assert.equal(repoRequests, 2, "Recovery must be covered by exactly one fresh read after connection");
+      assert.deepEqual(errors, []);
+      return;
+    }
     await page.evaluate(async () => {
       const path = "/src/session-poll.ts";
       const { registerSessionPoll } = await import(/* @vite-ignore */path);
@@ -119,6 +169,7 @@ test("stream recovery and session data stay fresh during continuous typing", { t
     await rm(cacheDir, { recursive: true, force: true });
   }
 });
+}
 
 test("a visible new terminal starts despite stale ancestor animation hints", {timeout:60000}, async () => {
   const root=resolve(dirname(fileURLToPath(import.meta.url)),"..");

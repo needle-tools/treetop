@@ -4801,8 +4801,10 @@
       .slice(0, 80);
   }
 
+  let repoLoadSequence = 0;
   const load = singleFlight((reason?: string) =>
     timeAsync("load", async () => {
+      repoLoadSequence += 1;
       const loadReason = loadReasonLabel(reason);
       loading = true;
       loadingSlow = false;
@@ -9321,11 +9323,30 @@
     // scheduler so activation runs one catch-up without starving it during typing. A short
     // dedupe window collapses the visibility+online+focus burst that fires
     // together on wake into a single reconnect.
-    const resumeLoad = createResumeRefresh(() => {void load("resume");});
+    let requiredResumeLoadSequence = 0;
+    let resumeLoadDisposed = false;
+    async function refreshAfterResume(): Promise<void> {
+      // An older shared load may contain a snapshot taken before the stream
+      // connected. Wait for it, then require one read started after recovery.
+      // A load another caller already started after that signal also suffices.
+      // Keep later recovery calls eligible for singleFlight's stalled-load timeout.
+      while (!resumeLoadDisposed && repoLoadSequence < requiredResumeLoadSequence) {
+        await load("resume");
+      }
+    }
+    const resumeLoad = createResumeRefresh(() => {void refreshAfterResume();});
+    const scheduleResumeLoad = () => {
+      requiredResumeLoadSequence = repoLoadSequence + 1;
+      resumeLoad.schedule();
+    };
+    const cancelResumeLoad = () => {
+      requiredResumeLoadSequence = 0;
+      resumeLoad.cancel();
+    };
     const onStreamOpen = () => {
       // Even the first connection can arrive after the initial snapshot and
       // miss changes in that gap. Every open needs a coalesced catch-up.
-      resumeLoad.schedule();
+      scheduleResumeLoad();
     };
     let streamUnsub = subscribeToStream(onStreamOpen);
     let lastStreamReconnectMs = Date.now();
@@ -9340,7 +9361,7 @@
       // Only on the hidden→visible edge; quick same-tab focus changes don't
       // background the stream, so don't churn a reconnect on those.
       if (typeof document !== "undefined" && document.hidden) {
-        resumeLoad.cancel();
+        cancelResumeLoad();
         return;
       }
       reconnectStream();
@@ -9364,7 +9385,7 @@
     const unsubResume = onResume(() => {
       // User came back because they interacted. Let that interaction render
       // first, then refresh stale dashboard state in the background.
-      resumeLoad.schedule();
+      scheduleResumeLoad();
     });
     const nowTimer = setInterval(() => {
       nowMs = Date.now();
@@ -9425,7 +9446,8 @@
       voiceMessagePlayer.stop();
       unsubFocus();
       unsubResume();
-      resumeLoad.cancel();
+      resumeLoadDisposed = true;
+      cancelResumeLoad();
       uninstallIdle();
       uninstallTyping();
       clearInterval(nowTimer);
