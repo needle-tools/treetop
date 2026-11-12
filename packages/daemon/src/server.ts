@@ -2010,8 +2010,8 @@ function manifestLineFor(
   );
 }
 
-function repoLineFor(repo: EnrichedRepo): string {
-  return JSON.stringify({ type: "repo", repo }) + "\n";
+function repoLineFor(repo: EnrichedRepo, phase?: "discovery"): string {
+  return JSON.stringify({ type: "repo", ...(phase ? { phase } : {}), repo }) + "\n";
 }
 
 /** Resolve the accent colour (if any) of the repo that owns `cwd`.
@@ -2190,7 +2190,7 @@ function reposNDJSONFresh(
                   }),
                   agents: agentsForWorktree(wt.path, titled, repos.map(row => row.path)),
                 }));
-                safeEnqueue(repoLineFor({...repo, remotes:[], worktrees} as EnrichedRepo), repo.id);
+                safeEnqueue(repoLineFor({...repo, remotes:[], worktrees} as EnrichedRepo, "discovery"), repo.id);
               }
             })
             .catch(error => console.warn("supergit daemon: cached discovery publication failed", error));

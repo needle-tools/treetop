@@ -1599,6 +1599,32 @@ describe("codex event stream hub", () => {
     });
   });
 
+  test("a completed live tool keeps its observed start while its result gets the completion time", () => {
+    const context = {};
+    const item = { type: "commandExecution", id: "timed-read", command: "cat src/example.ts", status: "inProgress" };
+    const started: CodexAppEvent = { kind: "notification", method: "item/started", turnId: "turn-timed", receivedAt: "2026-10-14T12:00:02Z", params: { item } };
+    codexLiveMessagesFromEvent(started, context);
+    const completed: CodexAppEvent = { ...started, method: "item/completed", receivedAt: "2026-10-14T12:00:04Z", params: { item: { ...item, status: "completed", durationMs: 2000, aggregatedOutput: "export const ready = true;" } } };
+    const messages = codexLiveMessagesFromEvent(completed, context);
+    expect(messages.find(message => message.blocks.some(block => block.type === "tool_use"))?.timestamp).toBe(started.receivedAt);
+    expect(messages.find(message => message.blocks.some(block => block.type === "tool_result"))?.timestamp).toBe(completed.receivedAt);
+    expect(codexLiveMessagesFromEvent({ ...completed, receivedAt: "2026-10-14T12:00:05Z" }, context).find(message => message.blocks.some(block => block.type === "tool_use"))?.timestamp).toBe(started.receivedAt);
+    expect(codexLiveMessagesFromEvent(completed, {}).find(message => message.blocks.some(block => block.type === "tool_use"))?.timestamp).toBe(completed.receivedAt);
+  });
+
+  test("tool execution time is scoped to its stream and does not start at approval", () => {
+    const context = {};
+    const item = { type: "commandExecution", id: "approved-read", command: "cat src/example.ts", status: "inProgress" };
+    const approval: CodexAppEvent = { kind: "notification", method: "item/commandExecution/requestApproval", receivedAt: "2026-10-14T12:00:00Z", params: { item } };
+    codexLiveMessagesFromEvent(approval, context);
+    const started: CodexAppEvent = { ...approval, method: "item/started", receivedAt: "2026-10-14T12:00:02Z" };
+    const startedMessages = codexLiveMessagesFromEvent(started, context);
+    expect(startedMessages.find(message => message.blocks.some(block => block.type === "tool_use"))?.timestamp).toBe(started.receivedAt);
+    const completed: CodexAppEvent = { ...started, method: "item/completed", receivedAt: "2026-10-14T12:00:04Z", params: { item: { ...item, status: "completed", durationMs: 2000 } } };
+    expect(codexLiveMessagesFromEvent(completed, context).find(message => message.blocks.some(block => block.type === "tool_use"))?.timestamp).toBe(started.receivedAt);
+    expect(codexLiveMessagesFromEvent(completed, {}).find(message => message.blocks.some(block => block.type === "tool_use"))?.timestamp).toBe(completed.receivedAt);
+  });
+
   test("bounds oversized completed command output kept in the live visual model", () => {
     const completed: CodexAppEvent = {
       kind: "notification",

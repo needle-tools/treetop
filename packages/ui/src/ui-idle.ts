@@ -267,9 +267,9 @@ let lastTypingActivityMs = -Infinity;
 export function noteTypingActivity(nowMs = Date.now()): void { lastTypingActivityMs = nowMs; }
 export function isUserTyping(nowMs = Date.now()): boolean { return nowMs - lastTypingActivityMs < TYPING_IDLE_MS; }
 
-/** Activation must not compete with the first keystrokes after app return. */
+/** Coalesce activation signals through a short task yield. Typing must never
+ * postpone freshness: removing redundant rendering makes catch-up affordable. */
 export function createResumeRefresh(run:()=>void, options: {
-  isTyping?:()=>boolean;
   schedule?:(callback:()=>void,delayMs:number)=>unknown;
   cancel?:(handle:unknown)=>void;
 } = {}) {
@@ -283,10 +283,9 @@ export function createResumeRefresh(run:()=>void, options: {
       const tick=()=>{
         if(current!==generation)return;
         handle=null;
-        if((options.isTyping ?? isUserTyping)()) {handle=schedule(tick,150);return;}
         run();
       };
-      handle=schedule(tick,800);
+      handle=schedule(tick,50);
     },
     cancel() {generation++;if(handle!==null)cancel(handle);handle=null;},
   };

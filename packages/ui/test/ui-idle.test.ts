@@ -46,20 +46,22 @@ import {
   createResumeRefresh,
 } from "../src/ui-idle";
 
-test("resume refresh stays deferred while typing and coalesces until a pause", () => {
+test("resume refresh coalesces through a short task yield without waiting for typing", () => {
   const callbacks:(()=>void)[]=[];
-  let typing=true,runs=0;
-  const refresh=createResumeRefresh(()=>{runs++;},{isTyping:()=>typing,
-    schedule:fn=>{callbacks.push(fn);return fn;},cancel:()=>{}});
+  const delays: number[] = [];
+  let runs=0;
+  noteTypingActivity();
+  const refresh=createResumeRefresh(()=>{runs++;},{
+    schedule:(fn, delay)=>{callbacks.push(fn);delays.push(delay);return fn;},cancel:()=>{}});
   refresh.schedule();refresh.schedule();
   expect(callbacks).toHaveLength(1);
+  expect(delays[0]).toBeLessThanOrEqual(50);
   callbacks.shift()!();
-  expect(runs).toBe(0);
-  expect(callbacks).toHaveLength(1);
-  typing=false;callbacks.shift()!();
   expect(runs).toBe(1);
+  expect(callbacks).toHaveLength(0);
   refresh.schedule();const stale=callbacks.shift()!;refresh.cancel();stale();
   expect(runs).toBe(1);
+  noteTypingActivity(-Infinity);
 });
 
 test("background work yields through typing bursts and resumes after a pause", () => {

@@ -128,6 +128,109 @@ function fakeLiveWorkScroller(opts: { zen?: boolean } = {}): {
 }
 
 describe("session scroll controller", () => {
+  test("reset retires wheel ownership before a later layout-only correction", () => {
+    const scheduler = new ManualScheduler();
+    let layoutTop = 620;
+    const scroller = fakeScroller(() => layoutTop - scroller.scrollTop);
+    const controller = createSessionScrollController({ scheduler });
+    controller.setElement(scroller);
+    controller.onWheel({ deltaX: 0, deltaY: 80 } as WheelEvent);
+    controller.reset();
+    controller.setPaused(true);
+    const anchor = controller.capturePausedReaderAnchor()!;
+    layoutTop += 64;
+    scroller.scrollTop += 20;
+    controller.restorePausedReaderAnchor(anchor);
+    scheduler.flush();
+    expect(scroller.scrollTop).toBe(464);
+    controller.dispose();
+  });
+
+  test("a captured wheel anchor yields when its frame expires before native movement", () => {
+    const scheduler = new ManualScheduler();
+    let layoutTop = 620;
+    const scroller = fakeScroller(() => layoutTop - scroller.scrollTop);
+    const controller = createSessionScrollController({ scheduler });
+    controller.setElement(scroller);
+    controller.setPaused(true);
+    controller.onWheel({ deltaX: 0, deltaY: 80 } as WheelEvent);
+    const anchor = controller.capturePausedReaderAnchor()!;
+    controller.restorePausedReaderAnchor(anchor);
+    scheduler.flushNext(); // Render queues the correction frame.
+    scheduler.flushNext(); // Wheel's earlier frame expires first.
+    layoutTop += 20;
+    scroller.scrollTop += 80;
+    scheduler.flush();
+    expect(scroller.scrollTop).toBe(480);
+    controller.dispose();
+  });
+
+  test.each([-80, 80])("wheel movement of %spx wins over a simultaneous layout change after anchor capture", (movement) => {
+    for (const dispatchScroll of [false, true]) {
+      const scheduler = new ManualScheduler();
+      let layoutTop = 620;
+      const scroller = fakeScroller(() => layoutTop - scroller.scrollTop);
+      const controller = createSessionScrollController({ scheduler });
+      controller.setElement(scroller);
+      controller.setPaused(true);
+      controller.onWheel({ deltaX: 0, deltaY: movement } as WheelEvent);
+      const anchor = controller.capturePausedReaderAnchor()!;
+      controller.restorePausedReaderAnchor(anchor);
+      layoutTop += 20;
+      Object.defineProperty(scroller, "scrollHeight", { value: 1220, configurable: true });
+      scroller.scrollTop += movement;
+      if (dispatchScroll) controller.onScroll();
+      scheduler.flush();
+      expect(scroller.scrollTop).toBe(400 + movement);
+
+      // A completed wheel frame must not suppress later layout anchoring.
+      const laterAnchor = controller.capturePausedReaderAnchor()!;
+      layoutTop += 30;
+      controller.restorePausedReaderAnchor(laterAnchor);
+      scheduler.flush();
+      expect(scroller.scrollTop).toBe(430 + movement);
+      controller.dispose();
+    }
+  });
+
+  test("a wheel that cannot move does not suppress a later layout-only correction", () => {
+    const scheduler = new ManualScheduler();
+    let layoutTop = 620;
+    const scroller = fakeScroller(() => layoutTop - scroller.scrollTop);
+    const controller = createSessionScrollController({ scheduler });
+    controller.setElement(scroller);
+    controller.setPaused(true);
+    controller.onWheel({ deltaX: 0, deltaY: 80 } as WheelEvent);
+    scheduler.flush();
+    const anchor = controller.capturePausedReaderAnchor()!;
+    layoutTop += 64;
+    scroller.scrollTop += 20;
+    controller.restorePausedReaderAnchor(anchor);
+    controller.onScroll();
+    scheduler.flush();
+    expect(scroller.scrollTop).toBe(464);
+    controller.dispose();
+  });
+
+  test.each(["wheel", "native"])("a downward %s scroll retires a paused anchor captured before the movement", (input) => {
+    const scheduler = new ManualScheduler();
+    const scroller = fakeScroller(() => 620 - scroller.scrollTop);
+    const controller = createSessionScrollController({ scheduler });
+    controller.setElement(scroller);
+    controller.setPaused(true);
+    if (input === "wheel") controller.onWheel({ deltaY: 80 } as WheelEvent);
+    // An app-server update flushes after wheel dispatch but before native scroll.
+    const anchor = controller.capturePausedReaderAnchor()!;
+    expect(anchor).toBeDefined();
+    controller.restorePausedReaderAnchor(anchor);
+    scroller.scrollTop += 80;
+    controller.onScroll();
+    scheduler.flush();
+    expect(scroller.scrollTop).toBe(480);
+    expect(controller.isPaused).toBe(true);
+    controller.dispose();
+  });
+
   test("keeps exact-end follow after a small viewport resize emits scroll first", () => {
     const scheduler = new ManualScheduler();
     const scroller = fakeScroller(() => 220);

@@ -520,6 +520,7 @@ export interface CodexLiveNormalizeContext {
   parentThreadId?: string;
   toolNames?: Map<string, string>;
   toolInputs?: Map<string, unknown>;
+  toolStartedAt?: Map<string, string>;
   userMessageIdsByTurn?: Map<string, Set<string>>;
   previousTotalTokenUsage?: CodexAppTokenUsage;
   tokenUsageEpoch?: number;
@@ -1658,10 +1659,17 @@ export function codexLiveMessagesFromEvent(
         });
       }
     } else {
+      // Completion republishes the tool-use row with richer fields. Preserve
+      // an observed execution start instead of moving it to the result time.
+      // History/approval timestamps are not authoritative execution starts.
+      if (event.method === "item/started") {
+        context.toolStartedAt ??= new Map();
+        if (!context.toolStartedAt.has(liveToolUse.id)) context.toolStartedAt.set(liveToolUse.id, timestamp);
+      }
       messages.push(
         codexToolUseMessage({
           id: liveToolUse.id,
-          timestamp,
+          timestamp: context.toolStartedAt?.get(liveToolUse.id) ?? timestamp,
           toolName: liveToolUse.toolName,
           toolInput: liveToolUse.toolInput,
           toolUseId: liveToolUse.toolUseId,

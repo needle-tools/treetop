@@ -36,13 +36,13 @@ export interface ParseNDJSONOpts {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   onManifest?: (skeletons: any[]) => void;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  onRepo?: (repo: any) => void;
+  onRepo?: (repo: any, phase?: "discovery") => void;
   /** When set, each skeleton and repo gets `daemonId` injected so
    *  the caller can route API calls back to the right daemon. */
   daemonId?: string;
 }
 
-function jsonDataEqual(left: unknown, right: unknown): boolean {
+export function jsonDataEqual(left: unknown, right: unknown): boolean {
   if (Object.is(left, right)) return true;
   if (Array.isArray(left) || Array.isArray(right)) {
     return (
@@ -141,7 +141,7 @@ export function parseNDJSONLines(
               color?: string;
             }[];
           }
-        | { type: "repo"; repo: NdjsonRepo };
+        | { type: "repo"; repo: NdjsonRepo; phase?: "discovery" };
 
       if (msg.type === "manifest" && Array.isArray(msg.repos)) {
         const skeletons: NdjsonRepo[] = msg.repos.map((m) => ({
@@ -159,7 +159,7 @@ export function parseNDJSONLines(
       } else if (msg.type === "repo" && msg.repo) {
         const repo = daemonId ? { ...msg.repo, daemonId } : msg.repo;
         out.push(repo);
-        onRepo?.(repo);
+        onRepo?.(repo, msg.phase);
       }
     } catch {
       // skip malformed line

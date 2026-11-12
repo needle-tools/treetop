@@ -55,6 +55,8 @@ export interface PausedSessionReaderAnchor {
   el: HTMLElement;
   key: string;
   offsetTop: number;
+  scrollTop: number;
+  duringWheel: boolean;
   pauseSeq: number;
 }
 
@@ -115,6 +117,7 @@ export class SessionScrollController {
   private rowObserver: MutationObserver | null = null;
   private cursorSettled = false;
   private pointerScrollIntent = false;
+  private wheelFrame: object | null = null;
   private settleTimer: ReturnType<typeof setTimeout> | null = null;
   private pausedLiveWorkBodyKeys = new Set<string>();
   private readonly observedLiveWorkBodies = new WeakMap<
@@ -210,6 +213,7 @@ export class SessionScrollController {
     this.rowObserver?.disconnect();
     this.rowObserver = null;
     this.pointerScrollIntent = false;
+    this.wheelFrame = null;
     const previous = this.el;
     if (previous && this.renderedOnce) this.saveMemory(previous);
     // Persist pending follow intent first, then retire work owned by the old
@@ -286,6 +290,7 @@ export class SessionScrollController {
     if (wasPaused) this.options.onPausedChange?.(false);
     this.followExactEnd = false;
     this.pointerScrollIntent = false;
+    this.wheelFrame = null;
     this.observedScrollHeight = this.el?.scrollHeight ?? 0;
     this.observedClientHeight = this.el?.clientHeight ?? 0;
     this.observedScrollTop = this.el?.scrollTop ?? 0;
@@ -305,6 +310,7 @@ export class SessionScrollController {
     this.pendingTailFollowForced = false;
     this.pendingTailFollowShouldStick = false;
     this.readerRestoreSeq += 1;
+    this.wheelFrame = null;
     this.pauseSeq += 1;
     this.el = null;
     this.layoutObserver?.disconnect();
@@ -357,6 +363,12 @@ export class SessionScrollController {
       // element without reader input. Wheel is explicit reader intent, so it
       // invalidates any paused-row correction captured before this gesture.
       this.pauseSeq += 1;
+      if (this.el && !this.wheelFrame) {
+        const frame = this.wheelFrame = {};
+        this.scheduler.nextFrame(() => {
+          if (this.wheelFrame === frame) this.wheelFrame = null;
+        });
+      }
     }
     if (event.deltaY < 0) {
       this.setPaused(true);
@@ -489,7 +501,10 @@ export class SessionScrollController {
     }
     const anchor = this.scrollAnchor(this.el);
     return anchor
-      ? { el: this.el, ...anchor, pauseSeq: this.pauseSeq }
+      ? {
+          el: this.el, ...anchor, scrollTop: this.el.scrollTop,
+          duringWheel: this.wheelFrame !== null, pauseSeq: this.pauseSeq,
+        }
       : undefined;
   }
 
@@ -511,6 +526,15 @@ export class SessionScrollController {
       const scrollerTop = anchor.el.getBoundingClientRect().top;
       const nextOffsetTop = target.getBoundingClientRect().top - scrollerTop;
       const delta = nextOffsetTop - anchor.offsetTop;
+      // A render can capture after wheel dispatch but before native scrolling.
+      // If only scrolling moved this row, it needs no layout correction. Undoing
+      // that movement would pull a reader back to the pre-gesture position.
+      const scrollDelta = anchor.el.scrollTop - anchor.scrollTop;
+      // A wheel owns its native movement even if streamed layout changed in
+      // the same frame. The capture retains that ownership after the frame
+      // marker expires and before the browser dispatches its scroll event.
+      if (anchor.duringWheel && scrollDelta !== 0) return;
+      if (scrollDelta !== 0 && Math.abs(delta + scrollDelta) < 0.5) return;
       if (Math.abs(delta) >= 0.5) anchor.el.scrollTop += delta;
       this.recordProgrammaticScroll();
     });

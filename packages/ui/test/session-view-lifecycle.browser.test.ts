@@ -373,7 +373,7 @@ async function openHarness(options: { query?: string } = {}): Promise<Page> {
       `${origin}/test/browser/session-view-lifecycle.html${options.query ? `?${options.query}` : ""}`,
       { waitUntil: "networkidle" },
     );
-    await currentPage.locator(".messages").waitFor();
+    await currentPage.locator(".session-lifecycle-stage .messages").waitFor();
     await waitForCondition(
       async () =>
         historicalWorkGroupCount > 0
@@ -485,6 +485,189 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       assert.ok(remembered.includes("--no-daemon"));
     } finally {await page.close();}
   },60_000);
+
+  for (const surface of ["live", "transcript"] as const) {
+    test(`shows tool-time percentages in ${surface} action-group summaries`, async () => {
+      const currentPage = await openHarness({ query: surface === "transcript" ? "tool-percent-transcript" : undefined });
+      try {
+        if (surface === "live") {
+          emitCodexEvents([
+            { kind: "notification", method: "turn/started", threadId, turnId: "percent-turn", receivedAt: "2026-10-14T12:00:00Z", params: { turn: { id: "percent-turn" } } },
+            ...[
+              ["2026-10-14T12:00:00Z", "item/completed", { id: "percent-user", type: "userMessage", content: [{ type: "text", text: "Check the directory" }] }],
+              ["2026-10-14T12:00:01Z", "item/completed", { id: "percent-thinking", type: "reasoning", summary: [{ type: "summary_text", text: "Checking the directory" }] }],
+              ["2026-10-14T12:00:02Z", "item/started", { id: "percent-command", type: "commandExecution", command: "cat src/example.ts", status: "inProgress" }],
+              ["2026-10-14T12:00:04Z", "item/completed", { id: "percent-command", type: "commandExecution", command: "cat src/example.ts", status: "completed", durationMs: 2000, aggregatedOutput: "export const ready = true;" }],
+            ].map(([receivedAt, method, item]) => ({ kind: "notification", method, receivedAt, threadId, turnId: "percent-turn", params: { threadId, turnId: "percent-turn", item } })),
+          ]);
+        }
+        const root = surface === "transcript" ? currentPage.locator(".tool-percent-transcript-probe") : currentPage.locator(".session-lifecycle-stage");
+        await root.getByText("Check the directory", { exact: true }).first().waitFor();
+        const round = root.locator(".work-foldout").last();
+        await round.waitFor();
+        if (!await round.evaluate(el => (el as HTMLDetailsElement).open)) await round.locator(":scope > summary").click();
+        const steps = round.locator(".work-detail-toggle");
+        if (!(await steps.innerText()).includes("Showing all")) await steps.click();
+        const summary = round.locator(".work-action-group > summary").last();
+        await summary.waitFor();
+        const percent = summary.locator('[title*="% tool wait"]');
+        assert.equal(await percent.count(), 1, `Tool percentage must be visible alongside the group category counts: ${await round.innerText()}`);
+        assert.equal((await percent.innerText()).replace(/\s+/g, " ").trim(), "100% tools");
+        assert.equal(await percent.getAttribute("title"), "100% tool wait · 0% agent");
+        const group = round.locator(".work-action-group").last();
+        if (await group.evaluate(el => (el as HTMLDetailsElement).open)) await summary.click();
+        await root.evaluate(el => { (el as HTMLElement).style.width = "360px"; });
+        const fits = await summary.evaluate(el => {
+          const box = el.getBoundingClientRect();
+          const badge = el.querySelector('[title*="% tool wait"]')!.getBoundingClientRect();
+          return badge.width > 0 && badge.left >= box.left - 1 && badge.right <= box.right + 1 && el.scrollWidth <= el.clientWidth + 1;
+        });
+        assert(fits, "Percentage stays visible in the collapsed group at a narrow session width");
+      } finally { await currentPage.close(); }
+    }, 30000);
+  }
+
+  test("diff row backgrounds cover long and short lines across horizontal scrolling", async () => {
+    const currentPage = await openHarness({ query: "diff-probe" });
+    try {
+      assert.equal(await currentPage.locator(".diff-sizing-probe .diff").count(), 2);
+      for (const scroller of await currentPage.locator(".diff-sizing-probe .diff").all()) {
+        const geometry = await scroller.evaluate(el => ({ width: el.clientWidth, extent: el.scrollWidth }));
+        assert(geometry.width <= 440 && geometry.extent > geometry.width * 2, `Diff must keep its bounded horizontal scroller: ${JSON.stringify(geometry)}`);
+        for (const offset of [0, geometry.extent - geometry.width]) {
+          const rows = await scroller.evaluate((el, offset) => {
+            el.scrollLeft = offset;
+            return Array.from(el.querySelectorAll<HTMLElement>(".line")).map(row => {
+              const text = document.createRange(); text.selectNodeContents(row.querySelector(".text")!);
+              const box = row.getBoundingClientRect(); const textBox = text.getBoundingClientRect();
+              return { kind: row.className, width: box.width, extent: el.scrollWidth, background: getComputedStyle(row).backgroundColor,
+                containsText: box.left <= textBox.left && box.right >= textBox.right - 1 };
+            });
+          }, offset);
+          for (const row of rows) {
+            assert(row.width >= row.extent - 1 && row.containsText, `Highlight stops before the scrollable line ends: ${JSON.stringify(row)}`);
+            if (/\b(add|remove|hunk|file)\b/.test(row.kind)) assert.notEqual(row.background, "rgba(0, 0, 0, 0)");
+          }
+        }
+      }
+    } finally { await currentPage.close(); }
+  }, 30000);
+
+  test("native downward wheel movement wins over a paused render correction", async () => {
+    const currentPage = await openHarness();
+    try {
+      await currentPage.evaluate(async () => {
+        const { createSessionScrollController } = await import("/src/session-scroll-controller.ts");
+        const el = document.createElement("div");
+        el.id = "reader-wheel-probe";
+        el.style.cssText = "position:fixed;inset:20px;width:500px;height:400px;overflow:auto;background:black;z-index:999999";
+        el.innerHTML = Array.from({ length: 30 }, (_, i) => `<div data-visual-scroll-anchor="row:${i}" style="height:100px">Row ${i}</div>`).join("");
+        document.body.append(el);
+        const controller = createSessionScrollController();
+        controller.setElement(el);
+        el.scrollTop = 400;
+        controller.recordProgrammaticScroll();
+        controller.setPaused(true);
+        el.addEventListener("wheel", event => {
+          controller.onWheel(event);
+          const anchor = controller.capturePausedReaderAnchor();
+          if (anchor) controller.restorePausedReaderAnchor(anchor);
+        });
+        el.addEventListener("scroll", () => controller.onScroll());
+        (window as any).readerWheelController = controller;
+      });
+      await currentPage.locator("#reader-wheel-probe").hover();
+      await currentPage.mouse.wheel(0, 120);
+      await currentPage.waitForTimeout(200);
+      const top = await currentPage.locator("#reader-wheel-probe").evaluate(el => el.scrollTop);
+      assert(top >= 500, `Queued correction undid native downward scrolling: ${top}`);
+      await currentPage.evaluate(() => (window as any).readerWheelController.dispose());
+    } finally { await currentPage.close(); }
+  }, 30000);
+
+  test("dense terminal replay reaches its final screen without painting dozens of historical frames", async () => {
+    const currentPage = await openHarness();
+    try {
+      const result = await currentPage.evaluate(async xtermUrl => {
+        const { Terminal } = await import(xtermUrl);
+        const { createTerminalWriteQueue } = await import("/src/terminal-write-buffer.ts");
+        const host = document.createElement("div");
+        host.style.cssText = "position:fixed;inset:0;background:black;z-index:999999";
+        document.body.append(host);
+        const term = new Terminal({ cols: 100, rows: 24 });
+        term.open(host);
+        await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+        const screen = Array.from({ length: 24 }, (_, i) => `\x1b[${i + 1};1H\x1b[3${i % 7}m${(`Terminal rendering row ${i} `).repeat(3)}`).join("");
+        const data = new TextEncoder().encode(screen.repeat(160) + "\x1b[HREPLAY_COMPLETE");
+        const queue = createTerminalWriteQueue({ write: (bytes, done) => term.write(bytes, done) });
+        let renders = 0;
+        const startedAt = performance.now();
+        try {
+          await new Promise<void>(resolve => {
+            term.onRender(() => {
+              renders++;
+              if (term.buffer.active.getLine(term.buffer.active.baseY)?.translateToString(true).startsWith("REPLAY_COMPLETE")) resolve();
+            });
+            queue.push(data);
+          });
+        } finally { queue.dispose(); term.dispose(); host.remove(); }
+        return { renders, elapsedMs: performance.now() - startedAt, bytes: data.length };
+      }, `/@fs/${resolve(uiRoot, "../../node_modules/@xterm/xterm/lib/xterm.mjs").replace(/\\/g, "/")}`);
+      assert(result.renders <= 7, `Replay exposed intermediate screens: ${JSON.stringify(result)}`);
+    } finally { await currentPage.close(); }
+  }, 30000);
+
+  test("ANSI-heavy replay keeps input tasks responsive and paints the queued caret echo", async () => {
+    const currentPage = await openHarness();
+    try {
+      await currentPage.evaluate(async xtermUrl => {
+        const { Terminal } = await import(xtermUrl);
+        const { createTerminalWriteQueue } = await import("/src/terminal-write-buffer.ts");
+        const host = document.createElement("div");
+        host.style.cssText = "position:fixed;inset:0;background:black;z-index:999999";
+        document.body.append(host);
+        const term = new Terminal({ cols: 100, rows: 24 });
+        term.open(host);
+        await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+        const encoder = new TextEncoder();
+        const payload = encoder.encode("\x1b[31mA\x1b[32mB\x1b[0m".repeat(65536) + "\r\nREPLAY_COMPLETE");
+        const input: Array<{ data: string; buffered: number }> = [];
+        let maxTaskGapMs = 0, inputTasksDuringReplay = 0, lastTaskAt = performance.now();
+        let echoAt: number | undefined;
+        const startedAt = performance.now();
+        const queue = createTerminalWriteQueue({ write: (bytes, done) => term.write(bytes, done) });
+        const inputTaskTimer = setInterval(() => {
+          const now = performance.now();
+          maxTaskGapMs = Math.max(maxTaskGapMs, now - lastTaskAt); lastTaskAt = now;
+          if (queue.queuedBytes() > 0) inputTasksDuringReplay++;
+        }, 0);
+        term.onData(data => { input.push({ data, buffered: queue.queuedBytes() }); queue.push(encoder.encode(data)); });
+        term.onRender(() => {
+          const line = term.buffer.active.getLine(term.buffer.active.baseY + term.buffer.active.cursorY);
+          if (line?.translateToString(true).includes("REPLAY_COMPLETEZ")) {
+            echoAt ??= performance.now(); host.dataset.echoPainted = "true";
+          }
+        });
+        term.focus();
+        (window as any).heavyReplayProbe = {
+          host, result: () => ({ input, maxTaskGapMs, inputTasksDuringReplay, echoMs: echoAt === undefined ? null : echoAt - startedAt }),
+          dispose: () => { clearInterval(inputTaskTimer); queue.dispose(); term.dispose(); host.remove(); },
+        };
+        queue.push(payload);
+      }, `/@fs/${resolve(uiRoot, "../../node_modules/@xterm/xterm/lib/xterm.mjs").replace(/\\/g, "/")}`);
+      await currentPage.keyboard.type("Z");
+      await currentPage.waitForFunction(() => (window as any).heavyReplayProbe.host.dataset.echoPainted === "true", undefined, { timeout: 2000 });
+      const result = await currentPage.evaluate(() => (window as any).heavyReplayProbe.result());
+      console.log("ANSI replay input responsiveness", JSON.stringify(result));
+      assert(result.input.some((sample: { data: string; buffered: number }) => sample.data === "Z" && sample.buffered > 0), `Caret input must be delivered before catch-up ends: ${JSON.stringify(result)}`);
+      assert(result.inputTasksDuringReplay > 0, `Replay must yield to other tasks: ${JSON.stringify(result)}`);
+      assert(result.maxTaskGapMs < 100, `Replay blocked input tasks for a long frame: ${JSON.stringify(result)}`);
+    } finally {
+      await currentPage.evaluate(() => (window as any).heavyReplayProbe?.dispose());
+      await currentPage.close();
+    }
+  }, 30000);
+
   test("typed terminal echo catches up through fragmented output at low display FPS", async () => {
     const currentPage = await browser.newPage();
     try {

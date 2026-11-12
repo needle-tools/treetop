@@ -3942,7 +3942,6 @@
                               <span class="work-action-group-summary-main">
                                 {@render renderWorkOverviewPills(
                                   groupOverview,
-                                  false,
                                 )}
                               </span>
                               {@render renderWorkOverviewRightMeta(

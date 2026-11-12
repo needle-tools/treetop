@@ -64,6 +64,26 @@ test("small terminal echo starts immediately and old parser callbacks cannot rev
 
 const bytes = (...n: number[]) => new Uint8Array(n);
 
+test("a full terminal snapshot catches up in four bounded parser turns", () => {
+  const scheduled: (() => void)[] = [], completions: (() => void)[] = [];
+  const writes: Uint8Array[] = [];
+  const replay = Uint8Array.from({ length: 256 * 1024 }, (_, i) => i % 251);
+  const queue = createTerminalWriteQueue({
+    schedule: callback => { scheduled.push(callback); return callback; },
+    cancel: () => {},
+    write: (data, done) => { writes.push(data); completions.push(done); },
+  });
+  queue.push(replay);
+  while (completions.length) {
+    completions.shift()!();
+    scheduled.shift()?.();
+  }
+  expect(writes).toHaveLength(4);
+  expect(writes.every(data => data.length <= 64 * 1024)).toBe(true);
+  expect(Buffer.concat(writes)).toEqual(Buffer.from(replay));
+  queue.dispose();
+});
+
 test("fragmented output is batched before a typed echo instead of taking one yield per packet", () => {
   const scheduled: (() => void)[] = [], completions: (() => void)[] = [];
   const writes: Uint8Array[] = [];

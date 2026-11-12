@@ -20,7 +20,7 @@
  */
 
 import { apiUrl, withRequestDeadline } from "./api";
-import { isUiIdle, isUserTyping, createResumeRefresh, onResume } from "./ui-idle";
+import { isUiIdle, createResumeRefresh, onResume } from "./ui-idle";
 import { record } from "./timings";
 
 export interface InflightRec {
@@ -476,7 +476,7 @@ const INITIAL_TICK_GRACE_MS = 50;
 
 const singleton = createSessionPoller({
   fetchImpl: (...args) => fetch(...args),
-  isIdle: () => isUiIdle() || isUserTyping(),
+  isIdle: isUiIdle,
 });
 
 const resumePoll = createResumeRefresh(() => {void singleton.tick();});

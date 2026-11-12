@@ -773,6 +773,16 @@ type RepoSkeleton = NdjsonRepo;
 type RepoFull = NdjsonRepo;
 
 describe("fetchReposNDJSON stream-parsing logic", () => {
+  test("forwards discovery phase separately from the repo's persisted data", () => {
+    const received: Array<{ repo: unknown; phase: string | undefined }> = [];
+    const repo = { id: "preview", path: "/repo", name: "Preview", addedAt: "2024-01-01", worktrees: [] };
+    parseNDJSONLines([
+      JSON.stringify({ type: "repo", phase: "discovery", repo }),
+      JSON.stringify({ type: "repo", repo }),
+    ], { onRepo: (repo, phase) => received.push({ repo, phase }) });
+    expect(received).toEqual([{ repo, phase: "discovery" }, { repo, phase: undefined }]);
+  });
+
   const manifestLine = JSON.stringify({
     type: "manifest",
     repos: [

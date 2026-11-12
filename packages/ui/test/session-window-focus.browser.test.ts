@@ -8,6 +8,118 @@ import { chromium } from "playwright-core";
 import { createServer } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 
+test("stream recovery and session data stay fresh during continuous typing", { timeout: 60000 }, async () => {
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  const cacheDir = await mkdtemp(resolve(tmpdir(), "treetop-focus-vite-"));
+  const server = await createServer({ root, configFile: false, cacheDir,
+    optimizeDeps: { entries: ["src/main.ts"] },
+    plugins: [svelte()],
+    resolve: { alias: { "@treetop/nicifier": resolve(root, "../nicifier/src/index.ts") } },
+    server: { host: "127.0.0.1", port: 0, hmr: false }, logLevel: "error",
+  });
+  let browser;
+  try {
+    await server.listen();
+    const address = server.httpServer!.address();
+    assert(address && typeof address !== "string");
+    browser = await chromium.launch({ channel: process.platform === "win32" ? "msedge" : "chrome", headless: true });
+    const page = await browser.newPage();
+    let repoRequests = 0;
+    let repoRevision = 0;
+    let sessionRevision = 0;
+    const errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.route("**/api/**", route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === "/api/repos") {
+        repoRequests++;
+        const repo = { id: "freshness-probe", name: `Snapshot ${repoRevision}`, path: "/freshness-probe", addedAt: "2026-01-01", worktrees: [], remotes: [] };
+        return route.fulfill({ contentType: "application/x-ndjson", body: JSON.stringify({ type: "manifest", repos: [repo] }) + "\n" + JSON.stringify({ type: "repo", repo }) + "\n" });
+      }
+      if (path === "/api/agent-usage") return route.fulfill({ json: { agents: {} } });
+      if (path === "/api/sessions/batch") {
+        const { sources } = route.request().postDataJSON();
+        return route.fulfill({ json: { results: sources.map(({ source }: { source: string }) => ({
+          source, status: 200, etag: String(sessionRevision), body: JSON.stringify({ revision: sessionRevision }),
+        })) } });
+      }
+      const lists = ["/api/notes", "/api/events", "/api/terminals", "/api/terminals/persisted", "/api/shells", "/api/daemons", "/api/messages", "/api/reminders", "/api/peers", "/api/active-sends", "/api/editors"];
+      return route.fulfill({ json: lists.includes(path) ? [] : {} });
+    });
+    await page.addInitScript(() => {
+      // EventSource is the external transport boundary; exercise App's actual
+      // reconnect/onopen wiring without connecting to a user's daemon.
+      window.EventSource = class extends EventTarget {
+        static CONNECTING = 0; static OPEN = 1; static CLOSED = 2;
+        readyState = 1;
+        onopen: (() => void) | null = null;
+        onerror = null;
+        onmessage = null;
+        constructor() {
+          super();
+          if (!(window as any).firstStream) (window as any).firstStream = this;
+          else setTimeout(() => this.onopen?.(), 0);
+        }
+        close() { this.readyState = 2; }
+      } as unknown as typeof EventSource;
+    });
+    await page.goto(`http://127.0.0.1:${address.port}/`, { waitUntil: "networkidle" });
+    await page.waitForTimeout(2200);
+    assert(repoRequests > 0, `App did not load: ${errors.join("; ")}`);
+    await page.getByText("Snapshot 0").first().waitFor();
+    // The initial load can finish before SSE connects. State changed during
+    // that gap still needs a catch-up on the first successful connection.
+    repoRevision = 1;
+    await page.evaluate(() => (window as any).firstStream.onopen());
+    await page.getByText("Snapshot 1").first().waitFor({ timeout: 4000 });
+    await page.evaluate(async () => {
+      const path = "/src/session-poll.ts";
+      const { registerSessionPoll } = await import(/* @vite-ignore */path);
+      (window as any).sessionRevisions = [];
+      (window as any).unregisterTypingProbe = registerSessionPoll({
+        source: "/typing-freshness.jsonl", getSessionId: () => undefined,
+        onSession: (body: string) => (window as any).sessionRevisions.push(JSON.parse(body).revision),
+        onInflight: () => {},
+      });
+    });
+    await page.waitForFunction(() => (window as any).sessionRevisions.includes(0));
+    const before = repoRequests;
+    sessionRevision = 1;
+    await page.evaluate(() => {
+      const input = document.createElement("textarea");
+      input.id = "typing-probe"; document.body.append(input); input.focus();
+      const key = () => input.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
+      let hidden = true;
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+      document.dispatchEvent(new Event("visibilitychange"));
+      key();
+      (window as any).typingTimer = setInterval(key, 50);
+      hidden = false;
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await page.waitForTimeout(1100);
+    assert.equal(repoRequests, before + 1, "App return must refresh once even while typing continues");
+    sessionRevision = 2;
+    await page.evaluate(async () => {
+      const path = "/src/session-poll.ts";
+      const { requestSessionPollNow } = await import(/* @vite-ignore */path);
+      await requestSessionPollNow();
+    });
+    assert(await page.evaluate(() => (window as any).sessionRevisions.includes(2)), "Explicit session refresh was suppressed while typing");
+    sessionRevision = 3;
+    await page.waitForFunction(() => (window as any).sessionRevisions.includes(3), undefined, { timeout: 3000 });
+    await page.evaluate(() => clearInterval((window as any).typingTimer));
+    await page.waitForTimeout(200);
+    assert.equal(repoRequests, before + 1, "Resume and stream recovery must coalesce into one refresh");
+    await page.evaluate(() => (window as any).unregisterTypingProbe());
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser?.close(); await server.close();
+    assert.equal(dirname(cacheDir), resolve(tmpdir()));
+    await rm(cacheDir, { recursive: true, force: true });
+  }
+});
+
 test("a visible new terminal starts despite stale ancestor animation hints", {timeout:60000}, async () => {
   const root=resolve(dirname(fileURLToPath(import.meta.url)),"..");
   const cacheDir=await mkdtemp(resolve(tmpdir(),"treetop-focus-vite-"));

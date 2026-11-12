@@ -223,6 +223,9 @@
     stroke-linejoin: round;
   }
   .diff-lines {
+    width: max-content;
+    min-width: 100%;
+    box-sizing: border-box;
     padding: 0.35rem 0;
   }
   .diff-head + .diff-lines {

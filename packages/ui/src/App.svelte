@@ -3143,7 +3143,7 @@
       // Skip while idle/hidden — the user isn't looking and the
       // transient session will still be promoted on the next
       // wake-up load() (registered via onResume).
-      if (isUiIdle() || isUserTyping()) return;
+      if (isUiIdle()) return;
       void load("transient-discovery");
     }, TRANSIENT_DISCOVERY_POLL_MS);
   } else if (!hasTransientDiscoverySessions && newSessionPollTimer) {
@@ -3452,7 +3452,7 @@
       if (
         !shouldStartSingleFlightPoll({
           hasTarget: !!wt,
-          idle: isUiIdle() || isUserTyping(),
+          idle: isUiIdle(),
           inFlight: activeWtPollInFlight,
         })
       ) {
@@ -4742,7 +4742,7 @@
   async function fetchReposNDJSON(
     opts?: {
       onManifest?: (skeletons: Repo[]) => void;
-      onRepo?: (repo: Repo) => void;
+      onRepo?: (repo: Repo, phase?: "discovery") => void;
     },
     daemonId?: string,
   ): Promise<Repo[]> {
@@ -4854,17 +4854,18 @@
               // Apply the user's cross-daemon row order on top of the per-daemon
               // block layout so local + remote rows can interleave (no-op until
               // the user reorders — savedRepoOrder is empty by default).
-              repos = sortReposByKeys(
+              const nextRepos = sortReposByKeys(
                 replaceDaemonRepos(repos, daemonId, merged),
                 savedRepoOrder,
               );
+              if (nextRepos !== repos) repos = nextRepos;
               loading = false;
               // Reveal after the local manifest, not after every project's git
               // enrichment and remote-daemon scan have completed.
               if (!daemonId) onInitialLoad();
             });
           },
-          onRepo: (full: Repo) => {
+          onRepo: (full: Repo, phase?: "discovery") => {
             time("load.repo-upsert", () => {
               const receivedKey = daemonRepoKey(full);
               if (!receivedRepos.has(receivedKey)) {
@@ -4886,10 +4887,16 @@
                 if (pending === null) delete (full as { color?: string }).color;
                 else full.color = pending;
               }
-              repos = upsertRepo(repos, full);
-              if (liveTerms) openSessionsByWt = reconcileLiveAgentTerminals(
-                openSessionsByWt, repos, liveTerms,
-              ) as typeof openSessionsByWt;
+              const nextRepos = upsertRepo(repos, full, phase);
+              if (nextRepos !== repos) {
+                repos = nextRepos;
+                if (liveTerms) {
+                  const nextSessions = reconcileLiveAgentTerminals(
+                    openSessionsByWt, repos, liveTerms,
+                  ) as typeof openSessionsByWt;
+                  if (nextSessions !== openSessionsByWt) openSessionsByWt = nextSessions;
+                }
+              }
             });
           },
         });
@@ -4907,9 +4914,10 @@
               liveTerminalIds = new Set(parsed
                 .filter(t => !t?.exitedAt && typeof t?.id === "string")
                 .map(t => t.id));
-              openSessionsByWt = reconcileLiveAgentTerminals(
+              const nextSessions = reconcileLiveAgentTerminals(
                 openSessionsByWt, repos, parsed,
               ) as typeof openSessionsByWt;
+              if (nextSessions !== openSessionsByWt) openSessionsByWt = nextSessions;
             }
             initialTerminalSnapshotReady = true;
           },
@@ -4933,11 +4941,12 @@
         // sessions matchable only via the per-worktree agent scan (no
         // persisted resumeSessionId) also attach to their live PTY.
         if (liveTerms) {
-          openSessionsByWt = reconcileLiveAgentTerminals(
+          const nextSessions = reconcileLiveAgentTerminals(
             openSessionsByWt,
             repos,
             liveTerms,
           ) as typeof openSessionsByWt;
+          if (nextSessions !== openSessionsByWt) openSessionsByWt = nextSessions;
         }
         // Fan out to any registered remote daemons. Each contributes its
         // repos (tagged with its daemonId) into the merged `repos` array,
@@ -6827,7 +6836,7 @@
   // browser-only, which is fine — supergit's UI is a client-only SPA.
   $: if (remoteDaemons || daemonsOnline) syncRemoteStreams();
 
-  function subscribeToStream(): () => void {
+  function subscribeToStream(onOpen: () => void): () => void {
     const es = new EventSource(apiUrl("/api/stream"));
     es.addEventListener("codex_cli_state", (e: MessageEvent) => {
       replaceCodexCliStates(JSON.parse(e.data));
@@ -7152,7 +7161,7 @@
       // FS watchers were torn down and any git changes during the gap
       // were missed. Re-fetch everything on reconnect so the UI always
       // catches up to reality.
-      void load();
+      onOpen();
     };
     es.onerror = () => {
       streamConnected = false;
@@ -9308,23 +9317,32 @@
     // and never fires `error`, so it never auto-reconnects — live pushes
     // (dirty/ahead badges, new sessions) just stop until a manual reload.
     // Tear it down and resubscribe when the user returns (tab visible
-    // again) or the network comes back; resubscribing runs onopen → load()
-    // so the dashboard also catches up on whatever was missed. A short
+    // again) or the network comes back. Its catch-up shares the idle resume
+    // scheduler so activation runs one catch-up without starving it during typing. A short
     // dedupe window collapses the visibility+online+focus burst that fires
     // together on wake into a single reconnect.
-    let streamUnsub = subscribeToStream();
+    const resumeLoad = createResumeRefresh(() => {void load("resume");});
+    const onStreamOpen = () => {
+      // Even the first connection can arrive after the initial snapshot and
+      // miss changes in that gap. Every open needs a coalesced catch-up.
+      resumeLoad.schedule();
+    };
+    let streamUnsub = subscribeToStream(onStreamOpen);
     let lastStreamReconnectMs = Date.now();
     const reconnectStream = (): void => {
       const nowReconnect = Date.now();
       if (nowReconnect - lastStreamReconnectMs < 2000) return;
       lastStreamReconnectMs = nowReconnect;
       streamUnsub();
-      streamUnsub = subscribeToStream();
+      streamUnsub = subscribeToStream(onStreamOpen);
     };
     const onVisibleReconnect = (): void => {
       // Only on the hidden→visible edge; quick same-tab focus changes don't
       // background the stream, so don't churn a reconnect on those.
-      if (typeof document !== "undefined" && document.hidden) return;
+      if (typeof document !== "undefined" && document.hidden) {
+        resumeLoad.cancel();
+        return;
+      }
       reconnectStream();
     };
     document.addEventListener("visibilitychange", onVisibleReconnect);
@@ -9343,7 +9361,6 @@
     // keystroke's Layerize walks a smaller compositor tree (perf.md: Layerize
     // storm during typing). Toggles `body.is-typing`.
     const uninstallTyping = installTypingTracker();
-    const resumeLoad = createResumeRefresh(() => {void load("resume");});
     const unsubResume = onResume(() => {
       // User came back because they interacted. Let that interaction render
       // first, then refresh stale dashboard state in the background.

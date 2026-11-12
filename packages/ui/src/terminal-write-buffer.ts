@@ -315,7 +315,10 @@ export function createTerminalWriteQueue(options: {
   let size = 0, generation = 0;
   let writing = false, disposed = false;
   let task: unknown = null;
-  const chunkBytes = Math.max(1, Math.floor(options.chunkBytes ?? 16 * 1024));
+  // xterm also schedules each write. Tiny parser batches pay both timer
+  // clamps and render historical screens one by one during replay. 64 KiB
+  // keeps parsing bounded without stretching a normal snapshot over frames.
+  const chunkBytes = Math.max(1, Math.floor(options.chunkBytes ?? 64 * 1024));
   const schedule = options.schedule ?? (callback => setTimeout(callback, 0));
   const cancel = options.cancel ?? (handle => clearTimeout(handle as ReturnType<typeof setTimeout>));
   function drain() {
