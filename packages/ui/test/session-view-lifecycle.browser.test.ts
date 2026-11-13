@@ -2,7 +2,7 @@ import { after, before, describe, test as nodeTest } from "node:test";
 import assert from "node:assert/strict";
 import type { ServerResponse } from "node:http";
 import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { chromium, webkit, type Browser, type Page } from "playwright-core";
@@ -352,7 +352,7 @@ after(async () => {
   }
 }, { timeout: 10_000 });
 
-async function openHarness(options: { query?: string } = {}): Promise<Page> {
+async function openHarness(options: { query?: string; setup?: (page: Page) => Promise<void> } = {}): Promise<Page> {
   latestTurnComplete = false;
   const currentPage = await browser.newPage({
     viewport: { width: 900, height: 680 },
@@ -369,6 +369,7 @@ async function openHarness(options: { query?: string } = {}): Promise<Page> {
   // Attach immediately: navigation failures must not leave an unhandled timer.
   void streamReady.catch(() => {});
   try {
+    await options.setup?.(currentPage);
     await currentPage.goto(
       `${origin}/test/browser/session-view-lifecycle.html${options.query ? `?${options.query}` : ""}`,
       { waitUntil: "networkidle" },
@@ -485,6 +486,77 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       assert.ok(remembered.includes("--no-daemon"));
     } finally {await page.close();}
   },60_000);
+
+  for (const delivery of ["history", "live"] as const) {
+    test(`shows standalone ${delivery} image views in collapsed timeline rows without a click`, async () => {
+      const viewedPaths = ["/tmp/viewed image #1 値.svg", "/tmp/viewed-image-2.svg", "/tmp/viewed-image-3.svg"].map(path => pathToFileURL(path).href);
+      const paths = [...viewedPaths, "/tmp/tool-viewed-image.svg"];
+      const items: Record<string, unknown>[] = [
+        ...viewedPaths.map((path, index) => ({ id: `image-view-${index}`, type: "imageView", path })),
+        // Embedded media and the synthesized tool preview describe one image.
+        { id: "image-tool", type: "dynamicToolCall", tool: "view_image", arguments: { path: paths[3] } },
+        { id: "after-images", type: "reasoning", summary: [{ type: "summary_text", text: "Checking the next step" }] },
+        { id: "after-images-reply", type: "agentMessage", text: "Continuing the check." },
+      ];
+      const requests: { path: string | null; max: string | null }[] = [];
+      let currentPage: Page | undefined;
+      try {
+        usageHistoryItems = delivery === "history" ? items : [];
+        currentPage = await openHarness({ setup: async page => {
+          await page.route("**/api/image?**", route => {
+            const url = new URL(route.request().url());
+            requests.push({ path: url.searchParams.get("path"), max: url.searchParams.get("max") });
+            return route.fulfill({ status: paths.includes(url.searchParams.get("path") ?? "") ? 200 : 404,
+              contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#639"/></svg>' });
+          });
+        } });
+        if (delivery === "live") {
+          emitCodexEvents([
+            { kind: "notification", method: "turn/started", threadId, turnId: latestTurnId, receivedAt: new Date().toISOString(), params: { turn: { id: latestTurnId } } },
+            ...items.map(item => ({ kind: "notification", method: "item/completed", threadId, turnId: latestTurnId, receivedAt: new Date().toISOString(), params: { threadId, turnId: latestTurnId, item } })),
+          ]);
+          await currentPage.getByText("Continuing the check.", { exact: true }).waitFor();
+        }
+        const round = currentPage.locator(".work-foldout").last();
+        if (!await round.evaluate(el => (el as HTMLDetailsElement).open)) await round.locator(":scope > summary").click();
+        const steps = round.locator(".work-detail-toggle");
+        if (!(await steps.innerText()).includes("Showing")) await steps.click();
+        await round.locator(".work-detail-entries").waitFor();
+        await round.locator(".work-action-group").first().waitFor();
+        for (const group of await round.locator(".work-action-group").all()) {
+          if (!await group.evaluate(el => (el as HTMLDetailsElement).open)) await group.locator(":scope > summary").click({ position: { x: 4, y: 4 } });
+          await group.locator(":scope > .work-action-group-entries").waitFor();
+        }
+        const thumbnails = round.locator(".work-entry > summary .work-tool-summary-media-strip img");
+        await waitForCondition(async () => await thumbnails.count() === paths.length, "Image views have labels but no inline previews");
+        // Read earlier image rows using real scroll intent, so a live pane
+        // does not keep following its tail over the inspection below.
+        const viewport = (await currentPage.locator(".messages").boundingBox())!;
+        await currentPage.mouse.move(viewport.x + 4, viewport.y + 4);
+        await currentPage.mouse.wheel(0, -100);
+        await waitForCondition(async () => await currentPage!.locator(".session-tail-follow").getAttribute("aria-label") === "Jump to latest transcript message", "Reader scroll did not pause the live tail");
+        for (const thumbnail of await thumbnails.all()) {
+          await thumbnail.scrollIntoViewIfNeeded();
+          await waitForCondition(async () => await thumbnail.evaluate(el => (el as HTMLImageElement).complete && (el as HTMLImageElement).naturalWidth > 0), "Visible thumbnail did not decode without opening its entry");
+          const geometry = await thumbnail.evaluate(el => {
+            const row = el.closest("summary")!.getBoundingClientRect();
+            const image = el.getBoundingClientRect();
+            return { open: (el.closest("details") as HTMLDetailsElement).open, width: image.width, height: image.height, left: image.left, right: image.right, rowLeft: row.left, rowRight: row.right };
+          });
+          assert.equal(geometry.open, false, "Preview must be available while its timeline entry is collapsed");
+          assert(geometry.width > 0 && geometry.height > 0 && geometry.left >= (geometry.rowLeft + geometry.rowRight) / 2 && geometry.right <= geometry.rowRight + 1);
+        }
+        assert.equal(new Set(requests.map(request => request.path)).size, paths.length);
+        assert(requests.every(request => request.max === "320"), "Inline rows retain the existing thumbnail request size");
+        await thumbnails.last().click();
+        await currentPage.locator(".transcript-media-scrim img").waitFor();
+        assert.equal(await round.locator("details.work-entry[open]").count(), 0, "Zooming a thumbnail must not toggle its timeline entry");
+      } finally {
+        usageHistoryItems = [];
+        await currentPage?.close();
+      }
+    }, 30000);
+  }
 
   for (const surface of ["live", "transcript"] as const) {
     test(`shows tool-time percentages in ${surface} action-group summaries`, async () => {

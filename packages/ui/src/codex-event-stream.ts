@@ -1593,7 +1593,7 @@ export function codexLiveMessagesFromEvent(
   messages.push(...codexCollaborationMessages(liveItem, timestamp, context.parentThreadId));
   if (
     (event.method === "item/started" || event.method === "item/completed") &&
-    liveItem?.type === "userMessage"
+    (liveItem?.type === "userMessage" || liveItem?.type === "imageView")
   ) {
     const turnId =
       event.turnId ??

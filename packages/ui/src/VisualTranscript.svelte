@@ -1285,12 +1285,12 @@
     return label.match(/^[✓⚠✕](\d+)$/)?.[1];
   }
 
-  function workEntryToolMediaBlocks(
+  function workEntryImageBlocks(
+    entryBlocks: readonly NormalizedBlock[],
     block: NormalizedBlock | undefined,
     resultBlock?: NormalizedBlock | undefined,
     pairedMedia: readonly NormalizedBlock[] = [],
   ): NormalizedBlock[] {
-    if (!block) return [];
     const synthesized = visualToolMediaBlocks(block, resultBlock).map(
       (media): NormalizedBlock => ({
         type: "media",
@@ -1305,16 +1305,10 @@
       }),
     );
     const seen = new Set<string>();
-    return [...synthesized, ...pairedMedia]
+    return [...entryBlocks, ...pairedMedia, ...synthesized]
       .filter((media) => media.type === "media" && media.mediaKind === "image")
       .filter((media) => {
-        const key = [
-          media.path ?? "",
-          media.url ?? "",
-          media.title ?? "",
-          media.text ?? "",
-          media.toolUseId ?? "",
-        ].join("\u0000");
+        const key = media.path ?? media.url ?? media.title ?? "image";
         if (seen.has(key)) return false;
         seen.add(key);
         return true;
@@ -3231,7 +3225,8 @@
                                 displayEntry.previewContext,
                               )
                             : ""}
-                          {@const toolMediaBlocks = workEntryToolMediaBlocks(
+                          {@const toolMediaBlocks = workEntryImageBlocks(
+                            entry.blocks,
                             toolBlock,
                             visibleResultBlock,
                             displayEntry.pairedMedia,

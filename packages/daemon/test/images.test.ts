@@ -2,6 +2,7 @@ import { test, expect, describe } from "bun:test";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { serveImage } from "../src/images";
 
 // Minimal PNG header (8 bytes) — enough that Bun.file.exists() is true
@@ -54,6 +55,13 @@ describe("serveImage", () => {
     const path = await writeTempPng("Screenshot 2026-05-12 at 04.12.14.png");
     const r = await serveImage(path);
     expect(r.status).toBe(200);
+  });
+
+  test("serves file URLs emitted by app-server image views, including escaped filenames", async () => {
+    const path = await writeTempPng("image #1 値.png");
+    const r = await serveImage(pathToFileURL(path).href, { maxSide: 320 });
+    expect(r.status).toBe(200);
+    if (r.status === 200) expect(new Uint8Array(await r.file.arrayBuffer())).toEqual(PNG_HEADER);
   });
 
   test("accepts each image extension on the allowlist", async () => {

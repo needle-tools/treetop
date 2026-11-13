@@ -8,6 +8,8 @@
  * origin.
  */
 
+import { fileURLToPath } from "node:url";
+
 const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i;
 
 export type ServeImageResult =
@@ -29,6 +31,13 @@ export async function serveImage(
 ): Promise<ServeImageResult> {
   if (typeof path !== "string" || path.length === 0) {
     return { status: 400, error: "?path required" };
+  }
+  if (path.startsWith("file://")) {
+    try {
+      path = fileURLToPath(path);
+    } catch {
+      return { status: 400, error: "invalid file URL" };
+    }
   }
   if (!IMAGE_EXT_RE.test(path)) {
     return { status: 400, error: "not an image extension" };

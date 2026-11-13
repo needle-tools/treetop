@@ -3923,6 +3923,17 @@ describe("codex event stream hub", () => {
     ]);
   });
 
+  test.each(["item/started", "item/completed"])("normalizes standalone %s image views to the history media contract", (method) => {
+    const item = { id: "image-view-1", type: "imageView", path: "file:///tmp/viewed%20image%20%231.png" };
+    const history = codexAppHistoryMessagesFromThread({ turns: [{ id: "turn-1", items: [item] }] });
+    const live = codexLiveMessagesFromEvent({ kind: "notification", method,
+      threadId: "thread-1", turnId: "turn-1", receivedAt: "2026-11-13T16:20:23.000Z",
+      params: { threadId: "thread-1", turnId: "turn-1", item } });
+    expect(live).toHaveLength(1);
+    expect(stripTimestamps(live)).toEqual(stripTimestamps(history));
+    expect(live[0]!.blocks[0]).toMatchObject({ type: "media", mediaKind: "image", path: item.path });
+  });
+
   test("keeps app-server imageView items in their timeline work entries", () => {
     const messages = codexAppHistoryMessagesFromThread({
       turns: [
