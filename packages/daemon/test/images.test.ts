@@ -74,6 +74,7 @@ describe("serveImage", () => {
       "svg",
       "bmp",
       "ico",
+      "avif",
     ]) {
       const path = await writeTempPng(`probe.${ext}`);
       const r = await serveImage(path);

@@ -487,6 +487,111 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
     } finally {await page.close();}
   },60_000);
 
+  test("keeps offscreen image subscriptions stable through text updates and loads on entry", async () => {
+    let currentPage: Page | undefined;
+    let requests = 0;
+    try {
+      usageHistoryItems = [
+        { id: "observed-image", type: "imageView", path: "/tmp/observed-image.svg" },
+        { id: "observer-reply", type: "agentMessage", text: "Observer base" },
+      ];
+      currentPage = await openHarness({ setup: async page => {
+        await page.addInitScript(() => {
+          (window as any).imageObservations = 0;
+          const observe = IntersectionObserver.prototype.observe;
+          IntersectionObserver.prototype.observe = function (target) {
+            if (target.matches(".work-tool-summary-media-strip img")) (window as any).imageObservations++;
+            return observe.call(this, target);
+          };
+        });
+        await page.route("**/api/image?**", route => {
+          requests++;
+          return route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="90"><rect width="160" height="90" fill="teal"/></svg>' });
+        });
+      } });
+      const hidden = await currentPage.addStyleTag({ content: ".work-tool-summary-media-strip img { transform:translateX(-10000px) }" });
+      const round = currentPage.locator(".work-foldout").last();
+      if (!await round.evaluate(el => (el as HTMLDetailsElement).open)) await round.locator(":scope > summary").click({ position: { x: 4, y: 4 } });
+      const steps = round.locator(".work-detail-toggle");
+      if (!(await steps.innerText()).includes("Showing")) await steps.click();
+      await round.locator(".work-action-group").first().waitFor();
+      for (const group of await round.locator(".work-action-group").all()) {
+        if (!await group.evaluate(el => (el as HTMLDetailsElement).open)) await group.locator(":scope > summary").click({ position: { x: 4, y: 4 } });
+        await group.locator(":scope > .work-action-group-entries").waitFor();
+      }
+      const thumbnail = round.locator('[data-visual-scroll-anchor*="observed-image"] > summary img');
+      await thumbnail.waitFor({ state: "attached" });
+      emitCodexEvents([{ kind: "notification", method: "turn/started", threadId, turnId: latestTurnId, receivedAt: new Date().toISOString(), params: { turn: { id: latestTurnId } } }]);
+      await currentPage.getByRole("button", { name: "Stop Codex", exact: true }).waitFor();
+      const baseline = await currentPage.evaluate(() => (window as any).imageObservations);
+      for (let i = 0; i < 4; i++) {
+        emitCodexEvents([{ kind: "notification", method: "item/agentMessage/delta", threadId, turnId: latestTurnId, receivedAt: new Date().toISOString(), params: { itemId: "observer-reply", delta: ` update-${i}` } }]);
+        await currentPage.getByText(`update-${i}`, { exact: false }).waitFor();
+      }
+      assert.equal(await currentPage.evaluate(() => (window as any).imageObservations), baseline, "Text-only updates rebuilt pending image observers");
+      assert.equal(requests, 0, "Offscreen images should remain lazy");
+      await hidden.evaluate(el => el.remove());
+      await thumbnail.scrollIntoViewIfNeeded();
+      await waitForCondition(async () => await thumbnail.evaluate(el => (el as HTMLImageElement).complete && (el as HTMLImageElement).naturalWidth > 0), "Retained observer did not load the image when it entered view");
+      assert.equal(requests, 1);
+    } finally {
+      usageHistoryItems = [];
+      await currentPage?.close();
+    }
+  }, 30000);
+
+  test("uses recoverable image sources and retains distinct snapshots of the same file", async () => {
+    const svg = (color: string) => `<svg xmlns="http://www.w3.org/2000/svg" width="160" height="90"><rect width="160" height="90" fill="${color}"/></svg>`;
+    const data = (color: string) => Buffer.from(svg(color)).toString("base64");
+    const urlOnly = pathToFileURL("/tmp/url-only-image.svg").href;
+    const cachedUrl = "/api/session/media?source=image-fixture&hash=cached";
+    const requests: string[] = [];
+    let currentPage: Page | undefined;
+    try {
+      usageHistoryItems = [
+        { id: "source-images", type: "mcpToolCall", tool: "capture_screenshot", arguments: {}, result: { content: [
+          { type: "image", path: "/missing/cached.svg", url: cachedUrl, title: "Cached image" },
+          { type: "image", path: "/tmp/reused.svg", url: `data:image/svg+xml;base64,${data("red")}`, title: "First snapshot" },
+          { type: "image", path: "/tmp/reused.svg", url: `data:image/svg+xml;base64,${data("blue")}`, title: "Second snapshot" },
+          { type: "image", url: urlOnly, title: "File URL image" },
+          { type: "image", mimeType: "image/svg+xml", data: data("green"), title: "MCP image" },
+        ] } },
+        { id: "source-images-reply", type: "agentMessage", text: "Images captured." },
+      ];
+      currentPage = await openHarness({ setup: async page => {
+        await page.route("**/api/image?**", route => {
+          const path = new URL(route.request().url()).searchParams.get("path") ?? "";
+          requests.push(path);
+          return path === urlOnly
+            ? route.fulfill({ contentType: "image/svg+xml", body: svg("orange") })
+            : route.fulfill({ status: 404, json: { error: "not found" } });
+        });
+        await page.route("**/api/session/media?**", route => route.fulfill({ contentType: "image/svg+xml", body: svg("purple") }));
+      } });
+      const round = currentPage.locator(".work-foldout").last();
+      if (!await round.evaluate(el => (el as HTMLDetailsElement).open)) await round.locator(":scope > summary").click({ position: { x: 4, y: 4 } });
+      const steps = round.locator(".work-detail-toggle");
+      if (!(await steps.innerText()).includes("Showing")) await steps.click();
+      await round.locator(".work-action-group").first().waitFor();
+      for (const group of await round.locator(".work-action-group").all()) {
+        if (!await group.evaluate(el => (el as HTMLDetailsElement).open)) await group.locator(":scope > summary").click({ position: { x: 4, y: 4 } });
+        await group.locator(":scope > .work-action-group-entries").waitFor();
+      }
+      const thumbnails = round.locator('[data-visual-scroll-anchor*="source-images"] > summary img');
+      await waitForCondition(async () => await thumbnails.count() === 5, "Distinct inline snapshots were collapsed into one image");
+      for (const image of await thumbnails.all()) {
+        await image.scrollIntoViewIfNeeded();
+        await waitForCondition(async () => await image.evaluate(el => (el as HTMLImageElement).complete && (el as HTMLImageElement).naturalWidth > 0), `Image source failed: ${await image.getAttribute("alt")}`);
+      }
+      assert.deepEqual(requests, [urlOnly], "A persisted image URL must avoid reading a stale local path");
+      await thumbnails.first().click();
+      assert((await currentPage.locator(".transcript-media-scrim img").getAttribute("src"))?.startsWith(cachedUrl));
+    } finally {
+      usageHistoryItems = [];
+      await currentPage?.close();
+    }
+  }, 30000);
+
   for (const delivery of ["history", "live"] as const) {
     test(`shows standalone ${delivery} image views in collapsed timeline rows without a click`, async () => {
       const viewedPaths = ["/tmp/viewed image #1 値.svg", "/tmp/viewed-image-2.svg", "/tmp/viewed-image-3.svg"].map(path => pathToFileURL(path).href);
@@ -518,7 +623,7 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
           await currentPage.getByText("Continuing the check.", { exact: true }).waitFor();
         }
         const round = currentPage.locator(".work-foldout").last();
-        if (!await round.evaluate(el => (el as HTMLDetailsElement).open)) await round.locator(":scope > summary").click();
+        if (!await round.evaluate(el => (el as HTMLDetailsElement).open)) await round.locator(":scope > summary").click({ position: { x: 4, y: 4 } });
         const steps = round.locator(".work-detail-toggle");
         if (!(await steps.innerText()).includes("Showing")) await steps.click();
         await round.locator(".work-detail-entries").waitFor();

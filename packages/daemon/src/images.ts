@@ -10,7 +10,7 @@
 
 import { fileURLToPath } from "node:url";
 
-const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i;
+const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i;
 
 export type ServeImageResult =
   | { status: 400; error: string }

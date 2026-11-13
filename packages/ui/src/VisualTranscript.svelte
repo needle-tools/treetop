@@ -1304,11 +1304,16 @@
         toolUseId: media.toolUseId,
       }),
     );
+    const images = [...entryBlocks, ...pairedMedia, ...synthesized]
+      .filter((media) => media.type === "media" && media.mediaKind === "image");
+    const sourcedPaths = new Set(images.flatMap(media => media.path && media.url ? [media.path] : []));
     const seen = new Set<string>();
-    return [...entryBlocks, ...pairedMedia, ...synthesized]
-      .filter((media) => media.type === "media" && media.mediaKind === "image")
+    return images
       .filter((media) => {
-        const key = media.path ?? media.url ?? media.title ?? "image";
+        // Keep distinct captured versions of a reused path. A path-only tool
+        // preview is redundant when the result carries its own image source.
+        if (!media.url && media.path && sourcedPaths.has(media.path)) return false;
+        const key = media.url ?? media.path ?? media.title ?? "image";
         if (seen.has(key)) return false;
         seen.add(key);
         return true;
@@ -1419,19 +1424,8 @@
     block: NormalizedBlock,
     options: { thumbnail?: boolean } = {},
   ): string | undefined {
-    // A dropped standalone transcript can retain the inline image bytes while
-    // also carrying the original path for identity/deduplication. There is no
-    // daemon available to serve that path, so keep the self-contained source.
-    if (block.url?.startsWith("data:")) return block.url;
-    if (block.path && block.mediaKind === "image") {
-      const path = `/api/image?path=${encodeURIComponent(block.path)}`;
-      return apiUrl(
-        options.thumbnail
-          ? appendQueryParam(path, "max", String(TRANSCRIPT_THUMB_MAX_SIDE))
-          : path,
-        daemonId,
-      );
-    }
+    // Explicit sources retain captured bytes even when the original file has
+    // moved or been overwritten. Use the path when no explicit source exists.
     if (block.url?.startsWith("/api/")) {
       const path =
         options.thumbnail && block.url.startsWith("/api/session/media")
@@ -1442,6 +1436,17 @@
             )
           : block.url;
       return apiUrl(path, daemonId);
+    }
+    if (block.url && !block.url.startsWith("file://")) return block.url;
+    const imagePath = block.url?.startsWith("file://") ? block.url : block.path;
+    if (imagePath && block.mediaKind === "image") {
+      const path = `/api/image?path=${encodeURIComponent(imagePath)}`;
+      return apiUrl(
+        options.thumbnail
+          ? appendQueryParam(path, "max", String(TRANSCRIPT_THUMB_MAX_SIDE))
+          : path,
+        daemonId,
+      );
     }
     return block.url;
   }

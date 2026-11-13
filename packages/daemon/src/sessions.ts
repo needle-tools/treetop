@@ -439,9 +439,11 @@ function findInlineDataUrlByHash(value: unknown, hash: string): string | null {
   }
   if (value && typeof value === "object") {
     const record = value as Record<string, unknown>;
+    const mimeType = stringProp(record, "mime_type") ?? stringProp(record, "mimeType") ?? stringProp(record, "media_type");
     const imageDataUrl = rawBase64ImageDataUrl(
-      stringProp(record, "result") ?? stringProp(record, "b64_json"),
-      stringProp(record, "mime_type") ?? stringProp(record, "mimeType"),
+      stringProp(record, "result") ?? stringProp(record, "b64_json") ??
+        (mimeType?.toLowerCase().startsWith("image/") ? stringProp(record, "data") : undefined),
+      mimeType,
     );
     if (imageDataUrl && inlineDataHash(imageDataUrl) === hash) {
       return imageDataUrl;
@@ -481,7 +483,8 @@ export async function readSessionInlineMedia(
       (!line.includes("data:") &&
         !line.includes("image_generation") &&
         !line.includes("imageGeneration") &&
-        !line.includes("b64_json"))
+        !line.includes("b64_json") &&
+        !line.includes('"data"'))
     ) {
       return null;
     }

@@ -3069,6 +3069,10 @@ function codexMediaBlockFromContent(
   if (mimeType) block.mimeType = mimeType;
   if (path) block.path = path;
   if (url) block.url = url;
+  else if (kind === "image" && mimeType?.toLowerCase().startsWith("image/")) {
+    const data = stringField(container, "data") ?? stringField(raw, "data");
+    if (data) block.url = `data:${mimeType};base64,${data.replace(/\s+/g, "")}`;
+  }
   return block;
 }
 
@@ -3078,6 +3082,18 @@ function codexToolOutputBlocksFromPayload(output: unknown): {
 } {
   if (typeof output === "string") return { text: output, mediaBlocks: [] };
   if (!Array.isArray(output)) {
+    if (output && typeof output === "object") {
+      const record = output as Record<string, unknown>;
+      if (Array.isArray(record.content)) {
+        const parsed = codexToolOutputBlocksFromPayload(record.content);
+        if (parsed.text || parsed.mediaBlocks.length) {
+          const { content, isError, ...metadata } = record;
+          if (isError === true) metadata.isError = true;
+          const details = Object.keys(metadata).length ? stringifyPayload(metadata) : "";
+          return { text: [parsed.text, details].filter(Boolean).join("\n"), mediaBlocks: parsed.mediaBlocks };
+        }
+      }
+    }
     return { text: stringifyPayload(output), mediaBlocks: [] };
   }
   const textParts: string[] = [];

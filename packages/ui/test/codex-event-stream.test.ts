@@ -4086,6 +4086,41 @@ describe("codex event stream hub", () => {
     );
   });
 
+  test.each(["array", "mcp-envelope"])("preserves base64 tool images in %s live and history output without dumping image bytes into text", (shape) => {
+    const data = Buffer.from("image bytes").toString("base64");
+    const image = shape === "array"
+      ? { type: "image", source: { type: "base64", media_type: "image/png", data } }
+      : { type: "image", mimeType: "image/png", data };
+    const content = [{ type: "text", text: "Screenshot captured." }, image];
+    const item = { id: "mcp-image", type: "mcpToolCall", tool: "capture_screenshot", arguments: {},
+      result: shape === "array" ? content : { content, structuredContent: { width: 320, height: 180 } } };
+    const history = codexAppHistoryMessagesFromThread({ turns: [{ id: "turn-1", items: [item] }] });
+    const live = codexLiveMessagesFromEvent({ kind: "notification", method: "item/completed", threadId: "thread-1", turnId: "turn-1",
+      receivedAt: "2026-11-13T16:20:23.000Z", params: { threadId: "thread-1", turnId: "turn-1", item } });
+    expect(stripTimestamps(live)).toEqual(stripTimestamps(history));
+    const blocks = live.flatMap(message => message.blocks);
+    expect(blocks.find(block => block.type === "media")).toMatchObject({ mediaKind: "image", mimeType: "image/png", url: `data:image/png;base64,${data}` });
+    const text = blocks.filter(block => block.type === "tool_result").map(block => block.text).join("\n");
+    expect(text).toContain("Screenshot captured.");
+    expect(text).not.toContain(data);
+    if (shape === "mcp-envelope") expect(text).toContain('"width": 320');
+  });
+
+  test("retains MCP error metadata and unfamiliar structured tool output", () => {
+    for (const result of [
+      { content: [{ type: "text", text: "Capture failed" }], isError: true, structuredContent: { reason: "unavailable" } },
+      { content: [{ custom: "domain data" }], label: "structured result" },
+    ]) {
+      const messages = codexAppHistoryMessagesFromThread({ turns: [{ id: "turn-1", items: [{ id: "result-metadata", type: "mcpToolCall", tool: "capture_screenshot", result }] }] });
+      const text = messages.flatMap(message => message.blocks).find(block => block.type === "tool_result")?.text;
+      if ("isError" in result) {
+        expect(text).toContain("Capture failed");
+        expect(text).toContain('"isError": true');
+        expect(text).toContain('"reason": "unavailable"');
+      } else expect(text).toBe(JSON.stringify(result, null, 2));
+    }
+  });
+
   test("normalizes app-server tool output image content in live and history", () => {
     const dataUrl = `data:image/png;base64,${Buffer.from("image bytes").toString("base64")}`;
     const toolUse = {

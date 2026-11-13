@@ -1236,6 +1236,23 @@ describe("parseCodexJsonl", () => {
     ]);
   });
 
+  test("does not guess or leak viewed paths when a wrapper forwards fewer images than it inspected", () => {
+    const dataUrl = `data:image/png;base64,${Buffer.from("captured image bytes").toString("base64")}`;
+    const row = (payload: unknown, type = "response_item") => JSON.stringify({ timestamp: "2026-11-13T16:20:23.000Z", type, payload });
+    const view = (path: string) => row({ type: "item_completed", item: { type: "ImageView", path } }, "event_msg");
+    const session = parseCodexJsonl([
+      row({ type: "custom_tool_call", name: "exec", call_id: "wrapper-images", input: 'for (const path of paths) { const r = await tools.view_image({path}); if (path === chosen) image(r.image_url); }' }),
+      view("file:///tmp/first.png"), view("file:///tmp/second.png"),
+      row({ type: "custom_tool_call_output", call_id: "wrapper-images", output: [{ type: "input_image", image_url: dataUrl }] }),
+      row({ type: "function_call", name: "view_image", call_id: "next-image", arguments: JSON.stringify({ path: "/tmp/next.png" }) }),
+      view("file:///tmp/next.png"),
+      row({ type: "function_call_output", call_id: "next-image", output: [{ type: "input_image", image_url: dataUrl }] }),
+    ].join("\n"));
+    const results = session.messages.filter(message => message.role === "tool");
+    expect(results[0]?.blocks.find(block => block.type === "media")?.path).toBeUndefined();
+    expect(results[1]?.blocks.find(block => block.type === "media")?.path).toBe("/tmp/next.png");
+  });
+
   test("associates ImageView completion paths with pathless wrapper images", () => {
     const dataUrl = `data:image/png;base64,${Buffer.from("image bytes").toString("base64")}`;
     const text = [
@@ -2317,6 +2334,30 @@ describe("getSessionResponseJson cache", () => {
       expect(media.mimeType).toBe("image/png");
       expect(Buffer.from(media.bytes).toString("utf-8")).toBe("image bytes");
     }
+  });
+
+  test.each(["mcp", "base64-source"])("serves %s tool image bytes through compact transcript media URLs", async (shape) => {
+    const dir = await mkdtemp(join(tmpdir(), "supergit-session-images-"));
+    const path = join(dir, "session.jsonl");
+    const bytes = Buffer.from("captured image bytes");
+    const data = bytes.toString("base64") + "\n";
+    const dataUrl = `data:image/png;base64,${bytes.toString("base64")}`;
+    const hash = createHash("sha256").update(dataUrl).digest("hex");
+    const image = shape === "mcp"
+      ? { type: "image", mimeType: "image/png", data, path: "/missing/original.png" }
+      : { type: "image", source: { type: "base64", media_type: "image/png", data } };
+    const content = [{ type: "text", text: "Screenshot captured." }, image];
+    await writeFile(path, JSON.stringify({ timestamp: "2026-11-13T16:20:23.000Z", type: "response_item",
+      payload: { type: "function_call_output", call_id: "image-tool", output: shape === "mcp" ? { content, structuredContent: { width: 320 } } : content } }) + "\n");
+    const body = await getSessionResponseJson("codex", path);
+    expect(body).not.toContain(bytes.toString("base64"));
+    const session = JSON.parse(body);
+    const mediaBlock = session.messages.flatMap((message: { blocks: { type: string; url?: string }[] }) => message.blocks).find((block: { type: string }) => block.type === "media");
+    expect(mediaBlock?.url).toBe(`/api/session/media?source=${encodeURIComponent(path)}&hash=${hash}`);
+    if (shape === "mcp") expect(body).toContain("Screenshot captured.");
+    const media = await readSessionInlineMedia(path, hash);
+    expect(media.status).toBe(200);
+    if (media.status === 200) expect(Buffer.from(media.bytes)).toEqual(bytes);
   });
 
   test("exposes Codex generated image result data as compact session media URLs", async () => {

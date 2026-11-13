@@ -432,19 +432,22 @@ function contentMedia(
     string(container, "path") ??
     string(container, "file_path") ??
     string(container, "filePath");
-  const rawUrl = string(raw, "url") ??
+  const explicitUrl = string(raw, "url") ??
     string(raw, "image_url") ??
     string(container, "url") ??
     string(container, "image_url");
-  const dataMime = rawUrl?.match(/^data:([^;,]+)?(?:;[^,]*)?,/i)?.[1];
-  const url = dataMime ? undefined : rawUrl;
-  const mimeType = string(raw, "mime_type") ??
+  const declaredMime = string(raw, "mime_type") ??
     string(raw, "mimeType") ??
     string(raw, "media_type") ??
     string(container, "mime_type") ??
     string(container, "mimeType") ??
-    string(container, "media_type") ??
-    dataMime;
+    string(container, "media_type");
+  const data = string(container, "data") ?? string(raw, "data");
+  const rawUrl = explicitUrl ?? (declaredMime?.toLowerCase().startsWith("image/") && data
+    ? `data:${declaredMime};base64,${data.replace(/\s+/g, "")}` : undefined);
+  const dataMime = rawUrl?.match(/^data:([^;,]+)?(?:;[^,]*)?,/i)?.[1];
+  const url = dataMime ? undefined : rawUrl;
+  const mimeType = declaredMime ?? dataMime;
   const kind = mediaKind(type, mimeType, path ?? url);
   const knownType = [
     "image", "input_image", "output_image", "localImage", "file", "artifact",
@@ -466,7 +469,7 @@ function contentMedia(
     ...(mimeType ? { mimeType } : {}),
     ...(path ? { path } : {}),
     ...(url ? { url } : {}),
-    ...(!path && !url && (object(raw.source)?.type === "base64" || dataMime)
+    ...(!url && (object(raw.source)?.type === "base64" || dataMime)
       ? {
           text: `[${mimeType ?? "image"} data stored in source transcript]`,
           ...(rawUrl ? resolveInlineData?.(rawUrl) : {}),
@@ -480,7 +483,19 @@ function toolOutput(
   resolveInlineData?: CodexTranscriptNormalizerOptions["resolveInlineData"],
 ): { text: string; mediaBlocks: CodexTranscriptBlock[] } {
   if (typeof output === "string") return { text: output, mediaBlocks: [] };
-  if (!Array.isArray(output)) return { text: "", mediaBlocks: [] };
+  if (!Array.isArray(output)) {
+    const record = object(output);
+    if (record && Array.isArray(record.content)) {
+      const parsed = toolOutput(record.content, resolveInlineData);
+      if (parsed.text || parsed.mediaBlocks.length) {
+        const { content, isError, ...metadata } = record;
+        if (isError === true) metadata.isError = true;
+        const details = Object.keys(metadata).length ? JSON.stringify(metadata, null, 2) : "";
+        return { text: [parsed.text, details].filter(Boolean).join("\n"), mediaBlocks: parsed.mediaBlocks };
+      }
+    }
+    return { text: "", mediaBlocks: [] };
+  }
   const texts: string[] = [];
   const mediaBlocks: CodexTranscriptBlock[] = [];
   let pendingImagePath: string | undefined;
@@ -1167,9 +1182,9 @@ export function createCodexTranscriptNormalizer(options: CodexTranscriptNormaliz
         const rosterBlocks = name === "list_agents"
           ? subagentRosterBlocks(output.text, agentPath, subagentIdByPath, clip)
           : [];
-        if (name === "view_image" && pendingViewedImagePaths.length > 0) {
-          for (const media of output.mediaBlocks) {
-            if (media.mediaKind !== "image") continue;
+        const viewedImages = output.mediaBlocks.filter(media => media.mediaKind === "image");
+        if (name === "view_image" && pendingViewedImagePaths.length === viewedImages.length) {
+          for (const media of viewedImages) {
             const path = pendingViewedImagePaths.shift();
             if (!path || media.path) continue;
             media.path = path;
@@ -1177,6 +1192,9 @@ export function createCodexTranscriptNormalizer(options: CodexTranscriptNormaliz
             media.alt = media.title;
           }
         }
+        // Wrapper code can inspect more images than it forwards. Unmatched
+        // paths cannot identify these bytes or a later tool's output.
+        pendingViewedImagePaths.length = 0;
         if (["get_goal", "create_goal", "update_goal"].includes(name ?? "")) {
           const goal = goalBlock(output.text);
           return { recognized: true, messages: goal ? [message("system", [goal], timestamp)] : [] };
