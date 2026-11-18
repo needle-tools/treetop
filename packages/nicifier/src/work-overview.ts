@@ -1417,9 +1417,10 @@ export function visualWorkDetailGroups<T extends VisualWorkDisplayEntryLike>(
   function flushActions(): void {
     if (pendingActions.length === 0) return;
     const first = pendingActions[0]!;
-    const last = pendingActions[pendingActions.length - 1]!;
     groups.push({
-      id: `actions:${visualWorkDisplayEntryGroupKey(first)}:${visualWorkDisplayEntryGroupKey(last)}`,
+      // A growing group keeps its mounted details and reader state. Including
+      // the last action replaces every existing entry on each streamed append.
+      id: `actions:${visualWorkDisplayEntryGroupKey(first)}`,
       kind: "actions",
       entries: pendingActions,
       overviewEntries: [...pendingActions],

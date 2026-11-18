@@ -9090,9 +9090,29 @@ describe("visualWorkOverview", () => {
       ["response", 1],
       ["actions", 2],
     ]);
-    expect(groups[0]?.id).toBe("actions:1:2");
+    expect(groups[0]?.id).toBe("actions:1");
     expect(groups[1]?.id).toBe("response:3");
-    expect(groups[2]?.id).toBe("actions:4:5");
+    expect(groups[2]?.id).toBe("actions:4");
+  });
+
+  it("retains a live action group's identity as more actions arrive", () => {
+    const entries = [0, 1, 2].map((messageIndex) => {
+      const blocks = [
+        { type: "thinking" as const, text: `Planning action ${messageIndex}` },
+      ];
+      return {
+        kind: "entry" as const,
+        entry: {
+          message: { role: "assistant" as const, blocks },
+          blocks,
+          messageIndex,
+        },
+      };
+    });
+    const initial = visualWorkDetailGroups(entries.slice(0, 1));
+    const growing = visualWorkDetailGroups(entries);
+    expect(growing[0]?.id).toBe(initial[0]?.id);
+    expect(growing[0]?.entries).toEqual(entries);
   });
 
   it("auto-opens only the latest live action group", () => {

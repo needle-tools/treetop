@@ -434,6 +434,7 @@ export class SessionScrollController {
   }
 
   onScroll(): void {
+    const scrollMoved = !!this.el && this.el.scrollTop !== this.observedScrollTop;
     // A tail update can replace a tall live-work row with a short completed
     // summary before adding the next turn. The browser clamps scrollTop and
     // emits a normal scroll event for that layout change. It is not reader
@@ -532,7 +533,11 @@ export class SessionScrollController {
       this.observedScrollTop = this.el.scrollTop;
     }
     this.saveMemory();
-    this.options.requestOlder?.();
+    // Delayed notifications from our own writes can arrive after follow has
+    // settled. History prefetch pauses following and changes the render window,
+    // so only a reader moving through history may request it here. Upward wheel
+    // intent still requests history even when already at the start.
+    if (scrollMoved && this.paused) this.options.requestOlder?.();
   }
 
   onLiveWorkBodyScroll(workKey: string, body: HTMLElement): void {

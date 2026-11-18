@@ -2274,6 +2274,7 @@
       const delta = anchor.el.scrollHeight - anchor.scrollHeight;
       if (delta <= 0) return;
       anchor.el.scrollTop = anchor.scrollTop + delta;
+      sessionScroll.recordProgrammaticScroll();
     });
   }
 

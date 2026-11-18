@@ -2960,6 +2960,171 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
     30_000,
   );
 
+  test("keeps a long app-server turn following while its current action group grows", async () => {
+    historicalWorkGroupCount = 140;
+    const currentPage = await openHarness();
+    try {
+      emitCodexEvents([
+        {
+          kind: "notification",
+          method: "turn/started",
+          threadId,
+          turnId: latestTurnId,
+          receivedAt: new Date().toISOString(),
+          params: { turn: { id: latestTurnId } },
+        },
+      ]);
+      await currentPage.waitForTimeout(200);
+      const userRows = await currentPage
+        .locator(".messages .user-message")
+        .count();
+      await currentPage
+        .locator(".messages")
+        .evaluate((el) => el.dispatchEvent(new Event("scroll")));
+      await currentPage.waitForTimeout(100);
+      assert.equal(
+        await currentPage.locator(".messages .user-message").count(),
+        userRows,
+        "A no-movement layout notification loaded older history while following",
+      );
+      const group = await currentPage
+        .locator(".work-action-group[open]")
+        .last()
+        .elementHandle();
+      assert(group);
+      const liveBody = currentPage.locator(
+        ".work-foldout-live > .work-foldout-body",
+      );
+      await liveBody.evaluate((body) => {
+        const el = body as HTMLElement;
+        el.dataset.minimumScrollTop = String(el.scrollTop);
+        const sample = () => {
+          if (!el.isConnected) return;
+          el.dataset.minimumScrollTop = String(
+            Math.min(Number(el.dataset.minimumScrollTop), el.scrollTop),
+          );
+          requestAnimationFrame(sample);
+        };
+        requestAnimationFrame(sample);
+      });
+      for (let index = 0; index < 25; index++) {
+        const beforeTop = await liveBody.evaluate((body) => {
+          const el = body as HTMLElement;
+          el.dataset.minimumScrollTop = String(el.scrollTop);
+          return el.scrollTop;
+        });
+        const marker = `Planning live action ${index}`;
+        emitCodexEvents([
+          {
+            kind: "notification",
+            method: "item/completed",
+            threadId,
+            turnId: latestTurnId,
+            receivedAt: new Date().toISOString(),
+            params: {
+              item: {
+                id: `long-turn-reasoning-${index}`,
+                type: "reasoning",
+                summary: [{ type: "summary_text", text: marker }],
+              },
+            },
+          },
+          {
+            kind: "notification",
+            method: "item/completed",
+            threadId,
+            turnId: latestTurnId,
+            receivedAt: new Date().toISOString(),
+            params: {
+              item: {
+                id: `long-turn-command-${index}`,
+                type: "commandExecution",
+                command: `cat src/action-${index}.ts`,
+                status: "completed",
+                aggregatedOutput: "Done",
+                durationMs: 1000,
+              },
+            },
+          },
+        ]);
+        const latest = currentPage
+          .locator(".work-action-group[open]")
+          .getByText(`action-${index}.ts`);
+        await latest.waitFor({ state: "attached", timeout: 5000 });
+        assert(
+          await group.evaluate((el) => el.isConnected),
+          "Appending an action replaced the open group's DOM",
+        );
+        await currentPage.waitForTimeout(100);
+        const lowestTop = await liveBody.evaluate((body) =>
+          Number((body as HTMLElement).dataset.minimumScrollTop),
+        );
+        assert(
+          lowestTop >= beforeTop - 4,
+          `Action ${index} flashed back from ${beforeTop}px to ${lowestTop}px`,
+        );
+        const geometry = await latest.evaluate((el) => {
+          const outer = el.closest(".messages")!;
+          const body = el.closest(".work-foldout-body")!;
+          const viewport = outer.getBoundingClientRect();
+          const nested = body.getBoundingClientRect();
+          const text = el.getBoundingClientRect();
+          return {
+            textTop: text.top,
+            textBottom: text.bottom,
+            top: Math.max(viewport.top, nested.top),
+            bottom: Math.min(viewport.bottom, nested.bottom),
+            outerTop: outer.scrollTop,
+            bodyTop: body.scrollTop,
+            bodyHeight: body.scrollHeight,
+            bodyClient: body.clientHeight,
+          };
+        });
+        assert(
+          geometry.textTop >= geometry.top - 4 &&
+            geometry.textBottom <= geometry.bottom + 4,
+          `Action ${index} is outside the followed viewport: ${JSON.stringify(geometry)}`,
+        );
+        assert.equal(
+          await currentPage
+            .locator(".session-tail-follow")
+            .getAttribute("aria-label"),
+          "Following latest transcript messages",
+        );
+      }
+      await liveBody.hover();
+      await currentPage.mouse.wheel(0, -40);
+      await waitForCondition(
+        async () =>
+          (await currentPage.locator(".messages .user-message").count()) >
+          userRows,
+        "Reader scrolling did not load older history",
+      );
+      await waitForCondition(
+        async () =>
+          await liveBody.evaluate(
+            (el) => el.scrollHeight - el.clientHeight - el.scrollTop > 20,
+          ),
+        "Reader scrolling did not leave the live-body tail",
+      );
+      await currentPage.waitForTimeout(100);
+      await liveBody.evaluate((el) => {
+        el.scrollTop = el.scrollHeight;
+      });
+      await waitForCondition(
+        async () =>
+          (await currentPage
+            .locator(".session-tail-follow")
+            .getAttribute("aria-label")) ===
+          "Following latest transcript messages",
+        "History restoration detached the outer viewport after the reader returned to the live-body tail",
+      );
+    } finally {
+      historicalWorkGroupCount = 0;
+      await currentPage.close();
+    }
+  }, 30000);
+
   for (const width of [760, 360]) {
     for (const sendRequest of [true, false]) {
       test(`keeps each separate app-server response visible without an explicit end jump at ${width}px (${sendRequest ? "sent" : "resumed"} request)`, async () => {

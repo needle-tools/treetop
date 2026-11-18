@@ -128,6 +128,29 @@ function fakeLiveWorkScroller(opts: { zen?: boolean } = {}): {
 }
 
 describe("session scroll controller", () => {
+  test("a no-movement scroll notification does not request reader history", () => {
+    const scheduler = new ManualScheduler();
+    const { scroller } = fakeLiveWorkScroller();
+    let requests = 0;
+    const controller = createSessionScrollController({
+      scheduler,
+      requestOlder: () => requests++,
+    });
+    controller.setElement(scroller);
+    controller.updateTail("initial");
+    scheduler.flush();
+    controller.onScroll();
+    expect(requests).toBe(0);
+    expect(controller.isPaused).toBe(false);
+    scroller.scrollTop -= 80;
+    controller.onScroll();
+    expect(requests).toBe(1);
+    expect(controller.isPaused).toBe(true);
+    controller.onWheel({ deltaX: 0, deltaY: -80 } as WheelEvent);
+    expect(requests).toBe(2);
+    controller.dispose();
+  });
+
   test.each(["body first", "outer first"])(
     "keeps following nested reflow when outer geometry stays unchanged: %s",
     (order) => {

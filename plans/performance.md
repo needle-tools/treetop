@@ -244,6 +244,14 @@ an end-of-content gesture must not cancel output still being rendered. The
 end-jump control selects exact-end alignment, a separate mode from default
 live-work following.
 
+Action groups retain the identity of their first entry while growing. Using the
+last entry as part of the key replaces the entire open group on every append,
+losing its browser scroll anchor before the next follow correction. Native
+scroll notifications with unchanged position must not initiate history prefetch:
+that operation intentionally pauses following for a reader exploring older
+messages. History restoration records its programmatic position so fractional
+browser rounding is not interpreted as an upward reader gesture.
+
 ## Mechanics — what each Chrome phase actually costs
 
 Useful background for anyone touching the always-on chrome:
