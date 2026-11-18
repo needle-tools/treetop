@@ -730,6 +730,161 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
     } finally { await currentPage.close(); }
   }, 30000);
 
+  test("restores real nested-entry anchors across reflow and remount", async () => {
+    const currentPage = await openHarness();
+    try {
+      emitCodexEvents([
+        {
+          kind: "notification",
+          method: "turn/started",
+          threadId,
+          turnId: latestTurnId,
+          receivedAt: new Date().toISOString(),
+          params: { turn: { id: latestTurnId } },
+        },
+      ]);
+      const row = currentPage
+        .locator(".work-entry[data-visual-scroll-anchor]")
+        .first();
+      await row.waitFor({ state: "attached" });
+      const key = await row.getAttribute("data-visual-scroll-anchor");
+      assert(key);
+      const result = await currentPage.evaluate(async (key) => {
+        const { createSessionScrollController } =
+          await import("/src/session-scroll-controller.ts");
+        const tasks: Array<() => void> = [];
+        const controller = createSessionScrollController({
+          scheduler: {
+            afterRender: (task) => tasks.push(task),
+            nextFrame: (task) => tasks.push(task),
+          },
+        });
+        const flush = () => {
+          while (tasks.length) tasks.shift()!();
+        };
+        const create = (headHeight: number) => {
+          const el = document.createElement("div");
+          el.style.cssText =
+            "position:fixed;inset:20px;width:500px;height:300px;overflow:auto;overflow-anchor:none;z-index:999999";
+          const head = document.createElement("div");
+          head.style.height = `${headHeight}px`;
+          const target = document.createElement("div");
+          target.dataset.visualScrollAnchor = key;
+          target.style.height = "100px";
+          target.textContent = "Reader's current tool entry";
+          const tail = document.createElement("div");
+          tail.style.height = "1500px";
+          el.append(head, target, tail);
+          document.body.append(el);
+          return { el, head, target };
+        };
+        const first = create(400);
+        let replacement: ReturnType<typeof create> | undefined;
+        try {
+          controller.setMemoryKey("nested-anchor-round-trip");
+          controller.setElement(first.el);
+          controller.updateTail("initial");
+          flush();
+          first.el.scrollTop = 400;
+          controller.recordProgrammaticScroll();
+          controller.setPaused(true);
+          const offset = () =>
+            first.target.getBoundingClientRect().top -
+            first.el.getBoundingClientRect().top;
+          const before = offset();
+          const anchor = controller.capturePausedReaderAnchor();
+          if (!anchor) throw new Error("No nested anchor captured");
+          first.head.style.height = "500px";
+          controller.restorePausedReaderAnchor(anchor);
+          flush();
+          const afterReflow = offset();
+          controller.setElement(null);
+          first.el.remove();
+          replacement = create(600);
+          controller.setElement(replacement.el);
+          flush();
+          const afterRemount =
+            replacement.target.getBoundingClientRect().top -
+            replacement.el.getBoundingClientRect().top;
+          return { before, afterReflow, afterRemount };
+        } finally {
+          controller.dispose();
+          first.el.remove();
+          replacement?.el.remove();
+        }
+      }, key);
+      assert(
+        Math.abs(result.afterReflow - result.before) < 1,
+        `Reflow lost the nested reader anchor: ${JSON.stringify(result)}`,
+      );
+      assert(
+        Math.abs(result.afterRemount - result.before) < 1,
+        `Remount lost the nested reader anchor: ${JSON.stringify(result)}`,
+      );
+    } finally {
+      await currentPage.close();
+    }
+  }, 30000);
+
+  test("keeps an expanded tool row mounted when its first result arrives", async () => {
+    const currentPage = await openHarness();
+    try {
+      const command = {
+        id: "pending-anchor",
+        type: "commandExecution",
+        command: "cat src/pending-anchor.ts",
+      };
+      const event = (method: string, item: Record<string, unknown>) => ({
+        kind: "notification",
+        method,
+        threadId,
+        turnId: latestTurnId,
+        receivedAt: new Date().toISOString(),
+        params: { item },
+      });
+      emitCodexEvents([
+        {
+          kind: "notification",
+          method: "turn/started",
+          threadId,
+          turnId: latestTurnId,
+          receivedAt: new Date().toISOString(),
+          params: { turn: { id: latestTurnId } },
+        },
+        event("item/started", { ...command, status: "inProgress" }),
+      ]);
+      const row = currentPage
+        .locator("details.work-entry")
+        .filter({ hasText: "pending-anchor.ts" });
+      await row.waitFor({ state: "attached" });
+      await row.locator("summary").first().click();
+      assert(await row.evaluate((el) => (el as HTMLDetailsElement).open));
+      const original = await row.elementHandle();
+      assert(original);
+      emitCodexEvents([
+        event("item/completed", {
+          ...command,
+          status: "completed",
+          aggregatedOutput: "RESULT_FOR_EXPANDED_ROW",
+          durationMs: 1000,
+        }),
+      ]);
+      await currentPage
+        .getByText("RESULT_FOR_EXPANDED_ROW", { exact: true })
+        .waitFor({ state: "attached", timeout: 5000 });
+      assert(
+        await original.evaluate((el) => el.isConnected),
+        "The tool result replaced the open row",
+      );
+      assert(
+        await row.evaluate((el) => (el as HTMLDetailsElement).open),
+        "The tool result discarded the expanded state",
+      );
+    } finally {
+      await currentPage.close();
+    }
+  }, 30000);
+
   test("native downward wheel movement wins over a paused render correction", async () => {
     const currentPage = await openHarness();
     try {
@@ -1152,6 +1307,8 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
     try {
       emitCodexEvents([{ kind: "notification", method: "turn/started", threadId, turnId: latestTurnId,
         receivedAt: "2026-10-01T10:00:01.000Z", params: { threadId, turn: { id: latestTurnId } } }]);
+      const originalWork = await currentPage.locator(".work-foldout-live").locator("..").elementHandle();
+      assert(originalWork);
       await currentPage.locator("textarea.composer-input").fill("STEER_KEEP_THIS_MESSAGE");
       await currentPage.locator(".composer-steer").waitFor();
       await currentPage.locator(".composer-steer").click();
@@ -1176,6 +1333,7 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       assert.equal(await currentPage.locator(".work-steering-user-message").isVisible(), true);
       assert.equal(await currentPage.locator(".work-steering-user-message").evaluate(element =>
         element.closest(".work-action-group") === null), true);
+      assert(await originalWork.evaluate(el => el.isConnected), "Post-steer output replaced the original work round and lost its earlier entries");
     } finally {
       await currentPage.close();
     }

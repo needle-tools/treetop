@@ -8,6 +8,7 @@ import {
 import {
   applyVisualTranscriptDeltaPatches,
   buildVisualWorkDisplayEntries,
+  getVisualWorkDisplayEntryKey,
   buildVisualTranscriptItems,
   createVisualSubagentTracker,
   visualSubagentMetaFromBlock,
@@ -2477,6 +2478,250 @@ describe("updateVisualTranscriptItems", () => {
         { active: true },
       ).map((item) => item.kind),
     );
+  });
+
+  for (const layout of [
+    "started after request",
+    "started before request",
+    "turn identity",
+  ] as const) {
+    for (const active of [false, true]) {
+      it(`keeps incremental work equivalent to a full projection after steering: ${layout}, active=${active}`, () => {
+        const turnId = layout === "turn identity" ? "live-turn" : undefined;
+        const request: Message = {
+          ...msg("user", "Implement this"),
+          id: "request",
+          turnId,
+        };
+        const started: Message = {
+          id: "started",
+          role: "system",
+          blocks: [{ type: "marker", text: "[Task started]" }],
+        };
+        const initial =
+          layout === "turn identity"
+            ? [request]
+            : layout === "started before request"
+              ? [started, request]
+              : [request, started];
+        const messages: Message[] = [
+          ...initial,
+          { ...msg("assistant", "Initial progress"), id: "progress", turnId },
+          { id: "hidden-user", role: "user", blocks: [{ type: "goal" }] },
+          {
+            ...msg("user", "Also run tests"),
+            id: "steer-1",
+            intent: "steer",
+            turnId,
+          },
+          { ...msg("assistant", "Running tests"), id: "after-steer-1", turnId },
+          {
+            id: "tool",
+            role: "assistant",
+            turnId,
+            blocks: [
+              { type: "tool_use", toolName: "exec_command", toolUseId: "tests" },
+            ],
+          },
+          {
+            ...msg("user", "Check the browser too"),
+            id: "steer-2",
+            intent: "steer",
+            turnId,
+          },
+          { ...msg("assistant", "Browser checked"), id: "after-steer-2", turnId },
+        ];
+        let previousMessages: Message[] = [];
+        let previousItems = buildVisualTranscriptItems(previousMessages, {
+          active,
+          messageIndexOffset: 100,
+        });
+        for (let length = 1; length <= messages.length; length++) {
+          const current = messages.slice(0, length);
+          const next = updateVisualTranscriptItems({
+            previousMessages,
+            previousItems,
+            previousActive: active,
+            messages: current,
+            active,
+            messageIndexOffset: 100,
+            previousMessageIndexOffset: 100,
+          });
+          expect(next).toEqual(
+            buildVisualTranscriptItems(current, {
+              active,
+              messageIndexOffset: 100,
+            }),
+          );
+          previousMessages = current;
+          previousItems = next;
+        }
+      });
+    }
+  }
+
+  it("keeps legacy transcript windows on complete turns across multiple steering exchanges", () => {
+    const messages: Message[] = [
+      msg("user", "Previous request"),
+      msg("assistant", "Previous answer"),
+      { role: "system", blocks: [{ type: "marker", text: "[Task started]" }] },
+      msg("user", "Current request"),
+      msg("assistant", "Original work"),
+      { ...msg("user", "First adjustment"), intent: "steer" },
+      msg("assistant", "First progress"),
+      { ...msg("user", "Second adjustment"), intent: "steer" },
+      msg("assistant", "Latest progress"),
+    ];
+    const currentTurn = visualTranscriptMessageWindow(messages, {
+      minMessages: 2,
+      minUserTurns: 1,
+    });
+    expect(currentTurn.messages).toEqual(messages.slice(2));
+    const twoTurns = visualTranscriptMessageWindow(messages, {
+      minMessages: 2,
+      minUserTurns: 2,
+    });
+    expect(twoTurns.messages).toEqual(messages);
+  });
+
+  it("keeps promptless legacy transcript windows bounded", () => {
+    const messages = Array.from({ length: 500 }, (_, i) =>
+      msg("assistant", `Output ${i}`),
+    );
+    const window = visualTranscriptMessageWindow(messages, {
+      minMessages: 10,
+      minUserTurns: 2,
+    });
+    expect(window.messages).toEqual(messages.slice(-10));
+    expect(window.messageIndexOffset).toBe(490);
+  });
+
+  it("reindexes retained message objects when the history window's absolute offset changes", () => {
+    const previousMessages = [
+      msg("user", "First request"),
+      msg("assistant", "First answer"),
+      msg("user", "Current request"),
+      msg("assistant", "Working"),
+    ];
+    const previousItems = buildVisualTranscriptItems(previousMessages, {
+      active: true,
+      messageIndexOffset: 100,
+    });
+    const messages = [...previousMessages, msg("assistant", "New output")];
+    const next = updateVisualTranscriptItems({
+      previousMessages,
+      previousItems,
+      previousActive: true,
+      previousMessageIndexOffset: 100,
+      messageIndexOffset: 200,
+      messages,
+      active: true,
+    });
+    expect(next).toEqual(
+      buildVisualTranscriptItems(messages, {
+        active: true,
+        messageIndexOffset: 200,
+      }),
+    );
+  });
+
+  for (const canonical of [false, true]) {
+    for (const active of [false, true]) {
+      it(`keeps completed work when the next request follows a pending start: canonical=${canonical}, active=${active}`, () => {
+        const turnId = canonical ? "previous-turn" : undefined;
+        const messages: Message[] = [
+          { ...msg("user", "Previous request"), id: "previous-request", turnId },
+          {
+            id: "previous-thinking",
+            role: "assistant",
+            turnId,
+            blocks: [{ type: "thinking", text: "Previous work" }],
+          },
+          {
+            ...msg("assistant", "Previous final answer"),
+            id: "previous-answer",
+            turnId,
+          },
+          {
+            id: "pending-start",
+            role: "system",
+            turnId,
+            blocks: [{ type: "marker", text: "[Task started]" }],
+          },
+          {
+            ...msg("user", "Next request"),
+            id: "next-request",
+            turnId: canonical ? "next-turn" : undefined,
+          },
+          {
+            id: "next-thinking",
+            role: "assistant",
+            turnId: canonical ? "next-turn" : undefined,
+            blocks: [{ type: "thinking", text: "Next work" }],
+          },
+        ];
+        let previousMessages: Message[] = [];
+        let previousItems = buildVisualTranscriptItems(previousMessages, {
+          active,
+        });
+        for (let length = 1; length <= messages.length; length++) {
+          const current = messages.slice(0, length);
+          const next = updateVisualTranscriptItems({
+            previousMessages,
+            previousItems,
+            previousActive: active,
+            messages: current,
+            active,
+          });
+          expect(next).toEqual(buildVisualTranscriptItems(current, { active }));
+          previousMessages = current;
+          previousItems = next;
+        }
+      });
+    }
+  }
+
+  it("retains a tool row's identity as its paired results arrive", () => {
+    const tool: Message = {
+      id: "tool-call",
+      role: "assistant",
+      blocks: [
+        {
+          type: "tool_use",
+          toolName: "exec_command",
+          toolUseId: "call",
+          toolInput: { cmd: "cat example.ts" },
+        },
+      ],
+    };
+    const result = (id: string): Message => ({
+      id,
+      role: "user",
+      blocks: [
+        {
+          type: "tool_result",
+          toolUseId: "call",
+          text: "Output arrived",
+        },
+      ],
+    });
+    const messages = [tool, result("result-1"), result("result-2")];
+    const key = (length: number) => {
+      const display = buildVisualWorkDisplayEntries(
+        messages
+          .slice(0, length)
+          .map((message, messageIndex) => ({
+            message,
+            blocks: message.blocks,
+            messageIndex,
+          })),
+      );
+      const row = display.find((entry) => entry.entry.message.id === tool.id);
+      expect(row).toBeDefined();
+      return getVisualWorkDisplayEntryKey(row!);
+    };
+    expect(key(2)).toBe(key(1));
+    expect(key(3)).toBe(key(1));
   });
 
   it("keeps an appended live steering message inside the open work round", () => {

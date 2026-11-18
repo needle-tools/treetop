@@ -1461,6 +1461,7 @@
     NormalizedMessage
   >[] = [];
   let previousVisualSessionMessages: NormalizedMessage[] = [];
+  let previousVisualMessageIndexOffset = 0;
   let previousVisualTranscriptActive: boolean | undefined;
   let transcriptTurnPublishSeq = 0;
   let modelsDevPricing: ModelsDevPricingSnapshot | undefined;
@@ -1482,12 +1483,14 @@
       previousMessages: previousVisualSessionMessages,
       previousItems: visualTranscriptItems,
       previousActive: previousVisualTranscriptActive,
+      previousMessageIndexOffset: previousVisualMessageIndexOffset,
       messages: visualRenderWindow.messages,
       active: visualTranscriptActive,
       changeStartHint: relativeChangeStartHint,
       messageIndexOffset: visualRenderWindow.messageIndexOffset,
     });
     previousVisualSessionMessages = visualRenderWindow.messages;
+    previousVisualMessageIndexOffset = visualRenderWindow.messageIndexOffset;
     previousVisualTranscriptActive = visualTranscriptActive;
     visualTranscriptChangeStartHint = undefined;
     if (pausedReaderAnchor) {
@@ -1496,6 +1499,7 @@
   } else {
     visualTranscriptItems = [];
     previousVisualSessionMessages = [];
+    previousVisualMessageIndexOffset = 0;
     previousVisualTranscriptActive = undefined;
     visualTranscriptChangeStartHint = undefined;
   }

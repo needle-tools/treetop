@@ -252,6 +252,15 @@ that operation intentionally pauses following for a reader exploring older
 messages. History restoration records its programmatic position so fractional
 browser rounding is not interpreted as an upward reader gesture.
 
+Nested row identity belongs to its primary message, so pairing a result updates
+the row rather than replacing it. Composite DOM anchors use lossless string
+serialization; control characters cannot be looked up through CSS escaping.
+Steering and hidden records do not start new transcript turns. Both render
+windows and incremental replay retain the ordinary prompt and its start prefix.
+Replay requires the same absolute message-index base; a changed base or a
+canonical prefix that needs preceding parser state requires a fresh projection
+of the supplied window. Promptless windows retain their bounded tail.
+
 ## Mechanics — what each Chrome phase actually costs
 
 Useful background for anyone touching the always-on chrome:

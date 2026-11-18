@@ -1549,7 +1549,7 @@
     workKey: string,
     displayEntry: ReturnType<typeof buildVisualWorkDisplayEntries>[number],
   ): string {
-    return `${workKey}\u0000${getVisualWorkDisplayEntryKey(displayEntry)}`;
+    return JSON.stringify([workKey, getVisualWorkDisplayEntryKey(displayEntry)]);
   }
 
   function setWorkFoldoutBodyRendered(workKey: string, open: boolean): void {

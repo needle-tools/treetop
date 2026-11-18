@@ -2514,20 +2514,10 @@ export function getVisualWorkDisplayEntryKey<
   B extends MessageBlock,
   M extends Message<B>,
 >(displayEntry: VisualWorkDisplayEntry<B, M>): string {
-  const resultKey = displayEntry.pairedResult
-    ? getVisualWorkEntryKey(displayEntry.pairedResult)
-    : "";
-  const resultKeys = displayEntry.pairedResults
-    ?.map(getVisualWorkEntryKey)
-    .join(",");
-  const toolUseKey = displayEntry.pairedToolUse
-    ? getVisualWorkEntryKey(displayEntry.pairedToolUse)
-    : "";
+  // Results update the primary row; they do not create a new row identity.
   return [
     displayEntry.kind,
     getVisualWorkEntryKey(displayEntry.entry),
-    resultKeys ?? resultKey,
-    toolUseKey,
   ].join(":");
 }
 
@@ -2579,6 +2569,15 @@ export function reuseStableVisualTranscriptItems<
   });
 }
 
+function displayBlocks<B extends MessageBlock>(
+  message: Message<B> | undefined,
+): B[] {
+  const blocks = (message?.blocks ?? []).filter(
+    (block) => block.type !== "goal",
+  );
+  return isAssistantRoleLabelOnlyBlocks(message, blocks) ? [] : blocks;
+}
+
 export function buildVisualTranscriptItems<
   B extends MessageBlock,
   M extends Message<B>,
@@ -2592,13 +2591,6 @@ export function buildVisualTranscriptItems<
   let pendingTurnStartedAt: string | undefined;
   let previousTurnAcceptsSteering: boolean = false;
   const messageIndexOffset = opts.messageIndexOffset ?? 0;
-
-  function displayBlocks(message: M | undefined): B[] {
-    const blocks = ((message?.blocks ?? []) as B[]).filter(
-      (block) => block.type !== "goal",
-    );
-    return isAssistantRoleLabelOnlyBlocks(message, blocks) ? [] : blocks;
-  }
 
   function isTokenOnlyUsageMessage(message: M | undefined): boolean {
     return (
@@ -3037,12 +3029,7 @@ export function visualTranscriptMessageWindow<
       }
     }
   } else {
-    for (let index = start; index >= 0; index -= 1) {
-      if (messages[index]?.role === "user") {
-        start = index;
-        break;
-      }
-    }
+    start = lastTurnStartIndexAtOrBefore(messages, start) ?? start;
   }
 
   const minUserTurns = Math.max(0, Math.trunc(opts.minUserTurns ?? 2) || 0);
@@ -3062,10 +3049,10 @@ export function visualTranscriptMessageWindow<
     } else {
       let seenUserTurns = 0;
       for (let index = totalMessageCount - 1; index >= 0; index -= 1) {
-        if (messages[index]?.role !== "user") continue;
+        if (!isTurnStartingUserMessage(messages[index])) continue;
         seenUserTurns += 1;
         if (seenUserTurns >= minUserTurns) {
-          start = Math.min(start, index);
+          start = Math.min(start, lastTurnStartIndexAtOrBefore(messages, index)!);
           break;
         }
       }
@@ -3141,14 +3128,46 @@ function hintedCommonMessagePrefixLength<
   return index;
 }
 
-function lastUserMessageIndexAtOrBefore<
+function isTurnStartingUserMessage<B extends MessageBlock>(
+  message: Message<B> | undefined,
+): boolean {
+  return (
+    message?.role === "user" &&
+    userMessageIntent(message) !== "steer" &&
+    displayBlocks(message).length > 0
+  );
+}
+
+function lastTurnStartIndexAtOrBefore<
   B extends MessageBlock,
   M extends Message<B>,
->(messages: readonly M[], index: number): number {
+>(messages: readonly M[], index: number): number | undefined {
   for (let i = Math.min(index, messages.length - 1); i >= 0; i -= 1) {
-    if (messages[i]?.role === "user") return i;
+    if (!isTurnStartingUserMessage(messages[i])) continue;
+    // The full parser assigns a preceding task-start marker to this request.
+    // Keep that prefix when replaying the turn, including across invisible
+    // goal/context records. A steering row is never a new turn boundary.
+    for (let j = i - 1; j >= 0; j -= 1) {
+      const message = messages[j];
+      const blocks = displayBlocks(message);
+      if (
+        !blocks.length ||
+        (message?.role === "system" &&
+          blocks.every((block) => block.type === "context_update"))
+      )
+        continue;
+      return message?.role === "system" &&
+        blocks.some(
+          (block) =>
+            block.type === "marker" &&
+            visualMarkerKind(block.text) === "started",
+        )
+        ? j
+        : i;
+    }
+    return i;
   }
-  return 0;
+  return undefined;
 }
 
 function itemIsBeforeMessageIndex<B extends MessageBlock, M extends Message<B>>(
@@ -3171,6 +3190,8 @@ export function updateVisualTranscriptItems<
   active?: boolean;
   changeStartHint?: number;
   messageIndexOffset?: number;
+  /** Absolute base used by previousItems, before any history prepend. */
+  previousMessageIndexOffset?: number;
 }): VisualTranscriptItem<B, M>[] {
   const messageIndexOffset = Math.max(
     0,
@@ -3182,7 +3203,10 @@ export function updateVisualTranscriptItems<
       messageIndexOffset,
     });
   }
-  if (opts.previousActive !== opts.active) {
+  if (
+    opts.previousActive !== opts.active ||
+    (opts.previousMessageIndexOffset ?? 0) !== messageIndexOffset
+  ) {
     return reuseStableVisualTranscriptItems(
       opts.previousItems,
       buildVisualTranscriptItems(opts.messages, {
@@ -3212,19 +3236,19 @@ export function updateVisualTranscriptItems<
     );
   }
 
-  const appendedUser =
-    commonPrefix === opts.previousMessages.length &&
-    opts.messages[commonPrefix]?.role === "user";
-  const previousTail = opts.previousItems[opts.previousItems.length - 1];
-  const previousTailIsOpenWork =
-    previousTail?.kind === "work" && previousTail.open === true;
+  const checkpoint =
+    lastTurnStartIndexAtOrBefore(
+      opts.messages,
+      Math.max(0, commonPrefix - 1),
+    ) ?? 0;
+  // A canonical pre-user marker can be owned by the preceding turn. It is
+  // not a self-contained parser checkpoint; replay the supplied window so
+  // the full parser retains that ownership. Legacy untyped markers are local.
+  const checkpointMessage = opts.messages[checkpoint];
   const rebuildStart =
-    appendedUser && !previousTailIsOpenWork && opts.active !== true
-      ? commonPrefix
-      : lastUserMessageIndexAtOrBefore(
-          opts.messages,
-          Math.max(0, commonPrefix - 1),
-        );
+    checkpointMessage?.role !== "user" && checkpointMessage?.turnId
+      ? 0
+      : checkpoint;
   const absoluteRebuildStart = rebuildStart + messageIndexOffset;
   const prefixItems = opts.previousItems.filter((item) =>
     itemIsBeforeMessageIndex(item, absoluteRebuildStart),
