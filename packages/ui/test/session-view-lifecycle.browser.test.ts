@@ -2960,6 +2960,133 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
     30_000,
   );
 
+  for (const width of [760, 360]) {
+    for (const sendRequest of [true, false]) {
+      test(`keeps each separate app-server response visible without an explicit end jump at ${width}px (${sendRequest ? "sent" : "resumed"} request)`, async () => {
+        const currentPage = await openHarness();
+        try {
+          await currentPage
+            .locator(".session-lifecycle-stage")
+            .evaluate((el, width) => {
+              (el as HTMLElement).style.width = `${width}px`;
+            }, width);
+          const turnId = sendRequest ? "turn-next" : latestTurnId;
+          if (sendRequest) {
+            await completeLatestTurn(currentPage);
+            const composer = currentPage.locator("textarea.composer-input");
+            await composer.fill("Keep following this request");
+            await composer.press("Enter");
+            await currentPage
+              .locator(".messages .user-message")
+              .filter({ hasText: "Keep following this request" })
+              .waitFor();
+            await currentPage.waitForTimeout(200);
+            emitCodexEvents([
+              {
+                kind: "notification",
+                method: "turn/started",
+                threadId,
+                turnId: "turn-next",
+                receivedAt: new Date().toISOString(),
+                params: { threadId, turn: { id: "turn-next" } },
+              },
+              {
+                kind: "notification",
+                method: "item/completed",
+                threadId,
+                turnId,
+                receivedAt: new Date().toISOString(),
+                params: {
+                  threadId,
+                  turnId,
+                  item: {
+                    id: "repeated-user",
+                    type: "userMessage",
+                    content: [
+                      { type: "text", text: "Keep following this request" },
+                    ],
+                  },
+                },
+              },
+            ]);
+          }
+          const item = (value: Record<string, unknown>) => ({
+            kind: "notification",
+            method: "item/completed",
+            threadId,
+            turnId,
+            receivedAt: new Date().toISOString(),
+            params: { threadId, turnId, item: value },
+          });
+          for (let index = 0; index < 12; index++) {
+            emitCodexEvents([
+              item({
+                id: `repeated-command-${index}`,
+                type: "commandExecution",
+                command: [
+                  "cat src/example.ts",
+                  "rg example src",
+                  "python3 -c 'print(1)'",
+                  "bun test",
+                ][index % 4],
+                status: "completed",
+                aggregatedOutput: "Done",
+                durationMs: 1000,
+              }),
+              item({
+                id: `repeated-answer-${index}`,
+                type: "agentMessage",
+                text:
+                  "Progress for this request.\n\n".repeat([12, 1, 6][index % 3]) +
+                  `REPEATED_RESPONSE_${index}`,
+              }),
+            ]);
+            const latest = currentPage.getByText(`REPEATED_RESPONSE_${index}`, {
+              exact: true,
+            });
+            await latest.waitFor({ state: "attached" });
+            await currentPage.waitForTimeout(200);
+            const geometry = await latest.evaluate((el) => {
+              const outer = el.closest(".messages")!;
+              const body = el.closest(".work-foldout-body");
+              const viewport = outer.getBoundingClientRect();
+              const nested = body?.getBoundingClientRect();
+              const text = el.getBoundingClientRect();
+              return {
+                outerTop: outer.scrollTop,
+                outerHeight: outer.scrollHeight,
+                outerClient: outer.clientHeight,
+                bodyTop: body?.scrollTop,
+                bodyHeight: body?.scrollHeight,
+                bodyClient: body?.clientHeight,
+                textTop: text.top,
+                textBottom: text.bottom,
+                top: Math.max(viewport.top, nested?.top ?? viewport.top),
+                bottom: Math.min(
+                  viewport.bottom,
+                  nested?.bottom ?? viewport.bottom,
+                ),
+              };
+            });
+            assert(
+              geometry.textTop >= geometry.top - 4 &&
+                geometry.textBottom <= geometry.bottom + 4,
+              `Response ${index} was pulled out of view: ${JSON.stringify(geometry)}`,
+            );
+            assert.equal(
+              await currentPage
+                .locator(".session-tail-follow")
+                .getAttribute("aria-label"),
+              "Following latest transcript messages",
+            );
+          }
+        } finally {
+          await currentPage.close();
+        }
+      }, 30000);
+    }
+  }
+
   for (const scenario of [
     { name: "short request confirmed before response", paragraphs: 0, confirmFirst: true, paused: false },
     { name: "long request confirmed before response", paragraphs: 12, confirmFirst: true, paused: false },

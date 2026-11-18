@@ -118,7 +118,7 @@ export class SessionScrollController {
   private rowLayoutPending = false;
   private cursorSettled = false;
   private pointerScrollIntent = false;
-  private wheelFrame: object | null = null;
+  private wheelFrame: { direction: number } | null = null;
   private keyboardFrame: object | null = null;
   private settleTimer: ReturnType<typeof setTimeout> | null = null;
   private pausedLiveWorkBodyKeys = new Set<string>();
@@ -379,9 +379,12 @@ export class SessionScrollController {
       // `scroll` itself is ambiguous: streamed layout can clamp or anchor the
       // element without reader input. Wheel is explicit reader intent, so it
       // invalidates any paused-row correction captured before this gesture.
-      this.pauseSeq += 1;
-      if (this.el && !this.wheelFrame) {
-        const frame = this.wheelFrame = {};
+      // At the bottom a downward wheel may not move anything. Like a
+      // downward key, it must not cancel output that is still rendering.
+      if (event.deltaY < 0 || this.paused) this.pauseSeq += 1;
+      if (this.wheelFrame) this.wheelFrame.direction = Math.sign(event.deltaY);
+      else if (this.el) {
+        const frame = this.wheelFrame = { direction: Math.sign(event.deltaY) };
         this.scheduler.nextFrame(() => {
           if (this.wheelFrame === frame) this.wheelFrame = null;
         });
@@ -392,7 +395,7 @@ export class SessionScrollController {
       this.options.requestOlder?.();
       return;
     }
-    if (this.cursorSettled && event.deltaY > 0) this.updateIntent();
+    if (this.cursorSettled && event.deltaY > 0 && this.paused) this.updateIntent();
     // Let the transcript's native scroller own the first gesture too. Its
     // scroll event updates pause state and requests older history. Redirecting
     // this gesture to an outer window made the same SessionView behave
@@ -436,9 +439,30 @@ export class SessionScrollController {
     // emits a normal scroll event for that layout change. It is not reader
     // intent, and treating it as such cancels follow between replay/live
     // turns. Explicit wheel intent still updates pause state in onWheel.
+    const wheelMovement =
+      this.el && this.wheelFrame &&
+      Math.sign(this.el.scrollTop - this.observedScrollTop) === this.wheelFrame.direction;
+    const readerInput = this.pointerScrollIntent || this.keyboardFrame || wheelMovement;
+    // A bounded body's extent can change while the outer row keeps exactly
+    // the same height. Both scrollers may anchor during that reflow, in either
+    // event order. Include its geometry before classifying a bare outer scroll.
+    const nestedLayoutChanged =
+      !!this.el && !this.paused && !readerInput && !this.rowLayoutPending &&
+      this.el.scrollTop !== this.observedScrollTop &&
+      this.el.scrollHeight === this.observedScrollHeight &&
+      this.el.clientHeight === this.observedClientHeight &&
+      this.liveWorkBodies(this.el).some(({ body, key }) => {
+        if (this.pausedLiveWorkBodyKeys.has(key)) return false;
+        const previous = this.observedLiveWorkBodies.get(body);
+        return previous && (
+          body.scrollHeight !== previous.scrollHeight ||
+          body.clientHeight !== previous.clientHeight
+        );
+      });
     const stableUpwardScroll =
       !!this.el &&
       !this.rowLayoutPending &&
+      !nestedLayoutChanged &&
       this.el.scrollHeight === this.observedScrollHeight &&
       this.el.clientHeight === this.observedClientHeight &&
       this.el.scrollTop < this.observedScrollTop;
@@ -449,8 +473,7 @@ export class SessionScrollController {
     if (
       this.pendingTailFollowSeq !== 0 &&
       !this.paused &&
-      !this.pointerScrollIntent &&
-      !this.keyboardFrame &&
+      !readerInput &&
       !stableUpwardScroll
     ) {
       if (
@@ -461,10 +484,14 @@ export class SessionScrollController {
       }
       return;
     }
-    if (!this.paused && !this.pointerScrollIntent && !this.keyboardFrame) {
+    if (!this.paused && !readerInput) {
       const el = this.el;
       const layoutChanged =
-        !!el && (this.rowLayoutPending || el.scrollHeight !== this.observedScrollHeight || el.clientHeight !== this.observedClientHeight);
+        !!el && (
+          this.rowLayoutPending || nestedLayoutChanged ||
+          el.scrollHeight !== this.observedScrollHeight ||
+          el.clientHeight !== this.observedClientHeight
+        );
       if (el) {
         this.observedScrollHeight = el.scrollHeight;
         this.observedClientHeight = el.clientHeight;
@@ -487,7 +514,9 @@ export class SessionScrollController {
     // A pointer drag is explicit reader intent. A bare `scroll` is reader
     // intent when geometry stayed stable; the branch above already retained
     // follow for native scroll anchoring caused by a content-height change.
-    if (this.pointerScrollIntent || this.keyboardFrame) this.pauseSeq += 1;
+    if (readerInput && this.el && this.el.scrollTop !== this.observedScrollTop) {
+      this.pauseSeq += 1;
+    }
     if (this.el) {
       // A small upward gesture is still reader intent, even while it remains
       // inside the end tolerance. Only movement back toward the tail may
@@ -510,6 +539,9 @@ export class SessionScrollController {
     const current = metrics(body);
     const previous = this.observedLiveWorkBodies.get(body);
     this.observedLiveWorkBodies.set(body, current);
+    const wheelMovement =
+      this.wheelFrame && previous &&
+      Math.sign(current.scrollTop - previous.scrollTop) === this.wheelFrame.direction;
     if (
       this.el &&
       previous &&
@@ -517,12 +549,14 @@ export class SessionScrollController {
       !this.pausedLiveWorkBodyKeys.has(workKey) &&
       !this.pointerScrollIntent &&
       !this.keyboardFrame &&
+      !wheelMovement &&
       (current.scrollHeight !== previous.scrollHeight ||
         current.clientHeight !== previous.clientHeight)
     ) {
       // Native anchoring can move a bounded live body when streamed work
       // changes its layout. As with the outer viewport, that scroll is not
       // reader intent. Keep its follow armed for the next correction.
+      this.rowLayoutPending = true;
       this.settleTailFollow(this.el);
       return;
     }
@@ -901,7 +935,13 @@ export class SessionScrollController {
   private settleTailFollow(el: HTMLElement): void {
     const pauseSeq = this.pauseSeq;
     this.scheduler.nextFrame(() => {
-      if (this.el !== el || !this.canApplyFollow(pauseSeq)) return;
+      if (this.el !== el) return;
+      if (!this.canApplyFollow(pauseSeq)) {
+        // Selection or reader input can veto this correction. Retire its
+        // layout marker even when no transcript-tail update owns cleanup.
+        if (this.pendingTailFollowSeq === 0) this.rowLayoutPending = false;
+        return;
+      }
       this.applyTailFollow(el);
     });
   }

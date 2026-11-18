@@ -234,6 +234,16 @@ changes the reactive tail key; that second update must coalesce with, not erase,
 the pending force. Otherwise the newly grown DOM already looks far from the end
 and the send leaves the reader behind even though they were following the tail.
 
+Bounded live-work reflow can anchor both scroll areas while leaving the outer
+content and viewport heights unchanged. Classify that movement using the live
+body's geometry too, in either scroll-event order; its layout marker must expire
+even if selection cancels the correction. Independently paused bodies cannot
+provide this evidence because their cached geometry may be stale. Downward wheel
+input retires pending follow only when it actually moves in that direction;
+an end-of-content gesture must not cancel output still being rendered. The
+end-jump control selects exact-end alignment, a separate mode from default
+live-work following.
+
 ## Mechanics — what each Chrome phase actually costs
 
 Useful background for anyone touching the always-on chrome:

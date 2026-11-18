@@ -128,6 +128,190 @@ function fakeLiveWorkScroller(opts: { zen?: boolean } = {}): {
 }
 
 describe("session scroll controller", () => {
+  test.each(["body first", "outer first"])(
+    "keeps following nested reflow when outer geometry stays unchanged: %s",
+    (order) => {
+      const scheduler = new ManualScheduler();
+      const { scroller, workBody } = fakeLiveWorkScroller();
+      const controller = createSessionScrollController({ scheduler });
+      controller.setElement(scroller);
+      controller.updateTail("initial");
+      scheduler.flush();
+      controller.updateTail("next-response");
+      // The live body is bounded, so only its inner extent grows. WebKit
+      // anchors both scroll areas upward without changing the outer extent.
+      workBody.scrollHeight += 300;
+      workBody.scrollTop -= 27;
+      scroller.scrollTop -= 27;
+      const bodyScroll = () =>
+        controller.onLiveWorkBodyScroll("work:live", workBody);
+      if (order === "body first") bodyScroll();
+      controller.onScroll();
+      if (order === "outer first") bodyScroll();
+      scheduler.flush();
+      expect(controller.isPaused).toBe(false);
+      expect(controller.isActive).toBe(true);
+      expect(workBody.scrollTop).toBe(workBody.scrollHeight);
+      controller.dispose();
+    },
+  );
+
+  test("a downward wheel overrides pending follow when streamed layout changes in the same frame", () => {
+    const scheduler = new ManualScheduler();
+    const scroller = fakeScroller(() => 220);
+    const controller = createSessionScrollController({ scheduler });
+    controller.setElement(scroller);
+    controller.updateTail("initial");
+    scheduler.flush();
+    scroller.scrollTop = 700;
+    controller.recordProgrammaticScroll();
+    controller.updateTail("next-output");
+    controller.onWheel({ deltaX: 0, deltaY: 80 } as WheelEvent);
+    Object.assign(scroller, { scrollHeight: 1800, scrollTop: 780 });
+    controller.onScroll();
+    scheduler.flush();
+    expect(scroller.scrollTop).toBe(780);
+    expect(controller.isPaused).toBe(true);
+    controller.dispose();
+  });
+
+  test.each([false, true])(
+    "a downward wheel that cannot move preserves pending follow (scroll event: %s)",
+    (scrollEvent) => {
+      const scheduler = new ManualScheduler();
+      const scroller = fakeScroller(() => 220);
+      const controller = createSessionScrollController({ scheduler });
+      controller.setElement(scroller);
+      controller.updateTail("initial");
+      scheduler.flush();
+      scroller.scrollTop = 700;
+      controller.recordProgrammaticScroll();
+      controller.updateTail("next-output");
+      controller.onWheel({ deltaX: 0, deltaY: 80 } as WheelEvent);
+      if (scrollEvent) controller.onScroll();
+      scroller.scrollHeight = 1800;
+      scheduler.flush();
+      expect(scroller.scrollTop).toBe(scroller.scrollHeight);
+      expect(controller.isPaused).toBe(false);
+      controller.dispose();
+    },
+  );
+
+  test("a downward wheel at the end preserves follow after hovering", async () => {
+    const scheduler = new ManualScheduler();
+    const { scroller, workBody } = fakeLiveWorkScroller();
+    const controller = createSessionScrollController({ scheduler });
+    controller.setElement(scroller);
+    controller.updateTail("initial");
+    scheduler.flush();
+    controller.onMouseEnter();
+    await new Promise((resolve) => setTimeout(resolve, 310));
+    controller.updateTail("next-response");
+    controller.onWheel({ deltaX: 0, deltaY: 80 } as WheelEvent);
+    workBody.scrollHeight += 300;
+    scheduler.flush();
+    expect(controller.isPaused).toBe(false);
+    expect(workBody.scrollTop).toBe(workBody.scrollHeight);
+    controller.dispose();
+  });
+
+  test("native downward wheel movement in a growing live body preserves the reader's position", () => {
+    const scheduler = new ManualScheduler();
+    const { scroller, workBody } = fakeLiveWorkScroller();
+    const controller = createSessionScrollController({ scheduler });
+    controller.setElement(scroller);
+    controller.updateTail("initial");
+    scheduler.flush();
+    controller.updateTail("next-response");
+    controller.onWheel({ deltaX: 0, deltaY: 80 } as WheelEvent);
+    workBody.scrollHeight += 500;
+    workBody.scrollTop += 80;
+    const readerTop = workBody.scrollTop;
+    controller.onLiveWorkBodyScroll("work:live", workBody);
+    scheduler.flush();
+    expect(workBody.scrollTop).toBe(readerTop);
+    expect(controller.isActive).toBe(false);
+    controller.dispose();
+  });
+
+  test("growth inside a paused live body does not hide manual outer scrolling", () => {
+    const scheduler = new ManualScheduler();
+    const { scroller, workBody } = fakeLiveWorkScroller();
+    const controller = createSessionScrollController({ scheduler });
+    controller.setElement(scroller);
+    controller.updateTail("initial");
+    scheduler.flush();
+    workBody.scrollTop = 400;
+    controller.onLiveWorkBodyScroll("work:live", workBody);
+    // This body is no longer being followed; its cached extent can be stale.
+    workBody.scrollHeight += 500;
+    scroller.scrollTop -= 80;
+    const readerTop = scroller.scrollTop;
+    controller.onScroll();
+    scheduler.flush();
+    expect(controller.isPaused).toBe(true);
+    expect(scroller.scrollTop).toBe(readerTop);
+    expect(workBody.scrollTop).toBe(400);
+    controller.dispose();
+  });
+
+  test.each([0, -27])(
+    "downward wheel at a live-body end does not turn %spx of layout movement into a reader pause",
+    (movement) => {
+      const scheduler = new ManualScheduler();
+      const { scroller, workBody } = fakeLiveWorkScroller();
+      const controller = createSessionScrollController({ scheduler });
+      controller.setElement(scroller);
+      controller.updateTail("initial");
+      scheduler.flush();
+      controller.updateTail("next-response");
+      controller.onWheel({ deltaX: 0, deltaY: 80 } as WheelEvent);
+      workBody.scrollHeight += 300;
+      workBody.scrollTop += movement;
+      scroller.scrollTop += movement;
+      controller.onLiveWorkBodyScroll("work:live", workBody);
+      controller.onScroll();
+      scheduler.flush();
+      expect(controller.isPaused).toBe(false);
+      expect(controller.isActive).toBe(true);
+      expect(workBody.scrollTop).toBe(workBody.scrollHeight);
+      controller.dispose();
+    },
+  );
+
+  test("selection-cancelled layout correction does not suppress later reader movement", () => {
+    const scheduler = new ManualScheduler();
+    const { scroller, workBody } = fakeLiveWorkScroller();
+    let selecting = false;
+    const controller = createSessionScrollController({
+      scheduler,
+      getSelection: () =>
+        selecting
+          ? ({
+              isCollapsed: false,
+              rangeCount: 1,
+              anchorNode: {},
+              focusNode: {},
+            } as Selection)
+          : null,
+    });
+    controller.setElement(scroller);
+    controller.updateTail("initial");
+    scheduler.flush();
+    workBody.scrollHeight += 300;
+    controller.onLiveWorkBodyScroll("work:live", workBody);
+    selecting = true;
+    scheduler.flush();
+    selecting = false;
+    scroller.scrollTop -= 80;
+    const readerTop = scroller.scrollTop;
+    controller.onScroll();
+    scheduler.flush();
+    expect(controller.isPaused).toBe(true);
+    expect(scroller.scrollTop).toBe(readerTop);
+    controller.dispose();
+  });
+
   test.each(["ArrowUp", "PageUp", "Home", " "])("%s preserves upward keyboard intent through a pending layout correction", (key) => {
     const scheduler = new ManualScheduler();
     const scroller = fakeScroller(() => 220);
