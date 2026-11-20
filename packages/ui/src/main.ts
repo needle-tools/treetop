@@ -2,11 +2,7 @@ import { refreshBackgroundStatus } from "./background-state";
 import { waitForStartup } from "./startup-ready";
 import { mount, tick } from "svelte";
 import { initDaemonKV } from "./daemon-kv";
-import {
-  openUrl,
-  resolveLocalFileMarkdownHref,
-  shouldOpenHrefOutsideApp,
-} from "./open-url";
+import { installLinkInteractions } from "./open-url";
 import {
   configure,
   DEFAULT_MAPPINGS,
@@ -58,31 +54,8 @@ window.addEventListener("popstate", () => {
 // Intercept navigational <a> clicks and route them through the daemon so
 // they open in the OS browser. In WKWebView (native app), even same-origin
 // localhost links would navigate/reload the app shell itself.
-document.addEventListener("click", (ev) => {
-  if (ev.defaultPrevented) return;
-  const a = (ev.target as HTMLElement)?.closest?.(
-    "a[href]",
-  ) as HTMLAnchorElement | null;
-  if (!a) return;
-  const fileHref = a.getAttribute("data-supergit-file-href");
-  if (fileHref) {
-    const owner = a.closest(
-      "[data-supergit-session-cwd]",
-    ) as HTMLElement | null;
-    const filePath = resolveLocalFileMarkdownHref(
-      fileHref,
-      owner?.dataset.supergitSessionCwd,
-    );
-    if (filePath) {
-      ev.preventDefault();
-      openUrl(filePath);
-      return;
-    }
-  }
-  if (!shouldOpenHrefOutsideApp(a.getAttribute("href"), location.href)) return;
-  ev.preventDefault();
-  openUrl(a.href);
-});
+const destroyLinkInteractions = installLinkInteractions();
+window.addEventListener("beforeunload", destroyLinkInteractions);
 
 // Mark Windows clients so CSS can target them. Used by worktree-row.css
 // to give the horizontal sessions-strip scrollbar a taller hit-target on

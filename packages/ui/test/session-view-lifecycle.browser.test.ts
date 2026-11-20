@@ -730,6 +730,397 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
     } finally { await currentPage.close(); }
   }, 30000);
 
+  test("Markdown web links expose their destination and retain link actions alongside selected text", async () => {
+    const currentPage = await openHarness();
+    try {
+      const opened: { endpoint: string; path: string }[] = [];
+      await currentPage.route("**/api/**", async (route) => {
+        const endpoint = new URL(route.request().url()).pathname;
+        if (!endpoint.endsWith("/open-default")) return route.continue();
+        opened.push({ endpoint, path: route.request().postDataJSON().path });
+        await route.fulfill({ json: { ok: true } });
+      });
+      await currentPage.evaluate(async () => {
+        const { installMarkdownSelectionContextMenu } =
+          await import("/src/selection-markdown.ts");
+        const { installLinkInteractions } = await import("/src/open-url.ts");
+        installLinkInteractions();
+        installMarkdownSelectionContextMenu();
+        document.execCommand = (command) => {
+          if (command !== "copy") return false;
+          (window as any).copiedLink = (
+            document.querySelector("textarea[readonly]") as HTMLTextAreaElement
+          )?.value;
+          return true;
+        };
+      });
+      const url = "https://example.test/team/runbook?view=release#pins";
+      emitCodexEvents([
+        {
+          kind: "notification",
+          method: "turn/started",
+          threadId,
+          turnId: latestTurnId,
+          receivedAt: new Date().toISOString(),
+          params: { turn: { id: latestTurnId } },
+        },
+        {
+          kind: "notification",
+          method: "item/completed",
+          threadId,
+          turnId: latestTurnId,
+          receivedAt: new Date().toISOString(),
+          params: {
+            item: {
+              id: "markdown-link-destination",
+              type: "agentMessage",
+              text: `See the [team runbook](${url}) for release notes.`,
+            },
+          },
+        },
+      ]);
+      const link = currentPage.getByRole("link", {
+        name: "team runbook",
+        exact: true,
+      });
+      await link.waitFor();
+      assert(
+        (await link.getAttribute("title"))?.includes(url),
+        "The destination is missing from the link tooltip",
+      );
+      await link.evaluate((el) => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const selection = document.getSelection()!;
+        selection.removeAllRanges();
+        selection.addRange(range);
+      });
+      await link.click({ button: "right" });
+      const menu = currentPage.locator(".selection-context-menu");
+      await menu.waitFor({ timeout: 2000 });
+      assert.equal(
+        await menu
+          .getByRole("button", { name: "Open Link", exact: true })
+          .count(),
+        1,
+      );
+      assert.equal(
+        await menu
+          .getByRole("button", { name: "Copy Link", exact: true })
+          .count(),
+        1,
+      );
+      assert.equal(
+        await menu
+          .getByRole("button", { name: "Copy Markdown", exact: true })
+          .count(),
+        1,
+      );
+      await menu.getByRole("button", { name: "Copy Link", exact: true }).click();
+      assert.equal(
+        await currentPage.evaluate(() => (window as any).copiedLink),
+        url,
+      );
+      await link.click({ button: "right" });
+      await menu.getByRole("button", { name: "Open Link", exact: true }).click();
+      await waitForCondition(
+        async () => opened.length === 1,
+        "Open Link did not open the displayed destination",
+      );
+      assert.deepEqual(opened, [{ endpoint: "/api/open-default", path: url }]);
+      await link.evaluate((el) =>
+        el.dispatchEvent(
+          new MouseEvent("contextmenu", {
+            bubbles: true,
+            cancelable: true,
+            clientX: innerWidth - 2,
+            clientY: innerHeight - 2,
+          }),
+        ),
+      );
+      const bounds = await menu.evaluate((el) => ({
+        right: el.getBoundingClientRect().right,
+        bottom: el.getBoundingClientRect().bottom,
+        width: innerWidth,
+        height: innerHeight,
+      }));
+      assert(
+        bounds.right <= bounds.width && bounds.bottom <= bounds.height,
+        "Link actions overflow the viewport",
+      );
+      const resourceUrl = "https://example.test/status.json";
+      emitCodexEvents([
+        {
+          kind: "notification",
+          method: "item/completed",
+          threadId,
+          turnId: latestTurnId,
+          receivedAt: new Date().toISOString(),
+          params: {
+            item: {
+              id: "tool-url-destination",
+              type: "commandExecution",
+              command: `curl -fsS ${resourceUrl}`,
+              status: "completed",
+              aggregatedOutput: "{}",
+            },
+          },
+        },
+      ]);
+      const resourceLink = currentPage.locator(
+        `.work-tool-preview a[href="${resourceUrl}"]`,
+      );
+      await resourceLink.waitFor({ timeout: 3000 });
+      assert.equal(await resourceLink.getAttribute("title"), resourceUrl);
+      await resourceLink.click({ button: "right" });
+      await menu.getByRole("button", { name: "Copy Link", exact: true }).click();
+      assert.equal(
+        await currentPage.evaluate(() => (window as any).copiedLink),
+        resourceUrl,
+      );
+      await resourceLink.click();
+      await waitForCondition(
+        async () => opened.length === 2,
+        "Tool resource link did not open its destination",
+      );
+      assert.deepEqual(opened.at(-1), {
+        endpoint: "/api/open-default",
+        path: resourceUrl,
+      });
+    } finally {
+      await currentPage.close();
+    }
+  }, 30000);
+
+  test("file-link tooltips, clicks and context actions resolve the same target and owning daemon", async () => {
+    const currentPage = await openHarness();
+    try {
+      const opened: { endpoint: string; path: string }[] = [];
+      await currentPage.route("**/api/**", async (route) => {
+        const endpoint = new URL(route.request().url()).pathname;
+        if (!endpoint.endsWith("/open-default")) return route.continue();
+        opened.push({ endpoint, path: route.request().postDataJSON().path });
+        await route.fulfill({ json: { ok: true } });
+      });
+      await currentPage.evaluate(async () => {
+        const { installMarkdownSelectionContextMenu } =
+          await import("/src/selection-markdown.ts");
+        const { installLinkInteractions } = await import("/src/open-url.ts");
+        installLinkInteractions();
+        installMarkdownSelectionContextMenu();
+        document.execCommand = (command) => {
+          if (command !== "copy") return false;
+          (window as any).copiedLink = (
+            document.querySelector("textarea[readonly]") as HTMLTextAreaElement
+          )?.value;
+          return true;
+        };
+      });
+      emitCodexEvents([
+        {
+          kind: "notification",
+          method: "turn/started",
+          threadId,
+          turnId: latestTurnId,
+          receivedAt: new Date().toISOString(),
+          params: { turn: { id: latestTurnId } },
+        },
+        {
+          kind: "notification",
+          method: "item/completed",
+          threadId,
+          turnId: latestTurnId,
+          receivedAt: new Date().toISOString(),
+          params: {
+            item: {
+              id: "markdown-file-destinations",
+              type: "agentMessage",
+              text: "[Relative file](../shared/guide.md#intro)\n\n[Absolute file](/tmp/absolute%20file.md)\n\n[Windows file](C:/repo/source.ts)",
+            },
+          },
+        },
+      ]);
+      await currentPage.getByText("Relative file", { exact: true }).waitFor();
+      await currentPage.locator(".messages").evaluate((el) => {
+        (el as HTMLElement).dataset.supergitDaemonId = "remote-probe";
+      });
+      for (const [label, target] of [
+        ["Relative file", "/tmp/shared/guide.md"],
+        ["Absolute file", "/tmp/absolute file.md"],
+        ["Windows file", "C:\\repo\\source.ts"],
+      ]) {
+        const link = currentPage.getByText(label!, { exact: true });
+        await link.hover();
+        assert(
+          (await link.getAttribute("title"))?.includes(target!),
+          `Tooltip did not show ${target}`,
+        );
+        const count = opened.length;
+        await link.click();
+        await waitForCondition(
+          async () => opened.length === count + 1,
+          "Primary file click did not open its target",
+        );
+        assert.deepEqual(opened.at(-1), {
+          endpoint: "/api/daemons/remote-probe/open-default",
+          path: target,
+        });
+        await link.click({ button: "right" });
+        const menu = currentPage.locator(".selection-context-menu");
+        assert.equal(
+          await menu.getByRole("button", { name: /^Open in / }).count(),
+          1,
+        );
+        await menu
+          .getByRole("button", { name: "Copy Link", exact: true })
+          .click();
+        assert.equal(
+          await currentPage.evaluate(() => (window as any).copiedLink),
+          target,
+        );
+        await link.click({ button: "right" });
+        await menu
+          .getByRole("button", { name: "Open Link", exact: true })
+          .click();
+        await waitForCondition(
+          async () => opened.length === count + 2,
+          "Context file action did not open its target",
+        );
+        assert.deepEqual(opened.at(-1), opened.at(-2));
+      }
+    } finally {
+      await currentPage.close();
+    }
+  }, 30000);
+
+  test("delegated link hints stay current and preserve custom path actions", async () => {
+    const currentPage = await openHarness();
+    try {
+      const result = await currentPage.evaluate(async () => {
+        const { installMarkdownSelectionContextMenu } =
+          await import("/src/selection-markdown.ts");
+        const { installLinkInteractions, linkDestinationForElement } =
+          await import("/src/open-url.ts");
+        const stopLinks = installLinkInteractions();
+        const stopMenu = installMarkdownSelectionContextMenu();
+        const fixture = document.createElement("div");
+        fixture.dataset.supergitSessionCwd = "/repo/project";
+        fixture.innerHTML = `<a href="https://example.test/first" title="Release guide">Guide</a>
+          <button data-supergit-file-href="../notes.md" title="Open notes">Notes</button>
+          <button data-supergit-link-target="build-host:/srv/report.txt">Remote report</button>
+          <a data-download href="/api/sessions/image?path=chart.png">Download image</a>
+          <a href="https://example.test/image.png"><img alt="Linked image" /></a>`;
+        document.body.append(fixture);
+        try {
+          const download = linkDestinationForElement(
+            fixture.querySelector("[data-download]"),
+            location.href,
+          )!;
+          const imageContext = new MouseEvent("contextmenu", {
+            bubbles: true,
+            cancelable: true,
+          });
+          fixture.querySelector("img")!.dispatchEvent(imageContext);
+          const imageMenuReplaced = imageContext.defaultPrevented;
+          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+          const orphanLink = document.createElement("a");
+          orphanLink.setAttribute("href", "../guide.md");
+          orphanLink.dataset.supergitFileHref = "../guide.md";
+          const orphan = linkDestinationForElement(orphanLink, location.href);
+          const anchor = fixture.querySelector("a")!;
+          anchor.focus();
+          const focusedTitle = anchor.title;
+          anchor.href = "https://example.test/second";
+          anchor.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+          const updatedTitle = anchor.title;
+          anchor.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+          const repeatedTitle = anchor.title;
+          const buttons = fixture.querySelectorAll("button");
+          let pathClicks = 0,
+            remoteClicks = 0;
+          buttons[0].addEventListener("click", () => {
+            pathClicks++;
+          });
+          buttons[1].addEventListener("click", () => {
+            remoteClicks++;
+          });
+          buttons[0].dispatchEvent(
+            new MouseEvent("mouseover", { bubbles: true }),
+          );
+          const pathTitle = buttons[0].title;
+          buttons[0].click();
+          buttons[1].dispatchEvent(
+            new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
+          );
+          const menu = document.querySelector(".selection-context-menu")!;
+          const actions = Array.from(menu.querySelectorAll("button"));
+          const remoteActions = actions.map((button) => button.textContent);
+          actions.find((button) => button.textContent === "Open Link")!.click();
+          stopLinks();
+          anchor.href = "https://example.test/third";
+          anchor.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+          return {
+            orphanKind: orphan?.kind,
+            orphanTarget: orphan?.target,
+            imageMenuReplaced,
+            downloadKind: download.kind,
+            downloadTarget: download.target,
+            focusedTitle,
+            updatedTitle,
+            repeatedTitle,
+            pathTitle,
+            pathClicks,
+            remoteClicks,
+            remoteActions,
+            stoppedTitle: anchor.title,
+          };
+        } finally {
+          stopLinks();
+          stopMenu();
+          fixture.remove();
+        }
+      });
+      assert.equal(
+        result.focusedTitle,
+        "Release guide\nhttps://example.test/first",
+      );
+      assert.equal(
+        result.updatedTitle,
+        "Release guide\nhttps://example.test/second",
+      );
+      assert.equal(
+        result.imageMenuReplaced,
+        false,
+        "Native image actions must remain available",
+      );
+      assert.equal(
+        result.orphanKind,
+        "link",
+        "Missing session cwd must preserve anchor navigation outside the app",
+      );
+      assert.equal(
+        result.orphanTarget,
+        new URL(
+          "../guide.md",
+          `${origin}/test/browser/session-view-lifecycle.html`,
+        ).href,
+      );
+      assert.equal(result.downloadKind, "link");
+      assert.equal(
+        result.downloadTarget,
+        `${origin}/api/sessions/image?path=chart.png`,
+      );
+      assert.equal(result.repeatedTitle, result.updatedTitle);
+      assert.equal(result.pathTitle, "Open notes\n/repo/notes.md");
+      assert.equal(result.pathClicks, 1);
+      assert.equal(result.remoteClicks, 1);
+      assert.deepEqual(result.remoteActions, ["Open Link", "Copy Link"]);
+      assert.equal(result.stoppedTitle, result.updatedTitle);
+    } finally {
+      await currentPage.close();
+    }
+  }, 30000);
+
   test("shows encoded remote PowerShell as a readable script with its execution badge", async () => {
     const currentPage = await openHarness();
     try {

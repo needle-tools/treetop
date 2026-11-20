@@ -5673,7 +5673,12 @@ describe("visual tool payload display helpers", () => {
     );
     expect(visualToolPreviewParts(block)).toEqual([
       { kind: "text", text: "Fetch " },
-      { kind: "text", text: "100.120.22.46:46100/medikit/auth/sign-in" },
+      {
+        kind: "resource",
+        resourceKind: "url",
+        text: "100.120.22.46:46100/medikit/auth/sign-in",
+        target: "http://100.120.22.46:46100/medikit/auth/sign-in",
+      },
       { kind: "text", text: " to " },
       {
         kind: "path",
@@ -5697,6 +5702,12 @@ describe("visual tool payload display helpers", () => {
     expect(visualToolPreviewText(block)).toBe(
       "Wait for 100.120.22.46:18088/health",
     );
+    expect(visualToolPreviewParts(block)).toContainEqual({
+      kind: "resource",
+      resourceKind: "url",
+      text: "100.120.22.46:18088/health",
+      target: "http://100.120.22.46:18088/health",
+    });
     expect(visualToolCallPayloadText(block)).toContain("for i in {1..30}");
   });
 

@@ -1,7 +1,7 @@
 import { writeClipboard } from "./clipboard-write";
 import { apiUrl } from "./api";
 import {
-  resolveLocalFileMarkdownHref,
+  linkDestinationForElement,
   shouldUseWindowOpenFallback,
 } from "./open-url";
 import {
@@ -202,6 +202,7 @@ export interface ContextMenuTargets {
   markdownSelection: boolean;
   noteAnchor: boolean;
   filePath: boolean;
+  link?: boolean;
   fileManagerName: string;
 }
 
@@ -210,6 +211,8 @@ export interface ContextMenuActions {
   moveToNote?: () => void;
   openFile?: () => void;
   openInFileManager?: () => void;
+  openLink?: () => void;
+  copyLink?: () => void;
 }
 
 export function buildContextMenuItemsForTargets(
@@ -225,8 +228,15 @@ export function buildContextMenuItemsForTargets(
       items.push({ label: "Move to note", action: actions.moveToNote });
     }
   }
+  if (target.link) {
+    if (actions.openLink)
+      items.push({ label: "Open Link", action: actions.openLink });
+    if (actions.copyLink)
+      items.push({ label: "Copy Link", action: actions.copyLink });
+  }
   if (target.filePath) {
-    if (actions.openFile) items.push({ label: "Open", action: actions.openFile });
+    if (!target.link && actions.openFile)
+      items.push({ label: "Open", action: actions.openFile });
     if (actions.openInFileManager) {
       items.push({
         label: fileManagerOpenLabel(target.fileManagerName),
@@ -266,25 +276,6 @@ function contextNoteAnchor(
   );
   const cwd = session?.dataset.supergitSessionCwd;
   return cwd && cwd.startsWith("/") ? `worktree:${cwd}` : null;
-}
-
-function contextDaemonId(target: EventTarget | null): string | undefined {
-  return (
-    closestElement(target)?.closest<HTMLElement>("[data-supergit-daemon-id]")
-      ?.dataset.supergitDaemonId || undefined
-  );
-}
-
-function contextFilePath(target: EventTarget | null): string | null {
-  const element = closestElement(target);
-  const fileLink = element?.closest<HTMLElement>("[data-supergit-file-href]");
-  if (!fileLink) return null;
-  const cwd = fileLink.closest<HTMLElement>("[data-supergit-session-cwd]")
-    ?.dataset.supergitSessionCwd;
-  return resolveLocalFileMarkdownHref(
-    fileLink.getAttribute("data-supergit-file-href"),
-    cwd,
-  );
 }
 
 async function postJson(
@@ -381,14 +372,23 @@ export function installMarkdownSelectionContextMenu(): () => void {
       menu.appendChild(button);
     }
     document.body.appendChild(menu);
+    const bounds = menu.getBoundingClientRect();
+    menu.style.left = `${Math.max(8, Math.min(event.clientX, window.innerWidth - bounds.width - 8))}px`;
+    menu.style.top = `${Math.max(8, Math.min(event.clientY, window.innerHeight - bounds.height - 8))}px`;
   };
 
   const onContextMenu = (event: MouseEvent) => {
     if (event.defaultPrevented || isEditableTarget(event.target)) return;
     const selection = selectedMarkdown(document.getSelection());
-    const filePath = contextFilePath(event.target);
-    const daemonId = filePath ? contextDaemonId(event.target) : undefined;
-    if (!selection && !filePath) return;
+    // Retain native image-specific actions when there is no Markdown selection.
+    if (!selection && closestElement(event.target)?.closest("img")) return;
+    const link = linkDestinationForElement(
+      closestElement(event.target),
+      location.href,
+    );
+    const filePath = link?.kind === "file" ? link.target : null;
+    const daemonId = link?.daemonId;
+    if (!selection && !link) return;
     const noteAnchor = selection
       ? contextNoteAnchor(event, document.getSelection())
       : null;
@@ -397,6 +397,7 @@ export function installMarkdownSelectionContextMenu(): () => void {
         markdownSelection: !!selection,
         noteAnchor: !!noteAnchor,
         filePath: !!filePath,
+        link: !!link,
         fileManagerName: platformFileManagerName(),
       },
       {
@@ -405,10 +406,29 @@ export function installMarkdownSelectionContextMenu(): () => void {
         },
         moveToNote: () => {
           if (activeSelection && activeContextEvent && noteAnchor) {
-            moveSelectionToNote(activeContextEvent, activeSelection, noteAnchor);
+            moveSelectionToNote(
+              activeContextEvent,
+              activeSelection,
+              noteAnchor,
+            );
           }
         },
         openFile: filePath ? () => openFile(filePath, daemonId) : undefined,
+        openLink: link
+          ? () => {
+              if (
+                link.kind === "action" ||
+                link.element.getAttribute("href")?.startsWith("#")
+              )
+                link.element.click();
+              else
+                openFile(
+                  link.target,
+                  link.kind === "file" ? link.daemonId : undefined,
+                );
+            }
+          : undefined,
+        copyLink: link ? () => copyText(link.target) : undefined,
         openInFileManager: filePath
           ? () => revealFile(filePath, daemonId)
           : undefined,

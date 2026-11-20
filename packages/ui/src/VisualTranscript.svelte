@@ -209,7 +209,7 @@
     renderer: {
       link(token: { href: string; title?: string | null; text: string }) {
         const href = token.href ?? "";
-        const title = token.title ? ` title="${escapeAttr(token.title)}"` : "";
+        const title = ` title="${escapeAttr(token.title ? `${token.title}\n${href}` : href)}"`;
         const fileHref = isLocalFileMarkdownHref(href)
           ? ` data-supergit-file-href="${escapeAttr(href)}"`
           : "";
@@ -2284,6 +2284,9 @@
     class="work-preview-path"
     class:remote={!!remoteHost}
     data-supergit-file-href={!remoteHost ? part.path : undefined}
+    data-supergit-link-target={remoteHost
+      ? `${remoteHost}:${part.path}${part.range}`
+      : undefined}
     title={remoteHost
       ? `Open ${part.path}${part.range} on ${remoteHost}`
       : `Open ${resolvePreviewPath(part.path)}`}
@@ -2348,6 +2351,13 @@
       {#each parts as part, i (`${part.kind}:${part.text}:${i}`)}
         {#if part.kind === "path"}
           {@render renderPreviewPathChip(part, remoteHost, contentPreview)}
+        {:else if part.kind === "resource" && part.resourceKind === "url"}
+          <a
+            href={part.target}
+            title={part.target}
+            target="_blank"
+            rel="noopener noreferrer">{part.text}</a
+          >
         {:else}
           <span>{part.text}</span>
         {/if}

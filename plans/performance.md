@@ -1760,6 +1760,13 @@ uses the existing heredoc ranges to avoid interpreting input code as shell
 syntax. Real content sources such as `/proc/self/status`, `/dev/shm` files and
 ordinary `dev/` directories remain represented.
 
+Detected-link interactions share destination resolution for hover hints, primary
+anchor navigation, and Open Link / Copy Link context actions. File destinations
+resolve against the session directory and keep the owning daemon, including
+Windows drive and UNC paths. Delegated hover/focus handlers avoid rescanning
+streamed transcript DOM; existing path buttons retain their click behavior.
+URL preview resources render as anchors while symbolic targets remain text.
+
 The October 16 tail of session `01a11346-0734-7570-abbc-ae9c35e979d0`
 reproduced another missing write preview: Python assembled a section replacement
 as `s[:start] + <literal> + s[end:]` before `p.write_text(s)`. Shared extraction

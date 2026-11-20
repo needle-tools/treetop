@@ -7594,7 +7594,12 @@ function commandSummaryParts(
   if (summary.kind === "wait-url") {
     return [
       { kind: "text", text: "Wait for " },
-      { kind: "text", text: readableUrl(summary.url) },
+      {
+        kind: "resource",
+        resourceKind: "url",
+        text: readableUrl(summary.url),
+        target: summary.url,
+      },
     ];
   }
   if (summary.kind === "database") {
@@ -7624,7 +7629,12 @@ function commandSummaryParts(
   if (summary.kind === "fetch") {
     return [
       { kind: "text", text: "Fetch " },
-      { kind: "text", text: readableUrl(summary.url) },
+      {
+        kind: "resource",
+        resourceKind: "url",
+        text: readableUrl(summary.url),
+        target: summary.url,
+      },
       ...(summary.output
         ? [
             { kind: "text" as const, text: " to " },

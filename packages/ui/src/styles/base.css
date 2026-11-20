@@ -334,6 +334,10 @@ body.is-typing .new-session-col.awaiting-input {
 
 .selection-context-menu {
   position: fixed;
+  box-sizing: border-box;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  overflow: auto;
   z-index: 100000;
   min-width: 148px;
   padding: 4px;

@@ -323,6 +323,28 @@ describe("transcript markdown file links", () => {
     ).toBe("/Users/herbst/file name.md");
   });
 
+  test("resolves Windows drive paths, file URLs and relative paths against Windows sessions", () => {
+    expect(isLocalFileMarkdownHref("C:\\repo\\src\\app.ts")).toBe(true);
+    expect(resolveLocalFileMarkdownHref("C:\\repo\\src\\app.ts", null)).toBe(
+      "C:\\repo\\src\\app.ts",
+    );
+    expect(
+      resolveLocalFileMarkdownHref(
+        "..\\shared\\file%20name.md",
+        "C:\\repo\\project",
+      ),
+    ).toBe("C:\\repo\\shared\\file name.md");
+    expect(
+      resolveLocalFileMarkdownHref("file:///C:/repo/file%20name.md", null),
+    ).toBe("C:\\repo\\file name.md");
+    expect(
+      resolveLocalFileMarkdownHref(
+        "\\\\server\\share\\docs\\..\\readme.md",
+        null,
+      ),
+    ).toBe("\\\\server\\share\\readme.md");
+  });
+
   test("refuses relative file links without an absolute cwd", () => {
     expect(resolveLocalFileMarkdownHref("README.md", "")).toBe(null);
     expect(resolveLocalFileMarkdownHref("README.md", "relative-cwd")).toBe(

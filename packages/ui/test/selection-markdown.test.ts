@@ -131,4 +131,51 @@ describe("markdownFromSelectedSources", () => {
       ).map((item) => item.label),
     ).toEqual(["Open", "Open in Explorer"]);
   });
+
+  test("offers open and copy actions for a link alongside Markdown selection actions", () => {
+    const calls: string[] = [];
+    const items = buildContextMenuItemsForTargets(
+      {
+        markdownSelection: true,
+        noteAnchor: true,
+        filePath: false,
+        link: true,
+        fileManagerName: "Finder",
+      },
+      {
+        copyMarkdown: () => calls.push("markdown"),
+        moveToNote: () => calls.push("note"),
+        openLink: () => calls.push("open"),
+        copyLink: () => calls.push("copy"),
+      },
+    );
+    expect(items.map((item) => item.label)).toEqual([
+      "Copy Markdown",
+      "Move to note",
+      "Open Link",
+      "Copy Link",
+    ]);
+    items[2]!.action();
+    items[3]!.action();
+    expect(calls).toEqual(["open", "copy"]);
+  });
+
+  test("adds link copying to file targets while retaining file-manager actions", () => {
+    const items = buildContextMenuItemsForTargets(
+      {
+        markdownSelection: false,
+        noteAnchor: false,
+        filePath: true,
+        link: true,
+        fileManagerName: "Explorer",
+      },
+      { openLink() {}, copyLink() {}, openFile() {}, openInFileManager() {} },
+    );
+    expect(items.map((item) => item.label)).toEqual([
+      "Open Link",
+      "Copy Link",
+      "Open in Explorer",
+    ]);
+  });
+
 });
