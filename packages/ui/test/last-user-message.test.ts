@@ -6983,6 +6983,137 @@ describe("visual tool payload display helpers", () => {
     ]);
   });
 
+  for (const launcher of [
+    "powershell.exe -EncodedCommand",
+    "pwsh -ec",
+    "PowerShell -enc",
+    "pwsh -e",
+  ]) {
+    it(`displays decoded PowerShell scripts over ssh: ${launcher}`, () => {
+      const code =
+        "$message = 'Grüße 🌲; still one string'\nWrite-Output $message\nGet-Date -Format o";
+      const encoded = Buffer.from(code, "utf16le").toString("base64");
+      const command = `zsh -lc "ssh build-host '${launcher} ${encoded}'"`;
+      const block = {
+        type: "tool_use",
+        toolName: "exec_command",
+        toolInput: { cmd: command },
+      };
+      expect(visualToolInlineScript(block)).toEqual({
+        language: "powershell",
+        title: "PowerShell script",
+        code,
+      });
+      expect(visualToolInlineScriptLanguageLabel(block)).toBe("PowerShell");
+      expect(visualToolRemoteHostLabel(block)).toBe("build-host");
+      expect(visualToolExecutionLayers(block)).toEqual([
+        { kind: "shell", label: "Zsh" },
+        { kind: "shell", label: "PowerShell" },
+      ]);
+      expect(nicifyCommand(command)).toMatchObject({
+        text: code.replace(/\n/g, " "),
+        kinds: ["inline-script"],
+        fullyNicified: true,
+        unnicifiedParts: [],
+        inlineScript: { language: "powershell", code },
+      });
+      expect(block.toolInput.cmd).toBe(command);
+      expect(visualToolCallPayloadText(block)).toContain(encoded);
+    });
+  }
+
+  it("retains recognized summaries inside encoded PowerShell commands", () => {
+    const code = "Get-Content 'C:\\temp\\example.ps1' -TotalCount 12";
+    const encoded = Buffer.from(code, "utf16le").toString("base64");
+    const block = {
+      type: "tool_use",
+      toolName: "exec_command",
+      toolInput: {
+        cmd: `ssh build-host 'powershell -NoProfile -NonInteractive -EncodedCommand ${encoded}'`,
+      },
+    };
+    expect(visualToolPreviewText(block)).toBe("Read example.ps1:1-12");
+    expect(visualToolPreviewParts(block)).toContainEqual({
+      kind: "path",
+      text: "example.ps1:1-12",
+      path: "C:\\temp\\example.ps1",
+      range: ":1-12",
+    });
+    expect(visualToolInlineScript(block)).toEqual({
+      language: "powershell",
+      title: "PowerShell script",
+      code,
+    });
+  });
+
+  it("displays ordinary PowerShell command scripts without changing quoted semicolons", () => {
+    const code = "$message = 'a; b'; Write-Output $message";
+    const block = {
+      type: "tool_use",
+      toolName: "exec_command",
+      toolInput: {
+        cmd: `pwsh -NoProfile -Command "${code}"`,
+      },
+    };
+    expect(visualToolInlineScript(block)).toEqual({
+      language: "powershell",
+      title: "PowerShell script",
+      code,
+    });
+    expect(visualToolInlineScriptLanguageLabel(block)).toBe("PowerShell");
+    expect(visualToolPreviewText(block)).toBe(code);
+  });
+
+  it("keeps inner Python scripts readable through encoded PowerShell wrappers", () => {
+    const encoded = Buffer.from('python -c "print(123)"', "utf16le").toString(
+      "base64",
+    );
+    const block = {
+      type: "tool_use",
+      toolName: "exec_command",
+      toolInput: { cmd: `pwsh -EncodedCommand ${encoded}` },
+    };
+    expect(visualToolInlineScript(block)).toEqual({
+      language: "python",
+      title: "Python script",
+      code: "print(123)",
+    });
+    expect(visualToolExecutionLayers(block)).toEqual([
+      { kind: "shell", label: "PowerShell" },
+      { kind: "runtime", label: "Python" },
+    ]);
+  });
+
+  it("retains PowerShell setup around nested runtime commands", () => {
+    const code =
+      "$env:MODE = 'check'\npython -c \"print(123)\"\nWrite-Output 'Finished'";
+    const encoded = Buffer.from(code, "utf16le").toString("base64");
+    const block = {
+      type: "tool_use",
+      toolName: "exec_command",
+      toolInput: { cmd: `pwsh -EncodedCommand ${encoded}` },
+    };
+    expect(visualToolInlineScript(block)).toEqual({
+      language: "powershell",
+      title: "PowerShell script",
+      code,
+    });
+  });
+
+  for (const payload of ["not-base64!", "QQ==", "ANg=", ""]) {
+    it(`retains malformed encoded PowerShell input without inventing a script: ${payload}`, () => {
+      const command = `powershell -EncodedCommand ${payload}`.trim();
+      const block = {
+        type: "tool_use",
+        toolName: "exec_command",
+        toolInput: { cmd: command },
+      };
+      expect(visualToolInlineScript(block)).toBeUndefined();
+      expect(nicifyCommand(command).unnicifiedParts).toContain(command);
+      expect(visualToolCallPayloadText(block)).toContain(command);
+    });
+  }
+
   it("preserves recursive runtime, WSL, and shell execution layers", () => {
     const block = {
       type: "tool_use",

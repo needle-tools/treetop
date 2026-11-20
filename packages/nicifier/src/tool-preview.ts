@@ -3367,7 +3367,9 @@ export function nicifyCommand(
   const displayedInlineScript =
     inlineScript &&
     !agentBrowserEvalScriptFromCommand(command) &&
-    (commandHasHeredoc || splitShellCommandChain(normalizedCommand).length <= 1)
+    (inlineScript.language === "powershell"
+      ? preview.summaries.length === 0 || (preview.rawFallbacks?.length ?? 0) > 0
+      : commandHasHeredoc || splitShellCommandChain(normalizedCommand).length <= 1)
       ? inlineScript
       : undefined;
   const text = displayedInlineScript
@@ -3502,10 +3504,12 @@ function normalizeLaunchedCommand(command: string): {
   remoteHost?: string;
   env: VisualToolEnvAssignment[];
   layers: VisualToolExecutionLayer[];
+  inlineScript?: VisualToolInlineScript;
 } {
   let current = command.trim();
   let launcher: string | undefined;
   let remoteHost: string | undefined;
+  let inlineScript: VisualToolInlineScript | undefined;
   const env: VisualToolEnvAssignment[] = [];
   const layers: VisualToolExecutionLayer[] = [];
   for (let i = 0; i < 8; i += 1) {
@@ -3517,7 +3521,14 @@ function normalizeLaunchedCommand(command: string): {
     }
     const tokens = shellTokens(current);
     if (tokens.length < 2)
-      return { command: current, launcher, remoteHost, env, layers };
+      return {
+        command: current,
+        launcher,
+        remoteHost,
+        env,
+        layers,
+        inlineScript,
+      };
     const shell = shellLauncherName(tokens[0]!);
     const next = unwrappedShellPayload(tokens, shell);
     const unwrapped:
@@ -3526,6 +3537,7 @@ function normalizeLaunchedCommand(command: string): {
           launcher?: string;
           remoteHost?: string;
           layer?: VisualToolExecutionLayer;
+          inlineScript?: VisualToolInlineScript;
         }
       | undefined =
       unwrappedRuntimeStdinPayload(current) ??
@@ -3535,10 +3547,18 @@ function normalizeLaunchedCommand(command: string): {
       unwrappedDockerPayload(tokens) ??
       unwrappedWslPayload(tokens, current);
     if (!unwrapped) {
-      return { command: current, launcher, remoteHost, env, layers };
+      return {
+        command: current,
+        launcher,
+        remoteHost,
+        env,
+        layers,
+        inlineScript,
+      };
     }
     if (unwrapped.launcher) launcher = unwrapped.launcher;
     if (unwrapped.remoteHost) remoteHost = unwrapped.remoteHost;
+    if (unwrapped.inlineScript) inlineScript = unwrapped.inlineScript;
     if (unwrapped.layer) layers.push(unwrapped.layer);
     else if (unwrapped.launcher) {
       layers.push({
@@ -3553,7 +3573,7 @@ function normalizeLaunchedCommand(command: string): {
     env.push(...setup.env);
     current = setup.command.trim();
   }
-  return { command: current, launcher, remoteHost, env, layers };
+  return { command: current, launcher, remoteHost, env, layers, inlineScript };
 }
 
 function launcherDisplayLabel(launcher: string): string {
@@ -3707,13 +3727,19 @@ function shellLauncherName(command: string): string {
 function unwrappedShellPayload(
   tokens: string[],
   shell: string,
-): { command: string; launcher: string; remoteHost?: string } | undefined {
+):
+  | {
+      command: string;
+      launcher: string;
+      remoteHost?: string;
+      inlineScript?: VisualToolInlineScript;
+    }
+  | undefined {
   if (/^(?:bash|dash|fish|ksh|sh|zsh)$/.test(shell)) {
     const flagIndex = tokens.findIndex(
       (token, index) => index > 0 && /^-[a-zA-Z]*c[a-zA-Z]*$/.test(token),
     );
-    const command =
-      flagIndex >= 0 ? tokens[flagIndex + 1] : undefined;
+    const command = flagIndex >= 0 ? tokens[flagIndex + 1] : undefined;
     return command ? { command, launcher: shell } : undefined;
   }
   if (shell === "cmd") {
@@ -3727,16 +3753,35 @@ function unwrappedShellPayload(
   if (shell === "powershell" || shell === "pwsh") {
     const flagIndex = tokens.findIndex(
       (token, index) =>
-        index > 0 && /^-(?:command|c|encodedcommand|ec)$/i.test(token),
+        index > 0 && /^-(?:command|c|encodedcommand|enc|ec|e)$/i.test(token),
     );
     if (flagIndex < 0) return undefined;
     const payload = tokens[flagIndex + 1];
-    if (!payload || /^-(?:encodedcommand|ec)$/i.test(tokens[flagIndex]!)) {
-      return undefined;
-    }
-    return { command: payload, launcher: shell };
+    if (!payload) return undefined;
+    const command = /^-(?:encodedcommand|enc|ec|e)$/i.test(tokens[flagIndex]!)
+      ? decodedPowerShellCommand(payload)
+      : payload;
+    return command
+      ? {
+          command,
+          launcher: shell,
+          inlineScript: inlineScriptDisplay(shell, command),
+        }
+      : undefined;
   }
   return undefined;
+}
+
+function decodedPowerShellCommand(payload: string): string | undefined {
+  // PowerShell's EncodedCommand uses Base64 over UTF-16LE, including in pwsh.
+  // Decode for display only; malformed external commands retain the raw text.
+  try {
+    const bytes = Uint8Array.from(atob(payload), (char) => char.charCodeAt(0));
+    if (bytes.length % 2 !== 0) return undefined;
+    return new TextDecoder("utf-16le", { fatal: true }).decode(bytes);
+  } catch {
+    return undefined;
+  }
 }
 
 function unwrappedSshPayload(
@@ -8261,13 +8306,19 @@ function inlineScriptFromStructuredTool(
 function inlineScriptFromCommandPreservingHeredoc(
   command: string,
 ): VisualToolInlineScript | undefined {
-  return (
+  const normalized = normalizeLaunchedCommand(command);
+  const browserScript =
     agentBrowserEvalScriptFromCommand(command) ??
-    agentBrowserEvalScriptFromCommand(
-      normalizeLaunchedCommand(command).command,
-    ) ??
+    agentBrowserEvalScriptFromCommand(normalized.command);
+  if (browserScript) return browserScript;
+  if (normalized.inlineScript) {
+    // Only extract an inner runtime when it is the whole shell payload;
+    // otherwise doing so would hide PowerShell setup/conditionals around it.
+    return inlineScriptFromCommand(normalized.command, true) ?? normalized.inlineScript;
+  }
+  return (
     inlineScriptFromCommand(command) ??
-    inlineScriptFromCommand(normalizeLaunchedCommand(command).command)
+    inlineScriptFromCommand(normalized.command)
   );
 }
 
@@ -8295,6 +8346,7 @@ function directScriptCommand(
 
 function inlineScriptFromCommand(
   command: string,
+  wholeCommandOnly = false,
 ): VisualToolInlineScript | undefined {
   const heredoc = command.match(
     /(?:^|\s)((?:\S*[\\/])?(python3?|node|bun|deno|swift|ruby|perl))\b([^\r\n]*?)<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?(?:[ \t]*\r?\n|[ \t]+)([\s\S]*?)\r?\n\4\b/,
@@ -8313,6 +8365,11 @@ function inlineScriptFromCommand(
     ),
   );
   if (runtimeIndex < 0) return undefined;
+  if (
+    wholeCommandOnly &&
+    (runtimeIndex !== 0 || splitShellCommandChain(command).length > 1)
+  )
+    return undefined;
   const runtime =
     tokens[runtimeIndex]!.split("/").pop() ?? tokens[runtimeIndex]!;
   for (let i = runtimeIndex + 1; i < tokens.length; i += 1) {
@@ -8338,7 +8395,7 @@ function inlineScriptDisplay(
   return {
     language,
     title: inlineScriptTitle(language),
-    code: formatInlineScript(code),
+    code: language === "powershell" ? code.trim() : formatInlineScript(code),
   };
 }
 
@@ -8349,6 +8406,7 @@ function inlineScriptLanguage(runtime: string): string {
   if (lower === "swift") return "swift";
   if (lower === "ruby") return "ruby";
   if (lower === "perl") return "perl";
+  if (lower === "powershell" || lower === "pwsh") return "powershell";
   return "text";
 }
 
@@ -8358,6 +8416,7 @@ function inlineScriptTitle(language: string): string {
 
 function inlineScriptLanguageLabel(language: string): string {
   if (language === "js") return "JavaScript";
+  if (language === "powershell") return "PowerShell";
   return `${language[0]!.toUpperCase()}${language.slice(1)}`;
 }
 

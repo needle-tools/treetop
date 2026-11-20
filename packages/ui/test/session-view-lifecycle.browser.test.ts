@@ -730,6 +730,64 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
     } finally { await currentPage.close(); }
   }, 30000);
 
+  test("shows encoded remote PowerShell as a readable script with its execution badge", async () => {
+    const currentPage = await openHarness();
+    try {
+      const script =
+        "$message = '<tag>Grüße 🌲; still one string</tag>'\nWrite-Output $message\nGet-Date -Format o";
+      const encoded = Buffer.from(script, "utf16le").toString("base64");
+      emitCodexEvents([
+        {
+          kind: "notification",
+          method: "turn/started",
+          threadId,
+          turnId: latestTurnId,
+          receivedAt: new Date().toISOString(),
+          params: { turn: { id: latestTurnId } },
+        },
+        {
+          kind: "notification",
+          method: "item/completed",
+          threadId,
+          turnId: latestTurnId,
+          receivedAt: new Date().toISOString(),
+          params: {
+            item: {
+              id: "remote-powershell-script",
+              type: "commandExecution",
+              command: `ssh build-host 'powershell.exe -NoProfile -NonInteractive -EncodedCommand ${encoded}'`,
+              status: "completed",
+              aggregatedOutput: "Done",
+              durationMs: 1000,
+            },
+          },
+        },
+      ]);
+      const row = currentPage
+        .locator("details.work-entry")
+        .filter({ hasText: "$message = '<tag>Grüße" });
+      await row.waitFor({ state: "attached" });
+      assert.equal(await row.getByText("PowerShell", { exact: true }).count(), 1);
+      assert.equal(await row.getByText("build-host", { exact: true }).count(), 1);
+      assert(
+        !(await row.locator("summary").first().innerText()).includes(encoded),
+      );
+      await row.locator("summary").first().click();
+      const code = row.locator(".work-tool-script code.language-powershell");
+      await code.waitFor();
+      assert.equal(await code.textContent(), script);
+      assert.equal(await code.locator("tag").count(), 0);
+      assert(
+        (await row.locator(".work-tool-code").first().textContent())?.includes(
+          encoded,
+        ),
+        "Expanded raw input must retain the original encoded command",
+      );
+    } finally {
+      await currentPage.close();
+    }
+  }, 30000);
+
   test("restores real nested-entry anchors across reflow and remount", async () => {
     const currentPage = await openHarness();
     try {

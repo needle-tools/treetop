@@ -1103,6 +1103,12 @@ the frame flush, and live visual command output preserves a bounded head and
 tail (128 KiB) while the full output remains in Codex's session data. The same
 bound applies when the completed item snapshot replaces its streaming row.
 
+PowerShell previews decode EncodedCommand's Base64/UTF-16LE payload for display
+and retain that script through shell/SSH unwrapping. Recognized operations keep
+their semantic summaries; other scripts use the language badge and code preview.
+Malformed payloads stay raw. Preserve the original invocation in expanded input,
+and do not discard PowerShell setup around an embedded runtime command.
+
 The 2026-09-09 recurrence was another renderer-retention variant. WebContent
 held about 49% CPU and 4.5 GB RSS while the daemon stayed near 5% CPU and
 340 MB. Browser diagnostics counted 65 session columns (more than 60
