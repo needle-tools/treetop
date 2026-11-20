@@ -150,6 +150,7 @@
       | "subagent";
     text?: string;
     questionId?: string;
+    questionSecret?: boolean;
     questionOptions?: readonly { label: string; description?: string }[];
     streaming?: boolean;
     toolName?: string;
@@ -265,6 +266,13 @@
   export let onAnswerQuestion:
     | ((block: NormalizedBlock, answer: string) => void | Promise<void>)
     | undefined = undefined;
+  export let questionReviewIds: ReadonlySet<string> = new Set();
+  export let questionSubmittingIds: ReadonlySet<string> = new Set();
+  export let questionAnswerDrafts: Readonly<Record<string, string>> = {};
+  export let onQuestionAnswerChange:
+    | ((block: NormalizedBlock, answer: string) => void)
+    | undefined = undefined;
+
   export let answeredAsyncQuestionIds: ReadonlySet<string> = new Set();
   export let onOpenSubagent: (
     subagentId: string,
@@ -2646,11 +2654,21 @@
 {/snippet}
 
 {#snippet renderAsyncQuestion(block: NormalizedBlock)}
-  {@const answered = !!block.questionId && answeredAsyncQuestionIds.has(block.questionId)}
+  {@const answered =
+    !!block.questionId && answeredAsyncQuestionIds.has(block.questionId)}
   <AsyncQuestionCard
     questionId={block.questionId}
     text={block.text}
     options={block.questionOptions ?? []}
+    value={questionAnswerDrafts[block.questionId ?? ""] ?? ""}
+    secret={block.questionSecret ?? false}
+    disabled={questionSubmittingIds.has(block.questionId ?? "")}
+    submitLabel={questionReviewIds.has(block.questionId ?? "")
+      ? "Review answers"
+      : "Send answer"}
+    onChange={onQuestionAnswerChange
+      ? (answer) => onQuestionAnswerChange?.(block, answer)
+      : undefined}
     {answered}
     onAnswer={onAnswerQuestion
       ? (_questionId, answer) => onAnswerQuestion?.(block, answer)

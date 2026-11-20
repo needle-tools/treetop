@@ -69,6 +69,7 @@ export interface MessageBlock {
   type: string;
   text?: string;
   questionId?: string;
+  questionSecret?: boolean;
   questionOptions?: readonly { label: string; description?: string }[];
   streaming?: boolean;
   toolUseId?: string;

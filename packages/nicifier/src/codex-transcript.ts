@@ -43,6 +43,7 @@ export interface AgentTranscriptBlock {
     | "subagent";
   text?: string;
   questionId?: string;
+  questionSecret?: boolean;
   questionOptions?: readonly { label: string; description?: string }[];
   toolName?: string;
   toolInput?: unknown;
@@ -134,6 +135,7 @@ export function asyncQuestionBlocksFromPayload(
       type: "question" as const,
       text,
       ...(questionId ? { questionId } : {}),
+      ...(question.isSecret === true ? { questionSecret: true } : {}),
       ...(questionOptions.length ? { questionOptions } : {}),
     }];
   });

@@ -454,6 +454,7 @@
       | "subagent";
     text?: string;
     questionId?: string;
+    questionSecret?: boolean;
     questionOptions?: readonly { label: string; description?: string }[];
     streaming?: boolean;
     toolName?: string;
@@ -548,6 +549,12 @@
   let codexAppHistoryFetchActive = false;
   let codexAppSessionKey = "";
   let answeredAsyncQuestionIds = new Set<string>();
+  let codexTranscriptQuestionDrafts: Record<string, string> = {};
+  const codexTranscriptQuestionDraftCache = new Map<string, Record<string, string>>();
+  let codexQuestionBatchSubmitting = false;
+  let codexQuestionBatchIds = new Set<string>();
+  let codexQuestionError = "";
+  let codexRespondingRequestIds = new Set<string>();
   let sessionFileSource = "";
   let sessionMessageSource: SessionMessageSource = {
     kind: "unavailable",
@@ -2309,6 +2316,13 @@
     const key = currentVisualHistorySourceKey();
     if (key !== visualHistorySourceKey) {
       saveVisualScrollMemory();
+      if (visualHistorySourceKey) {
+        if (Object.keys(codexTranscriptQuestionDrafts).length)
+          codexTranscriptQuestionDraftCache.set(
+            visualHistorySourceKey, codexTranscriptQuestionDrafts,
+          );
+        else codexTranscriptQuestionDraftCache.delete(visualHistorySourceKey);
+      }
       visualHistorySourceKey = key;
       sessionScroll.setMemoryKey(key);
       resetVisualHistoryWindow();
@@ -2332,6 +2346,14 @@
       codexCompletedLiveItemIds = new Set();
       codexTurnLifecycleSeq += 1;
       codexTurnSourceEpoch += 1;
+      codexTranscriptQuestionDrafts = codexTranscriptQuestionDraftCache.get(key) ?? {};
+      codexQuestionBatchSubmitting = false;
+      codexQuestionBatchIds = new Set();
+      codexQuestionError = "";
+      codexRespondingRequestIds = new Set();
+      awaitingInput = codexRequests.some(
+        request => !request.threadId || request.threadId === effectiveSessionId,
+      );
       codexPendingTurnStartOptimisticId = null;
       codexOptimisticUserMessages = [];
       codexActiveTurnId = null;
@@ -3740,7 +3762,9 @@
       codexActiveTurnId = null;
       sending = false;
       sessionStatsRefreshSeq += 1;
-      awaitingInput = codexRequests.length > 0;
+      awaitingInput = codexRequests.some(
+        request => !request.threadId || request.threadId === effectiveSessionId,
+      );
       if (pendingTimer) {
         clearTimeout(pendingTimer);
         pendingTimer = null;
@@ -3756,7 +3780,9 @@
       if (id !== undefined) {
         codexRequests = codexRequests.filter((request) => request.id !== id);
       }
-      awaitingInput = codexRequests.length > 0;
+      awaitingInput = codexRequests.some(
+        request => !request.threadId || request.threadId === effectiveSessionId,
+      );
       return;
     }
     if (event.method === "error" || event.method === "warning") {
@@ -3962,7 +3988,9 @@
       codexActiveTurnId = null;
       sending = false;
       sessionStatsRefreshSeq += 1;
-      awaitingInput = codexRequests.length > 0;
+      awaitingInput = codexRequests.some(
+        request => !request.threadId || request.threadId === effectiveSessionId,
+      );
       if (pendingTimer) {
         clearTimeout(pendingTimer);
         pendingTimer = null;
@@ -3980,7 +4008,9 @@
       if (id !== undefined) {
         codexRequests = codexRequests.filter((r) => r.id !== id);
       }
-      awaitingInput = codexRequests.length > 0;
+      awaitingInput = codexRequests.some(
+        request => !request.threadId || request.threadId === effectiveSessionId,
+      );
       return;
     }
     if (event.method === "item/agentMessage/delta") {
@@ -5125,6 +5155,7 @@
       steer: boolean;
       fromQueue?: CodexQueuedMessage<ImageInlineAttachment>;
       sourceRect?: ComposerMotionRect | null;
+      restoreComposerOnFailure?: boolean;
     } = { steer: false },
   ): Promise<boolean> {
     const threadId = session?.sessionId;
@@ -5220,7 +5251,10 @@
       if (codexTurnLifecycleSeq === lifecycleSeqAtSend) sending = opts.steer;
       if (opts.fromQueue) {
         codexQueuedMessages = [opts.fromQueue, ...codexQueuedMessages];
-      } else if (!inputText.trim() && composerAttachments.length === 0) {
+      } else if (
+        opts.restoreComposerOnFailure !== false &&
+        !inputText.trim() && composerAttachments.length === 0
+      ) {
         inputText = payload.text;
         composerAttachments = payload.attachments;
       }
@@ -5248,61 +5282,112 @@
     await sendPromise;
   }
 
+  function setCodexQuestionAnswerDraft(
+    block: NormalizedBlock,
+    answer: string,
+  ): void {
+    if (!block.questionId) return;
+    const target = codexQuestionRequestTarget(codexQuestionSummary.questionRequests, block.questionId);
+    const question =
+      target &&
+      codexRequestQuestions(target.request).find(
+        (q) => q.id === target.questionId,
+      );
+    if (target && question)
+      setCodexQuestionDraft(target.request, question, answer);
+    else
+      codexTranscriptQuestionDrafts = {
+        ...codexTranscriptQuestionDrafts,
+        [block.questionId]: answer,
+      };
+  }
+
   async function answerCodexAsyncQuestion(
     block: NormalizedBlock,
     answer: string,
   ): Promise<void> {
-    const questionId = block.questionId;
-    if (!questionId || answeredAsyncQuestionIds.has(questionId)) return;
-    const requestTarget = codexQuestionRequestTarget(
-      codexRequests,
-      questionId,
-    );
-    if (requestTarget) {
-      const question = codexRequestQuestions(requestTarget.request).find(
-        (candidate) => candidate.id === requestTarget.questionId,
-      );
-      if (question) {
-        setCodexQuestionDraft(requestTarget.request, question, answer);
-        if (codexRequestQuestions(requestTarget.request).length > 1) {
-          codexQuestionsExpanded = true;
-          codexGoalExpanded = false;
-          codexPlanExpanded = false;
-          codexQueueExpanded = false;
-          codexWarningsExpanded = false;
-          return;
-        }
-        answeredAsyncQuestionIds = new Set(answeredAsyncQuestionIds).add(
-          questionId,
-        );
-        const accepted = await answerCodexRequest(
-          requestTarget.request,
-          "accept",
-        );
-        if (accepted) return;
-      }
-      const next = new Set(answeredAsyncQuestionIds);
-      next.delete(questionId);
-      answeredAsyncQuestionIds = next;
+    if (!block.questionId || answeredAsyncQuestionIds.has(block.questionId))
+      return;
+    setCodexQuestionAnswerDraft(block, answer);
+    const target = codexQuestionRequestTarget(codexQuestionSummary.questionRequests, block.questionId);
+    if (target) {
+      if (
+        codexRequestQuestions(target.request).length === 1 &&
+        codexRequestQuestions(target.request).every((q) =>
+          codexQuestionDraft(target.request, q).trim(),
+        )
+      )
+        await answerCodexRequest(target.request, "accept");
+      else if (!codexQuestionsExpanded) toggleCodexQuestionsPane();
       return;
     }
-    answeredAsyncQuestionIds = new Set(answeredAsyncQuestionIds).add(questionId);
+    if (
+      codexPendingTranscriptQuestions.length === 1 &&
+      codexPendingTranscriptQuestions.every((q) =>
+        codexTranscriptQuestionDrafts[q.questionId ?? ""]?.trim(),
+      )
+    )
+      await submitCodexTranscriptQuestionAnswers();
+    else if (!codexQuestionsExpanded) toggleCodexQuestionsPane();
+  }
+
+  async function submitCodexTranscriptQuestionAnswers(): Promise<void> {
+    const questions = codexPendingTranscriptQuestions;
+    if (
+      codexQuestionBatchSubmitting ||
+      !questions.length ||
+      questions.some(
+        (q) => !codexTranscriptQuestionDrafts[q.questionId ?? ""]?.trim(),
+      )
+    )
+      return;
+    const sourceEpoch = codexTurnSourceEpoch;
+    codexQuestionBatchSubmitting = true;
+    codexQuestionBatchIds = new Set(questions.map((q) => q.questionId!));
+    codexQuestionError = "";
     const payload = {
-      text: codexAsyncQuestionAnswerText(block.text, answer),
+      text: questions
+        .map((q) =>
+          codexAsyncQuestionAnswerText(
+            q.text,
+            codexTranscriptQuestionDrafts[q.questionId!]!.trim(),
+          ),
+        )
+        .join("\n\n"),
       attachments: [] as ImageInlineAttachment[],
     };
-    let accepted = true;
-    if (codexRunning && codexActiveTurnId) {
-      accepted = await startCodexTurn(payload, { steer: true });
-    } else if (codexRunning) {
-      enqueueCodexPayload(payload);
-    } else {
-      accepted = await startCodexTurn(payload, { steer: false });
-    }
-    if (!accepted) {
-      const next = new Set(answeredAsyncQuestionIds);
-      next.delete(questionId);
-      answeredAsyncQuestionIds = next;
+    try {
+      let accepted = true;
+      if (codexRunning && codexActiveTurnId)
+        accepted = await startCodexTurn(payload, {
+          steer: true,
+          restoreComposerOnFailure: false,
+        });
+      else if (codexRunning) enqueueCodexPayload(payload);
+      else
+        accepted = await startCodexTurn(payload, {
+          steer: false,
+          restoreComposerOnFailure: false,
+        });
+      if (codexTurnSourceEpoch !== sourceEpoch) return;
+      if (!accepted) {
+        codexQuestionError =
+          sendError || "Could not send answers. Please try again.";
+        if (!codexQuestionsExpanded) toggleCodexQuestionsPane();
+        return;
+      }
+      answeredAsyncQuestionIds = new Set([
+        ...answeredAsyncQuestionIds,
+        ...questions.map((q) => q.questionId!),
+      ]);
+      const remaining = { ...codexTranscriptQuestionDrafts };
+      for (const question of questions) delete remaining[question.questionId!];
+      codexTranscriptQuestionDrafts = remaining;
+    } finally {
+      if (codexTurnSourceEpoch === sourceEpoch) {
+        codexQuestionBatchSubmitting = false;
+        codexQuestionBatchIds = new Set();
+      }
     }
   }
 
@@ -5506,7 +5591,7 @@
   }
 
   function codexRequestKey(req: CodexAppEvent): string {
-    return String(req.id ?? `${req.method}:${req.receivedAt}`);
+    return `${daemonId ?? "local"}:${String(req.id ?? `${req.method}:${req.receivedAt}`)}`;
   }
 
   function codexRequestQuestions(req: CodexAppEvent): CodexUserInputQuestion[] {
@@ -5585,7 +5670,23 @@
       | "decline"
       | "cancel",
   ): Promise<boolean> {
-    if (req.id === undefined) return false;
+    const requestKey = codexRequestKey(req);
+    if (req.id === undefined || codexRespondingRequestIds.has(requestKey))
+      return false;
+    if (
+      action === "accept" &&
+      codexIsUserInputRequest(req) &&
+      codexRequestQuestions(req).some((q) => !codexQuestionDraft(req, q).trim())
+    )
+      return false;
+    const sourceEpoch = codexTurnSourceEpoch;
+    if (codexIsUserInputRequest(req)) {
+      if (sendError === codexQuestionError) sendError = "";
+      codexQuestionError = "";
+    }
+    codexRespondingRequestIds = new Set(codexRespondingRequestIds).add(
+      requestKey,
+    );
     const answers: Record<string, { answers: string[] }> = {};
     if (codexIsUserInputRequest(req)) {
       for (const q of codexRequestQuestions(req)) {
@@ -5610,7 +5711,10 @@
         const body = await res.json().catch(() => null);
         throw new Error(body?.error ?? `HTTP ${res.status}`);
       }
-      codexRequests = codexRequests.filter((r) => r.id !== req.id);
+      codexRequests = codexRequests.filter((request) => request !== req);
+      const { [requestKey]: _removed, ...remainingDrafts } = codexRequestDrafts;
+      codexRequestDrafts = remainingDrafts;
+      if (codexTurnSourceEpoch !== sourceEpoch) return false;
       if (codexIsUserInputRequest(req)) {
         const requestId = String(req.id ?? req.seq ?? req.receivedAt);
         const answered = new Set(answeredAsyncQuestionIds);
@@ -5619,14 +5723,25 @@
         }
         answeredAsyncQuestionIds = answered;
       }
-      const key = codexRequestKey(req);
-      const { [key]: _removed, ...rest } = codexRequestDrafts;
-      codexRequestDrafts = rest;
-      awaitingInput = codexRequests.length > 0;
+      awaitingInput = codexRequests.some(
+        (request) => !request.threadId || request.threadId === effectiveSessionId,
+      );
       return true;
     } catch (e) {
-      sendError = e instanceof Error ? e.message : String(e);
+      if (codexTurnSourceEpoch === sourceEpoch) {
+        sendError = e instanceof Error ? e.message : String(e);
+        if (codexIsUserInputRequest(req)) {
+          codexQuestionError = sendError;
+          if (!codexQuestionsExpanded) toggleCodexQuestionsPane();
+        }
+      }
       return false;
+    } finally {
+      if (codexTurnSourceEpoch === sourceEpoch) {
+        const next = new Set(codexRespondingRequestIds);
+        next.delete(requestKey);
+        codexRespondingRequestIds = next;
+      }
     }
   }
 
@@ -5695,18 +5810,56 @@
     lastFocusComposerSeq = focusComposerSeq;
     void focusComposerInput();
   }
-  $: codexQuestionSummary = codexQuestionRequestSummary(codexRequests);
+  $: codexQuestionSummary = codexQuestionRequestSummary(
+    codexRequests.filter(
+      (req) => !req.threadId || req.threadId === effectiveSessionId,
+    ),
+  );
   $: codexPendingTranscriptQuestions = visualPendingQuestions<
     NormalizedBlock,
     NormalizedMessage
-  >(
-    session?.messages ?? [],
-    answeredAsyncQuestionIds,
-  ).filter(
+  >(session?.messages ?? [], answeredAsyncQuestionIds).filter(
     (question) =>
       !question.questionId ||
-      !codexQuestionRequestTarget(codexRequests, question.questionId),
+      !codexQuestionRequestTarget(
+        codexQuestionSummary.questionRequests,
+        question.questionId,
+      ),
   );
+  $: codexQuestionAnswerDrafts = {
+    ...codexTranscriptQuestionDrafts,
+    ...Object.fromEntries(
+      codexQuestionSummary.questionRequests.flatMap((req) =>
+        codexRequestQuestions(req).map((q) => [
+          `${String(req.id ?? req.seq ?? req.receivedAt)}:${q.id}`,
+          codexRequestDrafts[codexRequestKey(req)]?.[q.id] ?? "",
+        ]),
+      ),
+    ),
+  };
+  $: codexQuestionReviewIds = new Set([
+    ...(codexPendingTranscriptQuestions.length > 1
+      ? codexPendingTranscriptQuestions.map((q) => q.questionId!)
+      : []),
+    ...codexQuestionSummary.questionRequests.flatMap((req) =>
+      codexRequestQuestions(req).length > 1
+        ? codexRequestQuestions(req).map(
+            (q) => `${String(req.id ?? req.seq ?? req.receivedAt)}:${q.id}`,
+          )
+        : [],
+    ),
+  ]);
+  $: codexQuestionSubmittingIds = new Set([
+    ...(codexQuestionBatchSubmitting ? codexQuestionBatchIds : []),
+    ...codexQuestionSummary.questionRequests.flatMap((req) =>
+      codexRespondingRequestIds.has(codexRequestKey(req))
+        ? codexRequestQuestions(req).map(
+            (q) => `${String(req.id ?? req.seq ?? req.receivedAt)}:${q.id}`,
+          )
+        : [],
+    ),
+  ]);
+
   $: codexPendingQuestionCount =
     codexQuestionSummary.questionCount + codexPendingTranscriptQuestions.length;
   $: codexSubagents = trackSessionSubagents(visualSessionMessages);
@@ -6609,6 +6762,10 @@
       onAnswerQuestion={codexVisualAppSurface
         ? answerCodexAsyncQuestion
         : undefined}
+      questionAnswerDrafts={codexQuestionAnswerDrafts}
+      questionReviewIds={codexQuestionReviewIds}
+      questionSubmittingIds={codexQuestionSubmittingIds}
+      onQuestionAnswerChange={codexVisualAppSurface ? setCodexQuestionAnswerDraft : undefined}
       {answeredAsyncQuestionIds}
       onOpenSubagent={openSubagentWithContext}
       parentTask={visibleSubagentParentContext(parentTaskContext, effectiveSessionId, sessionMessageSource.kind)}
@@ -6799,86 +6956,88 @@
         </ComposerPanel>
       {/if}
       {#if agent === "codex" && codexPendingQuestionCount && codexQuestionsExpanded}
-        <ComposerPanel
-          kind="questions"
-          ariaLabel="Codex questions"
-          tone="question"
-        >
+        <ComposerPanel kind="questions" ariaLabel="Codex questions">
+          {#if codexQuestionError}<p class="codex-question-error" role="alert">
+              {codexQuestionError}
+            </p>{/if}
           <div class="codex-requests">
             {#each codexQuestionSummary.questionRequests as req (req.id)}
-              <div class="codex-request question-request">
-                <div class="codex-request-main">
-                  <div class="codex-request-heading question-request-heading">
-                    <span class="codex-request-title">Question</span>
-                  </div>
-                  <div class="codex-request-questions">
-                    {#each codexRequestQuestions(req) as q (q.id)}
-                      <label class="codex-request-question">
-                        <span>{q.header || q.question || "Answer"}</span>
-                        {#if q.question && q.header}
-                          <small>{q.question}</small>
-                        {/if}
-                        {#if q.options && q.options.length}
-                          <select
-                            value={codexQuestionDraft(req, q)}
-                            on:change={(e) =>
-                              setCodexQuestionDraft(
-                                req,
-                                q,
-                                (e.currentTarget as HTMLSelectElement).value,
-                              )}
-                          >
-                            <option value="">Choose…</option>
-                            {#each q.options as opt (opt.label)}
-                              <option value={opt.label}>
-                                {opt.label}{opt.description
-                                  ? ` — ${opt.description}`
-                                  : ""}
-                              </option>
-                            {/each}
-                          </select>
-                        {:else}
-                          <input
-                            type={q.isSecret ? "password" : "text"}
-                            value={codexQuestionDraft(req, q)}
-                            on:input={(e) =>
-                              setCodexQuestionDraft(
-                                req,
-                                q,
-                                (e.currentTarget as HTMLInputElement).value,
-                              )}
-                          />
-                        {/if}
-                      </label>
-                    {/each}
-                  </div>
+              {@const submitting = codexRespondingRequestIds.has(
+                codexRequestKey(req),
+              )}
+              {@const drafts = codexRequestDrafts[codexRequestKey(req)] ?? {}}
+              <form
+                class="codex-request question-request"
+                on:submit|preventDefault={() =>
+                  void answerCodexRequest(req, "accept")}
+              >
+                <div class="codex-request-questions">
+                  {#each codexRequestQuestions(req) as q (q.id)}
+                    <AsyncQuestionCard
+                      questionId={q.id}
+                      text={q.question || q.header}
+                      options={q.options ?? []}
+                      value={drafts[q.id] ?? ""}
+                      secret={q.isSecret}
+                      disabled={submitting}
+                      onChange={(answer) => setCodexQuestionDraft(req, q, answer)}
+                    />
+                  {/each}
                 </div>
                 <div class="codex-request-actions">
                   <button
-                    type="button"
-                    on:click={() => void answerCodexRequest(req, "accept")}
-                    title="Send these answers to Codex">Send</button
+                    type="submit"
+                    disabled={submitting ||
+                      codexRequestQuestions(req).some((q) => !drafts[q.id]?.trim())}
+                    >Send answers</button
                   >
                   <button
                     type="button"
+                    disabled={submitting}
                     on:click={() => void answerCodexRequest(req, "cancel")}
-                    title="Cancel this input request">Cancel</button
+                    >Cancel</button
                   >
                 </div>
-              </div>
+              </form>
             {/each}
-            {#each codexPendingTranscriptQuestions as question (question.questionId ?? question.text)}
-              <AsyncQuestionCard
-                questionId={question.questionId}
-                text={question.text}
-                options={question.questionOptions ?? []}
-                onAnswer={(_questionId, answer) =>
-                  answerCodexAsyncQuestion(question, answer)}
-              />
-            {/each}
+            {#if codexPendingTranscriptQuestions.length}
+              <form
+                class="codex-request question-request"
+                on:submit|preventDefault={() =>
+                  void submitCodexTranscriptQuestionAnswers()}
+              >
+                <div class="codex-request-questions">
+                  {#each codexPendingTranscriptQuestions as question (question.questionId ?? question.text)}
+                    <AsyncQuestionCard
+                      questionId={question.questionId}
+                      text={question.text}
+                      secret={question.questionSecret ?? false}
+                      options={question.questionOptions ?? []}
+                      value={codexTranscriptQuestionDrafts[
+                        question.questionId ?? ""
+                      ] ?? ""}
+                      disabled={codexQuestionSubmittingIds.has(question.questionId ?? "")}
+                      onChange={(answer) =>
+                        setCodexQuestionAnswerDraft(question, answer)}
+                    />
+                  {/each}
+                </div>
+                <div class="codex-request-actions">
+                  <button
+                    type="submit"
+                    disabled={codexQuestionBatchSubmitting ||
+                      codexPendingTranscriptQuestions.some(
+                        (q) =>
+                          !codexTranscriptQuestionDrafts[q.questionId ?? ""]?.trim(),
+                      )}>Send answers</button
+                  >
+                </div>
+              </form>
+            {/if}
           </div>
         </ComposerPanel>
       {/if}
+
       {#if agent === "codex" && composerWarnings.length && codexWarningsExpanded}
         <ComposerPanel kind="warnings" ariaLabel="Codex warnings" list={true}>
           {#each composerWarnings as warning, i (`${i}:${warning}`)}
@@ -8029,17 +8188,17 @@
     border-radius: var(--radius-sm);
     background: var(--surface-1);
   }
+  .codex-question-error {
+    margin: 0 0 0.35rem;
+    color: var(--error-text);
+    font-size: 0.74rem;
+    line-height: 1.35;
+  }
   .codex-request.question-request {
-    border-color: color-mix(
-      in srgb,
-      var(--warning, #e0a34b) 34%,
-      var(--surface-3)
-    );
-    background: color-mix(
-      in srgb,
-      var(--warning, #e0a34b) 9%,
-      var(--surface-1)
-    );
+    grid-template-columns: minmax(0, 1fr);
+    border: 0;
+    padding: 0;
+    background: transparent;
   }
   .codex-request-main {
     min-width: 0;
@@ -8056,9 +8215,6 @@
     display: flex;
     align-items: center;
     gap: 0.4rem;
-  }
-  .question-request-heading .codex-request-title {
-    color: var(--warning, #e0a34b);
   }
   .codex-request-risk {
     border: 1px solid var(--surface-3);
@@ -8283,29 +8439,6 @@
     display: grid;
     gap: 0.35rem;
     margin-top: 0.35rem;
-  }
-  .codex-request-question {
-    display: grid;
-    gap: 0.18rem;
-    color: var(--text-1);
-    font-size: 0.75rem;
-  }
-  .codex-request-question small {
-    color: var(--text-muted);
-    font-size: 0.7rem;
-  }
-  .codex-request-question input,
-  .codex-request-question select {
-    min-width: 0;
-    width: 100%;
-    box-sizing: border-box;
-    border: 1px solid var(--surface-3);
-    border-radius: var(--radius-sm);
-    background: var(--surface-0);
-    color: var(--text-1);
-    font: inherit;
-    font-size: 0.75rem;
-    padding: 0.3rem 0.38rem;
   }
   .composer-input {
     width: 100%;

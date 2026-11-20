@@ -1540,6 +1540,16 @@ request heading, and composer badge. The browser lifecycle test compares
 rendered question typography, panel geometry, and control radii with the
 existing goal panel so this mismatch cannot silently return.
 
+Question answers now remain drafts until explicit submission. Both structured
+app-server requests and transcript questions support option selection and custom
+text, including free-text-only and secret inputs. Pending transcript answers
+are sent together in one message; structured requests retain the per-question
+answer map. In-flight guards prevent duplicate submissions, failures preserve
+all drafts in the question panel, and late responses cannot clear a different
+session. Only submitted fields are disabled during acknowledgment; newly
+arrived questions remain editable. Question forms use the neutral composer shell without nested colored
+frames; inline drafts and composer drafts share the same values.
+
 A 2026-09-23 FHIR session exposed the complementary failure after acceptance:
 the live normalizer handled `agentMessage` item snapshots but discarded the
 app-server's canonical `userMessage` snapshots. When the optimistic row was

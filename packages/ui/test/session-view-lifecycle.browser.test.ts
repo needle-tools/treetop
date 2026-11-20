@@ -3428,6 +3428,532 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
     }
   }, 30_000);
 
+  test("async questions allow custom drafts and submit every answer together", async () => {
+    const currentPage = await openHarness();
+    currentPage.setDefaultTimeout(3000);
+    try {
+      const before = turnRequestInputs.length;
+      emitCodexEvents([
+        {
+          kind: "notification",
+          method: "item/completed",
+          threadId,
+          turnId: latestTurnId,
+          receivedAt: new Date().toISOString(),
+          params: {
+            item: {
+              id: "batch-questions",
+              type: "agentMessage",
+              delivery: "async",
+              questions: [
+                { title: "Which export format?", options: ["GLB", "USD"] },
+                { title: "Any extra requirements?" },
+                { title: "Which access token?", isSecret: true },
+              ],
+            },
+          },
+        },
+      ]);
+      await currentPage
+        .getByRole("button", { name: "Show pending questions" })
+        .click();
+      const pane = currentPage.getByLabel("Codex questions");
+      await pane
+        .getByRole("button", { name: "Current file", exact: true })
+        .click();
+      assert.equal(
+        turnRequestInputs.length,
+        before,
+        "Choosing an option sent a partial answer immediately",
+      );
+      await pane.getByRole("button", { name: "USD", exact: true }).click();
+      const cards = pane.locator(".async-question");
+      const scope = cards.filter({ hasText: "Which scope should this use?" });
+      const format = cards.filter({ hasText: "Which export format?" });
+      const details = cards.filter({ hasText: "Any extra requirements?" });
+      await scope.getByRole("textbox").fill("Only the collision mesh");
+      assert.equal(
+        await scope
+          .getByRole("button", { name: "Current file", exact: true })
+          .getAttribute("aria-pressed"),
+        "false",
+      );
+      const submit = pane.getByRole("button", {
+        name: "Send answers",
+        exact: true,
+      });
+      assert(
+        await submit.isDisabled(),
+        "A batch with an unanswered question can be sent",
+      );
+      await details
+        .getByRole("textbox")
+        .fill("Keep authored shapes.\nUse metres.");
+      const secret = cards.filter({ hasText: "Which access token?" });
+      await secret.locator('input[type="password"]').fill("fixture token");
+      await currentPage
+        .getByRole("button", { name: "Collapse pending questions" })
+        .click();
+      await currentPage
+        .getByRole("button", { name: "Show pending questions" })
+        .click();
+      assert.equal(
+        await scope.getByRole("textbox").inputValue(),
+        "Only the collision mesh",
+      );
+      assert.equal(
+        await format
+          .getByRole("button", { name: "USD", exact: true })
+          .getAttribute("aria-pressed"),
+        "true",
+      );
+      const style = await pane.evaluate((el) => {
+        const card = getComputedStyle(el.querySelector(".async-question")!);
+        return { border: card.borderTopWidth, background: card.backgroundColor };
+      });
+      assert.deepEqual(
+        style,
+        { border: "0px", background: "rgba(0, 0, 0, 0)" },
+        "Questions still have a nested colored frame",
+      );
+      await submit.click();
+      await waitForCondition(
+        async () => turnRequestInputs.length === before + 1,
+        "Question batch was not sent",
+      );
+      const payload = turnRequestInputs.at(-1)!.text;
+      for (const value of [
+        "Which scope should this use?",
+        "Only the collision mesh",
+        "Which export format?",
+        "USD",
+        "Any extra requirements?",
+        "Keep authored shapes.\nUse metres.",
+      ])
+        assert(payload.includes(value));
+      await waitForCondition(
+        async () =>
+          (await currentPage
+            .getByRole("button", { name: "Show pending questions" })
+            .count()) === 0,
+        "Submitted questions remained pending",
+      );
+    } finally {
+      await currentPage.close();
+    }
+  }, 30000);
+
+  test("failed async question submissions retain drafts without filling the chat composer", async () => {
+    const currentPage = await openHarness();
+    currentPage.setDefaultTimeout(3000);
+    try {
+      let sends = 0;
+      await currentPage.route("**/api/codex-app/turns", async (route) => {
+        sends++;
+        await route.fulfill(
+          sends === 1
+            ? { status: 503, json: { error: "Answer delivery failed" } }
+            : { json: { turnId: latestTurnId } },
+        );
+      });
+      await currentPage
+        .getByRole("button", { name: "Show pending questions" })
+        .click();
+      const pane = currentPage.getByLabel("Codex questions");
+      await pane.getByRole("textbox").fill("A custom scope");
+      const submit = pane.getByRole("button", {
+        name: "Send answers",
+        exact: true,
+      });
+      await submit.click();
+      await currentPage
+        .getByText("Answer delivery failed", { exact: true })
+        .waitFor();
+      assert.equal(
+        await pane.getByRole("textbox").inputValue(),
+        "A custom scope",
+      );
+      assert.equal(
+        await currentPage.locator("textarea.composer-input").inputValue(),
+        "",
+        "Question retry polluted the ordinary chat draft",
+      );
+      await submit.click();
+      await waitForCondition(
+        async () => sends === 2,
+        "Question retry was not sent",
+      );
+    } finally {
+      await currentPage.close();
+    }
+  }, 30000);
+
+  test("app-server question forms accept custom answers and retain the entire batch after failure", async () => {
+    const currentPage = await openHarness();
+    currentPage.setDefaultTimeout(3000);
+    try {
+      const responses: unknown[] = [];
+      let release: (() => void) | undefined;
+      await currentPage.route(
+        "**/api/codex-app/requests/73/respond",
+        async (route) => {
+          responses.push(route.request().postDataJSON());
+          if (responses.length === 1)
+            return route.fulfill({
+              status: 503,
+              json: { error: "Please retry answering" },
+            });
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          await route.fulfill({ json: { ok: true } });
+        },
+      );
+      emitCodexEvents([
+        {
+          kind: "request",
+          method: "item/tool/requestUserInput",
+          id: 73,
+          threadId,
+          turnId: latestTurnId,
+          receivedAt: new Date().toISOString(),
+          params: {
+            threadId,
+            turnId: latestTurnId,
+            questions: [
+              {
+                id: "scope",
+                header: "Scope",
+                question: "Which files?",
+                options: [{ label: "All files", description: "Entire project" }],
+              },
+              {
+                id: "details",
+                header: "Details",
+                question: "How should this work?",
+                isSecret: true,
+                options: [{ label: "Defaults" }],
+              },
+            ],
+          },
+        },
+      ]);
+      await currentPage
+        .getByRole("button", { name: "Show pending questions" })
+        .click();
+      const pane = currentPage.getByLabel("Codex questions");
+      const scope = pane
+        .locator(".async-question")
+        .filter({ hasText: "Which files?" });
+      const details = pane
+        .locator(".async-question")
+        .filter({ hasText: "How should this work?" });
+      await scope
+        .getByRole("button", { name: "All files", exact: false })
+        .click({ timeout: 3000 });
+      await details
+        .locator('input[type="password"]')
+        .fill("Preserve the existing colliders");
+      assert.equal(responses.length, 0);
+      const submit = pane
+        .getByRole("button", { name: "Send answers", exact: true })
+        .first();
+      await submit.click();
+      await currentPage
+        .getByText("Please retry answering", { exact: true })
+        .waitFor({ timeout: 3000 });
+      assert.equal(
+        await details.locator('input[type="password"]').inputValue(),
+        "Preserve the existing colliders",
+      );
+      assert.equal(
+        await scope
+          .getByRole("button", { name: "All files", exact: false })
+          .getAttribute("aria-pressed"),
+        "true",
+      );
+      await submit.click();
+      await waitForCondition(
+        async () => responses.length === 2,
+        "Retry did not submit the batch",
+      );
+      assert(
+        await submit.isDisabled(),
+        "Repeated submissions are possible while waiting for acknowledgment",
+      );
+      assert.deepEqual(
+        responses,
+        Array(2).fill({
+          result: {
+            answers: {
+              scope: { answers: ["All files"] },
+              details: { answers: ["Preserve the existing colliders"] },
+            },
+          },
+        }),
+      );
+      release!();
+      await waitForCondition(
+        async () =>
+          (await pane.getByText("Which files?", { exact: true }).count()) === 0,
+        "Accepted request remained visible",
+      );
+    } finally {
+      await currentPage.close();
+    }
+  }, 30000);
+
+  test("inline question drafts stay synchronized with the composer panel", async () => {
+    const currentPage = await openHarness();
+    currentPage.setDefaultTimeout(3000);
+    try {
+      const before = turnRequestInputs.length;
+      const row = currentPage
+        .locator("details.work-entry")
+        .filter({ has: currentPage.locator(".work-question-chip") })
+        .first();
+      await row.locator(":scope > summary").focus();
+      await currentPage.keyboard.press("Enter");
+      const inline = row.locator(".async-question");
+      await inline.getByRole("textbox").fill("A shared question draft");
+      assert.equal(turnRequestInputs.length, before);
+      await currentPage
+        .getByRole("button", { name: "Show pending questions" })
+        .click();
+      const pane = currentPage.getByLabel("Codex questions");
+      assert.equal(
+        await pane.getByRole("textbox").inputValue(),
+        "A shared question draft",
+      );
+      await pane.getByRole("textbox").fill("");
+      await pane
+        .getByRole("textbox")
+        .pressSequentially("Current file plus shaders", { delay: 5 });
+      assert(
+        await pane
+          .getByRole("textbox")
+          .evaluate((el) => el === document.activeElement),
+        "Typing lost question-field focus",
+      );
+      await currentPage
+        .getByRole("button", { name: "Collapse pending questions" })
+        .click();
+      assert.equal(
+        await inline.getByRole("textbox").inputValue(),
+        "Current file plus shaders",
+      );
+      await inline
+        .getByRole("button", { name: "Send answer", exact: true })
+        .click();
+      await waitForCondition(
+        async () => turnRequestInputs.length === before + 1,
+        "Inline confirmation did not send the shared draft",
+      );
+      assert(
+        turnRequestInputs.at(-1)!.text.includes("Current file plus shaders"),
+      );
+    } finally {
+      await currentPage.close();
+    }
+  }, 30000);
+
+  test("new questions remain editable while an earlier answer is awaiting acknowledgment", async () => {
+    const currentPage = await openHarness();
+    currentPage.setDefaultTimeout(3000);
+    let release: (() => void) | undefined;
+    try {
+      let submitted = false;
+      await currentPage.route("**/api/codex-app/turns", async (route) => {
+        submitted = true;
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        await route.fulfill({ json: { turnId: latestTurnId } });
+      });
+      await currentPage
+        .getByRole("button", { name: "Show pending questions" })
+        .click();
+      const pane = currentPage.getByLabel("Codex questions");
+      await pane.getByRole("textbox").fill("Initial answer");
+      await pane
+        .getByRole("button", { name: "Send answers", exact: true })
+        .click();
+      await waitForCondition(
+        async () => submitted,
+        "Initial answer was not submitted",
+      );
+      emitCodexEvents([
+        {
+          kind: "notification",
+          method: "item/completed",
+          threadId,
+          turnId: latestTurnId,
+          receivedAt: new Date().toISOString(),
+          params: {
+            item: {
+              id: "next-question-before-ack",
+              type: "agentMessage",
+              delivery: "async",
+              questions: [{ title: "Next question before acknowledgment?" }],
+            },
+          },
+        },
+      ]);
+      if (
+        await currentPage
+          .getByRole("button", { name: "Show pending questions" })
+          .count()
+      )
+        await currentPage
+          .getByRole("button", { name: "Show pending questions" })
+          .click();
+      const field = pane
+        .locator(".async-question")
+        .filter({ hasText: "Next question before acknowledgment?" })
+        .getByRole("textbox");
+      await field.fill("A responsive new draft");
+      release!();
+      await waitForCondition(
+        async () =>
+          !(await pane
+            .getByRole("button", { name: "Send answers", exact: true })
+            .isDisabled()),
+        "Acknowledgment left the next batch disabled",
+      );
+      assert.equal(await field.inputValue(), "A responsive new draft");
+    } finally {
+      release?.();
+      await currentPage.close();
+    }
+  }, 30000);
+
+  test("late question response failures do not alter another session's answers", async () => {
+    const currentPage = await openHarness();
+    currentPage.setDefaultTimeout(3000);
+    let release: (() => void) | undefined;
+    try {
+      let responding = false;
+      await currentPage.route(
+        "**/api/codex-app/requests/91/respond",
+        async (route) => {
+          responding = true;
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          await route.fulfill({
+            status: 503,
+            json: { error: "Original session response failed" },
+          });
+        },
+      );
+      emitCodexEvents([
+        {
+          kind: "request",
+          id: 91,
+          method: "item/tool/requestUserInput",
+          threadId,
+          receivedAt: new Date().toISOString(),
+          params: {
+            threadId,
+            questions: [{ id: "old", question: "Original scope?" }],
+          },
+        },
+      ]);
+      await currentPage
+        .getByRole("button", { name: "Show pending questions" })
+        .click();
+      const pane = currentPage.getByLabel("Codex questions");
+      const old = pane
+        .locator(".async-question")
+        .filter({ hasText: "Original scope?" });
+      await old.getByRole("textbox").fill("Original answer");
+      await pane
+        .getByRole("button", { name: "Send answers", exact: true })
+        .first()
+        .click();
+      await waitForCondition(
+        async () => responding,
+        "Original response was not sent",
+      );
+      await currentPage
+        .getByRole("button", { name: "Switch session", exact: true })
+        .click();
+      await currentPage
+        .getByText("OTHER_SESSION_ANSWER", { exact: true })
+        .waitFor();
+      const otherThread = "other-lifecycle-thread";
+      emitCodexEvents([
+        {
+          kind: "request",
+          id: 92,
+          method: "item/tool/requestUserInput",
+          threadId: otherThread,
+          receivedAt: new Date().toISOString(),
+          params: {
+            threadId: otherThread,
+            questions: [{ id: "new", question: "New scope?" }],
+          },
+        },
+      ]);
+      if (
+        await currentPage
+          .getByRole("button", { name: "Show pending questions" })
+          .count()
+      )
+        await currentPage
+          .getByRole("button", { name: "Show pending questions" })
+          .click();
+      assert.equal(
+        await pane.getByText("Original scope?", { exact: true }).count(),
+        0,
+        "Another session's question leaked into the panel",
+      );
+      const next = pane
+        .locator(".async-question")
+        .filter({ hasText: "New scope?" });
+      await next.getByRole("textbox").fill("New session draft");
+      release!();
+      await currentPage.waitForTimeout(150);
+      assert.equal(
+        await next.getByRole("textbox").inputValue(),
+        "New session draft",
+      );
+      assert.equal(await pane.getByRole("alert").count(), 0);
+      assert(
+        !(await next
+          .locator("xpath=ancestor::form")
+          .getByRole("button", { name: "Send answers", exact: true })
+          .isDisabled()),
+      );
+      await currentPage
+        .getByRole("button", { name: "Switch session", exact: true })
+        .click();
+      await currentPage
+        .getByText("Original scope?", { exact: true })
+        .last()
+        .waitFor();
+      if (
+        await currentPage
+          .getByRole("button", { name: "Show pending questions" })
+          .count()
+      )
+        await currentPage
+          .getByRole("button", { name: "Show pending questions" })
+          .click();
+      assert.equal(
+        await pane
+          .locator(".async-question")
+          .filter({ hasText: "Original scope?" })
+          .getByRole("textbox")
+          .inputValue(),
+        "Original answer",
+      );
+    } finally {
+      release?.();
+      await currentPage.close();
+    }
+  }, 30000);
+
   test(
     "surfaces async transcript questions in the composer and work flow",
     async () => {

@@ -4463,6 +4463,20 @@ describe("codex event stream hub", () => {
     ]);
   });
 
+  test("preserves secret input semantics in question blocks", () => {
+    const messages = codexLiveMessagesFromEvent({
+      kind: "request",
+      id: 9,
+      method: "item/tool/requestUserInput",
+      threadId: "thread-1",
+      receivedAt: "2026-11-20T00:00:00Z",
+      params: {
+        questions: [{ id: "token", question: "Which token?", isSecret: true }],
+      },
+    });
+    expect(messages[0]?.blocks[0]?.questionSecret).toBe(true);
+  });
+
   test("normalizes async app-server questions identically in history and live events", () => {
     const question = {
       id: "call-question",
