@@ -8,13 +8,14 @@ import { chromium } from "playwright-core";
 import { createServer } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 
-for (const recoveryCase of ["typing", "in-flight", "covered", "cancelled"] as const) {
+for (const recoveryCase of ["typing", "in-flight", "covered", "cancelled", "cancelled-unload"] as const) {
 const firstSnapshotInFlight = recoveryCase === "in-flight" || recoveryCase === "cancelled";
 const name = {
   typing: "stream recovery and session data stay fresh during continuous typing",
   "in-flight": "stream recovery refreshes after a pre-connection snapshot already in flight",
   covered: "stream recovery reuses a fresh load started after connection",
   cancelled: "stream recovery cancels a trailing refresh when the app hides",
+  "cancelled-unload": "cancelled reloads retain link navigation, hints and context menus",
 }[recoveryCase];
 test(name, { timeout: 60000 }, async () => {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -39,9 +40,14 @@ test(name, { timeout: 60000 }, async () => {
     let repoRevision = 0;
     let sessionRevision = 0;
     const errors: string[] = [];
+    const openedLinks: string[] = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.route("**/api/**", async route => {
       const path = new URL(route.request().url()).pathname;
+      if (path === "/api/open-default") {
+        openedLinks.push(route.request().postDataJSON().path);
+        return route.fulfill({ json: { ok: true } });
+      }
       if (path === "/api/repos") {
         repoRequests++;
         const repo = { id: "freshness-probe", name: `Snapshot ${repoRevision}`, path: "/freshness-probe", addedAt: "2026-01-01", worktrees: [], remotes: [] };
@@ -88,6 +94,30 @@ test(name, { timeout: 60000 }, async () => {
       await page.waitForTimeout(2200);
       assert(repoRequests > 0, `App did not load: ${errors.join("; ")}`);
       await repoRow.getByText("Snapshot 0").waitFor();
+    }
+    if (recoveryCase === "cancelled-unload") {
+      await page.evaluate(() => {
+        window.addEventListener("beforeunload", event => event.preventDefault(), { once: true });
+        const cancelled = !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+        if (!cancelled) throw new Error("The simulated reload was not cancelled");
+        const anchor = document.createElement("a");
+        anchor.id = "cancelled-reload-link";
+        anchor.href = "https://example.test/still-active";
+        anchor.textContent = "Still active";
+        document.body.append(anchor);
+        anchor.focus();
+      });
+      const link = page.locator("#cancelled-reload-link");
+      assert.equal(await link.getAttribute("title"), "https://example.test/still-active");
+      await link.dispatchEvent("contextmenu", { button: 0 });
+      await page.locator(".selection-context-menu").getByText("Open Link", { exact: true }).click({ timeout: 3000 });
+      await page.waitForFunction(() => !document.querySelector(".selection-context-menu"));
+      await link.click();
+      const deadline = Date.now() + 3000;
+      while (openedLinks.length < 2 && Date.now() < deadline) await page.waitForTimeout(10);
+      assert.deepEqual(openedLinks, ["https://example.test/still-active", "https://example.test/still-active"]);
+      assert.deepEqual(errors, []);
+      return;
     }
     // A snapshot taken before connection can finish either before or after
     // SSE opens. Neither case may swallow the missed-gap catch-up.

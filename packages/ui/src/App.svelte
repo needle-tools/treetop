@@ -11585,7 +11585,7 @@
                     repos,
                     wt.path,
                   )}
-                  data-supergit-file-href={wt.path}>{wt.path}</code
+                  data-supergit-file-path={wt.path}>{wt.path}</code
                 >
               {:else if repo.pending || !Array.isArray(repo.worktrees)}
                 <!-- Skeleton from the manifest — its git fan-out hasn't
@@ -11605,7 +11605,7 @@
                     repos,
                     repo.path,
                   )}
-                  data-supergit-file-href={repo.path}>{repo.path}</code
+                  data-supergit-file-path={repo.path}>{repo.path}</code
                 >
                 <span class="branch warn">no worktrees</span>
               {/if}

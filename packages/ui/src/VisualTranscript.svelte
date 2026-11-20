@@ -211,7 +211,7 @@
         const href = token.href ?? "";
         const title = ` title="${escapeAttr(token.title ? `${token.title}\n${href}` : href)}"`;
         const fileHref = isLocalFileMarkdownHref(href)
-          ? ` data-supergit-file-href="${escapeAttr(href)}"`
+          ? ` data-supergit-file-href="${escapeAttr(href)}" role="link" tabindex="0"`
           : "";
         return `<a href="${escapeAttr(href)}"${fileHref}${title} target="_blank" rel="noopener noreferrer">${token.text}</a>`;
       },
@@ -562,7 +562,7 @@
     );
     const html = DOMPurify.sanitize(
       marked.parse(processed, { async: false }) as string,
-      { ADD_ATTR: ["data-supergit-file-href"] },
+      { ADD_ATTR: ["data-supergit-file-href", "data-supergit-file-path"] },
     );
     markdownCache.set(cacheKey, html);
     if (markdownCache.size > MARKDOWN_CACHE_LIMIT) {
@@ -2283,7 +2283,7 @@
     type="button"
     class="work-preview-path"
     class:remote={!!remoteHost}
-    data-supergit-file-href={!remoteHost ? part.path : undefined}
+    data-supergit-file-path={!remoteHost ? part.path : undefined}
     data-supergit-link-target={remoteHost
       ? `${remoteHost}:${part.path}${part.range}`
       : undefined}

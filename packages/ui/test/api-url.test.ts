@@ -133,6 +133,7 @@ test("session stop reports server failures without treating them as confirmation
 import {
   isLocalFileMarkdownHref,
   resolveLocalFileMarkdownHref,
+  resolveLocalFilePath,
   shouldOpenHrefOutsideApp,
   shouldUseWindowOpenFallback,
 } from "../src/open-url";
@@ -343,6 +344,21 @@ describe("transcript markdown file links", () => {
         null,
       ),
     ).toBe("\\\\server\\share\\readme.md");
+  });
+
+  test("raw filesystem targets preserve URL punctuation and percent sequences", () => {
+    expect(resolveLocalFilePath("../report #1 %20?.md", "/repo/project")).toBe(
+      "/repo/report #1 %20?.md",
+    );
+    expect(resolveLocalFilePath("C:\\repo\\report #1 %20.md", null)).toBe(
+      "C:\\repo\\report #1 %20.md",
+    );
+    expect(
+      resolveLocalFileMarkdownHref(
+        "../report%20%231%20%2520%3F.md#section",
+        "/repo/project",
+      ),
+    ).toBe("/repo/report #1 %20?.md");
   });
 
   test("refuses relative file links without an absolute cwd", () => {

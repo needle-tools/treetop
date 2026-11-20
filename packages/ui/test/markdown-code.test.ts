@@ -36,7 +36,7 @@ describe("markdown code rendering", () => {
     const html = markdown.parse('::code-comment{title="[P2] Boundary" body="Use **the final row**." file="/repo/app.ts" start=10 end=11 priority=2}') as string;
     expect(html).toContain("[P2] Boundary");
     expect(html).toContain("<strong>the final row</strong>");
-    expect(html).toContain('data-supergit-file-href="/repo/app.ts"');
+    expect(html).toContain('data-supergit-file-path="/repo/app.ts"');
     expect(html).toContain("app.ts:10–11");
     expect(html).not.toContain("::code-comment");
     expect(markdown.parse('::code-comment{title="No range" body="Check it." file="/repo/app.ts" start=10}')).toContain("app.ts:10");
@@ -66,7 +66,7 @@ describe("markdown code rendering", () => {
     const markdown = new Marked(markdownSessionDirectiveExtension());
     const html = markdown.parse('Verified :codex-file-citation{path="/repo/bsi/source.pdf" purpose="source"}.\n\n:codex-file-citation{purpose="output" path="/repo/Report with spaces.pdf"}');
     expect(html).toContain('class="work-preview-path"');
-    expect(html).toContain('data-supergit-file-href="/repo/bsi/source.pdf"');
+    expect(html).toContain('data-supergit-file-path="/repo/bsi/source.pdf"');
     expect(html).toContain('title="source · /repo/bsi/source.pdf"');
     expect(html).toContain('>source.pdf</a>');
     expect(html).toContain('>Report with spaces.pdf</a>');
@@ -77,10 +77,10 @@ describe("markdown code rendering", () => {
     const markdown = new Marked(markdownSessionDirectiveExtension());
     const directive = ':codex-file-citation{path="/repo/a.pdf" purpose="source"}';
     const html = markdown.parse('`' + directive + '`\n\n```text\n' + directive + '\n```');
-    expect(html).not.toContain("data-supergit-file-href");
+    expect(html).not.toContain("data-supergit-file-path");
     expect(html).toContain(":codex-file-citation");
-    expect(markdown.parse(':codex-file-citation{purpose="source"}')).not.toContain("data-supergit-file-href");
-    expect(markdown.parse(':codex-file-citation{path="javascript:alert(1)"}')).not.toContain("data-supergit-file-href");
+    expect(markdown.parse(':codex-file-citation{purpose="source"}')).not.toContain("data-supergit-file-path");
+    expect(markdown.parse(':codex-file-citation{path="javascript:alert(1)"}')).not.toContain("data-supergit-file-path");
   });
 
   it("escapes filenames and keeps sheet/range citation metadata", () => {

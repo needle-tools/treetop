@@ -80,7 +80,7 @@ export function markdownSessionDirectiveExtension(): MarkedExtension {
       const end = /^[1-9]\d*$/.test(attributes.end ?? "") ? attributes.end : start;
       const range = start ? `:${start}${end && end !== start ? `–${end}` : ""}` : "";
       const priority = /^[0-3]$/.test(attributes.priority ?? "") && !/^\[P[0-3]\]/.test(attributes.title!) ? `[P${attributes.priority}] ` : "";
-      return `<section class="md-code-frame md-review-comment"><div class="md-code-head"><span class="md-code-lang">${escapeMarkdownCodeHtml(priority + attributes.title)}</span><a class="work-preview-path" href="${escapeMarkdownCodeHtml(path)}" data-supergit-file-href="${escapeMarkdownCodeHtml(path)}" title="${escapeMarkdownCodeHtml(path + range)}">${escapeMarkdownCodeHtml(basename + range)}</a></div><div class="md-directive-body">${this.parser.parseInline(token.tokens!)}</div></section>`;
+      return `<section class="md-code-frame md-review-comment"><div class="md-code-head"><span class="md-code-lang">${escapeMarkdownCodeHtml(priority + attributes.title)}</span><a class="work-preview-path" role="link" tabindex="0" href="${escapeMarkdownCodeHtml(path)}" data-supergit-file-path="${escapeMarkdownCodeHtml(path)}" title="${escapeMarkdownCodeHtml(path + range)}">${escapeMarkdownCodeHtml(basename + range)}</a></div><div class="md-directive-body">${this.parser.parseInline(token.tokens!)}</div></section>`;
     },
   }, {
     name: "sessionRealtimeInline",
@@ -107,7 +107,7 @@ export function markdownSessionDirectiveExtension(): MarkedExtension {
       const path = attributes.path!;
       const label = path.replace(/\\/g, "/").split("/").pop() || path;
       const title = [attributes.purpose, path, attributes.sheet, attributes.range].filter(Boolean).join(" · ");
-      return `<a class="work-preview-path" href="${escapeMarkdownCodeHtml(path)}" data-supergit-file-href="${escapeMarkdownCodeHtml(path)}" title="${escapeMarkdownCodeHtml(title)}">${escapeMarkdownCodeHtml(label)}</a>`;
+      return `<a class="work-preview-path" role="link" tabindex="0" href="${escapeMarkdownCodeHtml(path)}" data-supergit-file-path="${escapeMarkdownCodeHtml(path)}" title="${escapeMarkdownCodeHtml(title)}">${escapeMarkdownCodeHtml(label)}</a>`;
     },
   }] };
 }

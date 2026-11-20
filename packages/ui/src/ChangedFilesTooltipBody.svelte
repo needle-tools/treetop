@@ -409,7 +409,7 @@
               role={interactive ? "button" : undefined}
               data-supergit-session-cwd={worktreePath}
               data-supergit-daemon-id={daemonId}
-              data-supergit-file-href={row.path}
+              data-supergit-file-path={row.path}
               on:mouseenter={(e) =>
                 onRowEnter(
                   col.kind,

@@ -1766,6 +1766,14 @@ resolve against the session directory and keep the owning daemon, including
 Windows drive and UNC paths. Delegated hover/focus handlers avoid rescanning
 streamed transcript DOM; existing path buttons retain their click behavior.
 URL preview resources render as anchors while symbolic targets remain text.
+Raw file targets use separate metadata from Markdown hrefs so URL punctuation
+and percent sequences in filenames remain intact. Sanitized file anchors retain
+keyboard activation without broadening allowed URL schemes. Context menus own
+keyboard focus, reveal overflowed actions internally, and leave transcript
+scroll position alone. Link handlers survive a cancelled reload; hot-module
+replacement owns their explicit teardown. Click and context-menu opening share
+HTTP-error fallback behavior while filesystem targets never fall back to browser
+navigation.
 
 The October 16 tail of session `01a11346-0734-7570-abbc-ae9c35e979d0`
 reproduced another missing write preview: Python assembled a section replacement

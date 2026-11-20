@@ -55,7 +55,7 @@ window.addEventListener("popstate", () => {
 // they open in the OS browser. In WKWebView (native app), even same-origin
 // localhost links would navigate/reload the app shell itself.
 const destroyLinkInteractions = installLinkInteractions();
-window.addEventListener("beforeunload", destroyLinkInteractions);
+import.meta.hot?.dispose(destroyLinkInteractions);
 
 // Mark Windows clients so CSS can target them. Used by worktree-row.css
 // to give the horizontal sessions-strip scrollbar a taller hit-target on
@@ -102,7 +102,7 @@ playOnFirstGesture("app-startup");
 startPeerWatcher();
 const destroyMarkdownSelectionContextMenu =
   installMarkdownSelectionContextMenu();
-window.addEventListener("beforeunload", destroyMarkdownSelectionContextMenu);
+import.meta.hot?.dispose(destroyMarkdownSelectionContextMenu);
 window.addEventListener(CREATE_NOTE_EVENT, (event) => {
   const detail = event.detail;
   void spawnNote({

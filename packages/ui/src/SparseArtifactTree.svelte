@@ -122,7 +122,7 @@
                 class:deleted={lifecycle === "deleted"}
                 data-supergit-session-cwd={worktreePath}
                 data-supergit-daemon-id={daemonId}
-                data-supergit-file-href={row.hrefPath}
+                data-supergit-file-path={row.hrefPath}
                 on:click={(event) => onOpenPath?.(artifact, event)}
               >
                 {row.label}
@@ -189,7 +189,7 @@
               class:deleted={lifecycle === "deleted"}
               data-supergit-session-cwd={worktreePath}
               data-supergit-daemon-id={daemonId}
-              data-supergit-file-href={row.hrefPath}
+              data-supergit-file-path={row.hrefPath}
               on:click={(event) => onOpenPath?.(artifact, event)}
             >
               {row.label}

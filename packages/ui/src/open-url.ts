@@ -67,13 +67,24 @@ export function resolveLocalFileMarkdownHref(
 
   const pathPart = decodeUrlPath(value.split(/[?#]/, 1)[0] ?? "");
   if (!pathPart || pathPart.startsWith("~")) return null;
-  if (WINDOWS_ABSOLUTE_PATH.test(pathPart))
-    return normalizeWindowsPath(pathPart);
-  if (pathPart.startsWith("/")) return normalizePosixPath(pathPart);
+  return resolveLocalFilePath(pathPart, cwd);
+}
+
+/** Structured paths are filesystem names, not URL-encoded Markdown hrefs. */
+export function resolveLocalFilePath(
+  path: string,
+  cwd: string | null | undefined,
+): string | null {
+  if (!path) return null;
+  if (path.startsWith("file://"))
+    return resolveLocalFileMarkdownHref(path, cwd);
+  if (WINDOWS_ABSOLUTE_PATH.test(path)) return normalizeWindowsPath(path);
+  if (SCHEME_RE.test(path)) return null;
+  if (path.startsWith("/")) return normalizePosixPath(path);
   if (cwd && WINDOWS_ABSOLUTE_PATH.test(cwd))
-    return normalizeWindowsPath(`${cwd}\\${pathPart}`);
+    return normalizeWindowsPath(`${cwd}\\${path}`);
   if (!cwd || !cwd.startsWith("/")) return null;
-  return normalizePosixPath(`${cwd}/${pathPart}`);
+  return normalizePosixPath(`${cwd}/${path}`);
 }
 
 function normalizeWindowsPath(path: string): string {
@@ -122,10 +133,15 @@ export function openUrl(url: string, daemonId?: string): void {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ path: url }),
-  }).catch(() => {
-    if (!shouldUseWindowOpenFallback(url)) return;
-    window.open(url, "_blank", "noopener,noreferrer");
-  });
+  })
+    .then((response) => {
+      if (!response.ok)
+        throw new Error(`Could not open target: HTTP ${response.status}`);
+    })
+    .catch(() => {
+      if (!shouldUseWindowOpenFallback(url)) return;
+      window.open(url, "_blank", "noopener,noreferrer");
+    });
 }
 
 export interface LinkDestination {
@@ -141,7 +157,7 @@ export function linkDestinationForElement(
   currentHref: string,
 ): LinkDestination | null {
   const link = element?.closest<HTMLElement>(
-    "a[href], [data-supergit-file-href], [data-supergit-link-target]",
+    "a[href], [data-supergit-file-href], [data-supergit-file-path], [data-supergit-link-target]",
   );
   if (!link) return null;
   const actionTarget = link.getAttribute("data-supergit-link-target");
@@ -153,8 +169,11 @@ export function linkDestinationForElement(
   // A leading slash can also be an app image/download URL. Only detected
   // file targets carry this attribute; do not reinterpret ordinary anchors.
   const fileHref = link.getAttribute("data-supergit-file-href");
-  if (fileHref) {
-    const path = resolveLocalFileMarkdownHref(fileHref, cwd);
+  const filePath = link.getAttribute("data-supergit-file-path");
+  if (filePath || fileHref) {
+    const path = filePath
+      ? resolveLocalFilePath(filePath, cwd)
+      : resolveLocalFileMarkdownHref(fileHref, cwd);
     if (path)
       return {
         element: link,
@@ -222,12 +241,28 @@ export function installLinkInteractions(): () => void {
     event.preventDefault();
     openUrl(link.target, link.kind === "file" ? link.daemonId : undefined);
   };
+  const activateFileAnchor = (event: KeyboardEvent) => {
+    if (event.defaultPrevented || event.key !== "Enter") return;
+    const link = destination(event);
+    // DOMPurify strips file:/drive-letter hrefs; keep these anchors operable
+    // without permitting additional navigation schemes in sanitized Markdown.
+    if (
+      link?.kind === "file" &&
+      link.element instanceof HTMLAnchorElement &&
+      !link.element.hasAttribute("href")
+    ) {
+      event.preventDefault();
+      link.element.click();
+    }
+  };
   document.addEventListener("mouseover", showDestination);
   document.addEventListener("focusin", showDestination);
   document.addEventListener("click", navigate);
+  document.addEventListener("keydown", activateFileAnchor);
   return () => {
     document.removeEventListener("mouseover", showDestination);
     document.removeEventListener("focusin", showDestination);
     document.removeEventListener("click", navigate);
+    document.removeEventListener("keydown", activateFileAnchor);
   };
 }

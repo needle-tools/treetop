@@ -1,9 +1,6 @@
 import { writeClipboard } from "./clipboard-write";
 import { apiUrl } from "./api";
-import {
-  linkDestinationForElement,
-  shouldUseWindowOpenFallback,
-} from "./open-url";
+import { linkDestinationForElement, openUrl } from "./open-url";
 import {
   appendInlineAttachmentRef,
   makeImageAttachmentRef,
@@ -294,14 +291,6 @@ async function postJson(
   }
 }
 
-function openFile(path: string, daemonId?: string): void {
-  void postJson("/api/open-default", { path }, daemonId).catch(() => {
-    if (shouldUseWindowOpenFallback(path)) {
-      window.open(path, "_blank", "noopener,noreferrer");
-    }
-  });
-}
-
 function revealFile(path: string, daemonId?: string): void {
   void postJson("/api/open", { path, app: "files" }, daemonId).catch(() => {});
 }
@@ -341,12 +330,21 @@ export function installMarkdownSelectionContextMenu(): () => void {
   let menu: HTMLDivElement | null = null;
   let activeSelection: MarkdownSelection | null = null;
   let activeContextEvent: MouseEvent | null = null;
+  let returnFocus: HTMLElement | null = null;
 
-  const close = () => {
+  const close = (restoreFocus = false) => {
+    const shouldRestore =
+      restoreFocus &&
+      (document.activeElement === document.body ||
+        menu?.contains(document.activeElement));
+    const focusTarget = returnFocus;
     menu?.remove();
     menu = null;
     activeSelection = null;
     activeContextEvent = null;
+    returnFocus = null;
+    if (shouldRestore && focusTarget?.isConnected)
+      focusTarget.focus({ preventScroll: true });
   };
 
   const show = (
@@ -355,19 +353,30 @@ export function installMarkdownSelectionContextMenu(): () => void {
     selection?: MarkdownSelection,
   ) => {
     close();
+    returnFocus =
+      closestElement(event.target)?.closest<HTMLElement>(
+        "a, button, [tabindex]",
+      ) ??
+      (document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null);
     activeSelection = selection ?? null;
     activeContextEvent = event;
     menu = document.createElement("div");
     menu.className = "selection-context-menu";
+    menu.setAttribute("role", "menu");
+    menu.setAttribute("aria-label", "Actions");
     menu.style.left = `${event.clientX}px`;
     menu.style.top = `${event.clientY}px`;
     for (const item of items) {
       const button = document.createElement("button");
       button.type = "button";
+      button.setAttribute("role", "menuitem");
+      button.tabIndex = -1;
       button.textContent = item.label;
       button.addEventListener("click", () => {
         item.action();
-        close();
+        close(true);
       });
       menu.appendChild(button);
     }
@@ -375,6 +384,7 @@ export function installMarkdownSelectionContextMenu(): () => void {
     const bounds = menu.getBoundingClientRect();
     menu.style.left = `${Math.max(8, Math.min(event.clientX, window.innerWidth - bounds.width - 8))}px`;
     menu.style.top = `${Math.max(8, Math.min(event.clientY, window.innerHeight - bounds.height - 8))}px`;
+    menu.querySelector("button")?.focus({ preventScroll: true });
   };
 
   const onContextMenu = (event: MouseEvent) => {
@@ -413,7 +423,7 @@ export function installMarkdownSelectionContextMenu(): () => void {
             );
           }
         },
-        openFile: filePath ? () => openFile(filePath, daemonId) : undefined,
+        openFile: filePath ? () => openUrl(filePath, daemonId) : undefined,
         openLink: link
           ? () => {
               if (
@@ -422,7 +432,7 @@ export function installMarkdownSelectionContextMenu(): () => void {
               )
                 link.element.click();
               else
-                openFile(
+                openUrl(
                   link.target,
                   link.kind === "file" ? link.daemonId : undefined,
                 );
@@ -455,15 +465,58 @@ export function installMarkdownSelectionContextMenu(): () => void {
     close();
   };
   const onKeyDown = (event: KeyboardEvent) => {
-    if (event.key === "Escape") close();
+    if (!menu) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      close(true);
+      return;
+    }
+    if (!menu.contains(document.activeElement)) return;
+    if (event.key === "Tab") {
+      close(true);
+      return;
+    }
+    const buttons = Array.from(menu.querySelectorAll("button"));
+    const current = buttons.indexOf(
+      document.activeElement as HTMLButtonElement,
+    );
+    const next =
+      event.key === "ArrowDown"
+        ? (current + 1) % buttons.length
+        : event.key === "ArrowUp"
+          ? (current - 1 + buttons.length) % buttons.length
+          : event.key === "Home"
+            ? 0
+            : event.key === "End"
+              ? buttons.length - 1
+              : null;
+    if (next === null) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const button = buttons[next]!;
+    button.focus({ preventScroll: true });
+    // Reveal keyboard focus inside the menu without scrolling the transcript.
+    if (button.offsetTop < menu.scrollTop) menu.scrollTop = button.offsetTop;
+    else if (
+      button.offsetTop + button.offsetHeight >
+      menu.scrollTop + menu.clientHeight
+    )
+      menu.scrollTop =
+        button.offsetTop + button.offsetHeight - menu.clientHeight;
   };
+  const onScroll = (event: Event) => {
+    if (event.target instanceof Node && menu?.contains(event.target)) return;
+    close();
+  };
+  const onDismiss = () => close();
 
   document.addEventListener("contextmenu", onContextMenu);
   document.addEventListener("copy", onCopy);
   document.addEventListener("pointerdown", onPointerDown, true);
   document.addEventListener("keydown", onKeyDown);
-  window.addEventListener("scroll", close, true);
-  window.addEventListener("resize", close);
+  window.addEventListener("scroll", onScroll, true);
+  window.addEventListener("resize", onDismiss);
 
   return () => {
     close();
@@ -471,7 +524,7 @@ export function installMarkdownSelectionContextMenu(): () => void {
     document.removeEventListener("copy", onCopy);
     document.removeEventListener("pointerdown", onPointerDown, true);
     document.removeEventListener("keydown", onKeyDown);
-    window.removeEventListener("scroll", close, true);
-    window.removeEventListener("resize", close);
+    window.removeEventListener("scroll", onScroll, true);
+    window.removeEventListener("resize", onDismiss);
   };
 }

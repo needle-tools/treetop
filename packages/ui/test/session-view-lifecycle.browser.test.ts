@@ -622,24 +622,30 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
           ]);
           await currentPage.getByText("Continuing the check.", { exact: true }).waitFor();
         }
-        const round = currentPage.locator(".work-foldout").last();
-        if (!await round.evaluate(el => (el as HTMLDetailsElement).open)) await round.locator(":scope > summary").click({ position: { x: 4, y: 4 } });
-        const steps = round.locator(".work-detail-toggle");
-        if (!(await steps.innerText()).includes("Showing")) await steps.click();
-        await round.locator(".work-detail-entries").waitFor();
-        await round.locator(".work-action-group").first().waitFor();
-        for (const group of await round.locator(".work-action-group").all()) {
-          if (!await group.evaluate(el => (el as HTMLDetailsElement).open)) await group.locator(":scope > summary").click({ position: { x: 4, y: 4 } });
-          await group.locator(":scope > .work-action-group-entries").waitFor();
-        }
-        const thumbnails = round.locator(".work-entry > summary .work-tool-summary-media-strip img");
-        await waitForCondition(async () => await thumbnails.count() === paths.length, "Image views have labels but no inline previews");
         // Read earlier image rows using real scroll intent, so a live pane
         // does not keep following its tail over the inspection below.
         const viewport = (await currentPage.locator(".messages").boundingBox())!;
         await currentPage.mouse.move(viewport.x + 4, viewport.y + 4);
         await currentPage.mouse.wheel(0, -100);
         await waitForCondition(async () => await currentPage!.locator(".session-tail-follow").getAttribute("aria-label") === "Jump to latest transcript message", "Reader scroll did not pause the live tail");
+        const round = currentPage.locator(".work-foldout").last();
+        if (!await round.evaluate(el => (el as HTMLDetailsElement).open)) {
+          await round.locator(":scope > summary").focus();
+          await currentPage.keyboard.press("Enter");
+        }
+        const steps = round.locator(".work-detail-toggle");
+        if (!(await steps.innerText()).includes("Showing")) await steps.click();
+        await round.locator(".work-detail-entries").waitFor();
+        await round.locator(".work-action-group").first().waitFor();
+        for (const group of await round.locator(".work-action-group").all()) {
+          if (!await group.evaluate(el => (el as HTMLDetailsElement).open)) {
+            await group.locator(":scope > summary").focus();
+            await currentPage.keyboard.press("Enter");
+          }
+          await group.locator(":scope > .work-action-group-entries").waitFor();
+        }
+        const thumbnails = round.locator(".work-entry > summary .work-tool-summary-media-strip img");
+        await waitForCondition(async () => await thumbnails.count() === paths.length, "Image views have labels but no inline previews");
         for (const thumbnail of await thumbnails.all()) {
           await thumbnail.scrollIntoViewIfNeeded();
           await waitForCondition(async () => await thumbnail.evaluate(el => (el as HTMLImageElement).complete && (el as HTMLImageElement).naturalWidth > 0), "Visible thumbnail did not decode without opening its entry");
@@ -800,29 +806,29 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       await menu.waitFor({ timeout: 2000 });
       assert.equal(
         await menu
-          .getByRole("button", { name: "Open Link", exact: true })
+          .getByRole("menuitem", { name: "Open Link", exact: true })
           .count(),
         1,
       );
       assert.equal(
         await menu
-          .getByRole("button", { name: "Copy Link", exact: true })
+          .getByRole("menuitem", { name: "Copy Link", exact: true })
           .count(),
         1,
       );
       assert.equal(
         await menu
-          .getByRole("button", { name: "Copy Markdown", exact: true })
+          .getByRole("menuitem", { name: "Copy Markdown", exact: true })
           .count(),
         1,
       );
-      await menu.getByRole("button", { name: "Copy Link", exact: true }).click();
+      await menu.getByRole("menuitem", { name: "Copy Link", exact: true }).click();
       assert.equal(
         await currentPage.evaluate(() => (window as any).copiedLink),
         url,
       );
       await link.click({ button: "right" });
-      await menu.getByRole("button", { name: "Open Link", exact: true }).click();
+      await menu.getByRole("menuitem", { name: "Open Link", exact: true }).click();
       await waitForCondition(
         async () => opened.length === 1,
         "Open Link did not open the displayed destination",
@@ -873,7 +879,7 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       await resourceLink.waitFor({ timeout: 3000 });
       assert.equal(await resourceLink.getAttribute("title"), resourceUrl);
       await resourceLink.click({ button: "right" });
-      await menu.getByRole("button", { name: "Copy Link", exact: true }).click();
+      await menu.getByRole("menuitem", { name: "Copy Link", exact: true }).click();
       assert.equal(
         await currentPage.evaluate(() => (window as any).copiedLink),
         resourceUrl,
@@ -968,11 +974,11 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
         await link.click({ button: "right" });
         const menu = currentPage.locator(".selection-context-menu");
         assert.equal(
-          await menu.getByRole("button", { name: /^Open in / }).count(),
+          await menu.getByRole("menuitem", { name: /^Open in / }).count(),
           1,
         );
         await menu
-          .getByRole("button", { name: "Copy Link", exact: true })
+          .getByRole("menuitem", { name: "Copy Link", exact: true })
           .click();
         assert.equal(
           await currentPage.evaluate(() => (window as any).copiedLink),
@@ -980,7 +986,7 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
         );
         await link.click({ button: "right" });
         await menu
-          .getByRole("button", { name: "Open Link", exact: true })
+          .getByRole("menuitem", { name: "Open Link", exact: true })
           .click();
         await waitForCondition(
           async () => opened.length === count + 2,
@@ -1006,7 +1012,7 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
         const fixture = document.createElement("div");
         fixture.dataset.supergitSessionCwd = "/repo/project";
         fixture.innerHTML = `<a href="https://example.test/first" title="Release guide">Guide</a>
-          <button data-supergit-file-href="../notes.md" title="Open notes">Notes</button>
+          <button data-supergit-file-path="../notes.md" title="Open notes">Notes</button>
           <button data-supergit-link-target="build-host:/srv/report.txt">Remote report</button>
           <a data-download href="/api/sessions/image?path=chart.png">Download image</a>
           <a href="https://example.test/image.png"><img alt="Linked image" /></a>`;
@@ -1116,6 +1122,394 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       assert.equal(result.remoteClicks, 1);
       assert.deepEqual(result.remoteActions, ["Open Link", "Copy Link"]);
       assert.equal(result.stoppedTitle, result.updatedTitle);
+    } finally {
+      await currentPage.close();
+    }
+  }, 30000);
+
+  test("raw tool paths and citations preserve reserved filename characters in every link action", async () => {
+    const currentPage = await openHarness();
+    try {
+      const opened: { endpoint: string; path: string }[] = [];
+      await currentPage.route("**/api/**", async (route) => {
+        const endpoint = new URL(route.request().url()).pathname;
+        if (!/\/open(?:-default)?$/.test(endpoint)) return route.continue();
+        opened.push({ endpoint, path: route.request().postDataJSON().path });
+        await route.fulfill({ json: { ok: true } });
+      });
+      await currentPage.evaluate(async () => {
+        const { installLinkInteractions } = await import("/src/open-url.ts");
+        const { installMarkdownSelectionContextMenu } =
+          await import("/src/selection-markdown.ts");
+        installLinkInteractions();
+        installMarkdownSelectionContextMenu();
+        document.execCommand = (command) => {
+          if (command !== "copy") return false;
+          (window as any).copiedLink = (
+            document.querySelector("textarea[readonly]") as HTMLTextAreaElement
+          )?.value;
+          return true;
+        };
+      });
+      emitCodexEvents([
+        {
+          kind: "notification",
+          method: "item/completed",
+          threadId,
+          turnId: latestTurnId,
+          receivedAt: new Date().toISOString(),
+          params: {
+            item: {
+              id: "reserved-file-citation",
+              type: "agentMessage",
+              text: ':codex-file-citation{path="/tmp/citation #1 %20?.md" purpose="source"}',
+            },
+          },
+        },
+        {
+          kind: "notification",
+          method: "item/completed",
+          threadId,
+          turnId: latestTurnId,
+          receivedAt: new Date().toISOString(),
+          params: {
+            item: {
+              id: "reserved-file-read",
+              type: "commandExecution",
+              command: "cat '/tmp/report #1 %20?.txt'",
+              status: "completed",
+              aggregatedOutput: "Content",
+            },
+          },
+        },
+      ]);
+      await currentPage
+        .getByText("citation #1 %20?.md", { exact: true })
+        .waitFor({ timeout: 3000 });
+      // Inspect earlier file targets with actual reader intent, so live-tail
+      // following does not compete with the subsequent browser interactions.
+      const viewport = (await currentPage.locator(".messages").boundingBox())!;
+      await currentPage.mouse.move(viewport.x + 4, viewport.y + 4);
+      await currentPage.mouse.wheel(0, -100);
+      await waitForCondition(
+        async () =>
+          (await currentPage
+            .locator(".session-tail-follow")
+            .getAttribute("aria-label")) === "Jump to latest transcript message",
+        "Reader scroll did not pause following",
+      );
+      const round = currentPage.locator(".work-foldout").last();
+      if (!(await round.evaluate((el) => (el as HTMLDetailsElement).open))) {
+        await round.locator(":scope > summary").focus();
+        await currentPage.keyboard.press("Enter");
+      }
+      const steps = round.locator(".work-detail-toggle");
+      if (!(await steps.innerText()).includes("Showing"))
+        await steps.click({ timeout: 3000 });
+      await round.locator(".work-detail-entries").waitFor({ timeout: 3000 });
+      await round
+        .locator(".work-action-group")
+        .first()
+        .waitFor({ timeout: 3000 });
+      for (const group of await round.locator(".work-action-group").all()) {
+        if (!(await group.evaluate((el) => (el as HTMLDetailsElement).open))) {
+          await group.locator(":scope > summary").focus();
+          await currentPage.keyboard.press("Enter");
+        }
+        await group
+          .locator(":scope > .work-action-group-entries")
+          .waitFor({ timeout: 3000 });
+      }
+      for (const [name, path] of [
+        ["citation #1 %20?.md", "/tmp/citation #1 %20?.md"],
+        ["report #1 %20?.txt", "/tmp/report #1 %20?.txt"],
+      ]) {
+        const link = currentPage
+          .locator(".work-preview-path")
+          .filter({ hasText: name! })
+          .first();
+        await link.hover({ timeout: 3000 });
+        await link.click({ button: "right", timeout: 3000 });
+        const menu = currentPage.locator(".selection-context-menu");
+        await menu
+          .getByText("Copy Link", { exact: true })
+          .click({ timeout: 3000 });
+        assert.equal(
+          await currentPage.evaluate(() => (window as any).copiedLink),
+          path,
+        );
+        await link.click({ button: "right", timeout: 3000 });
+        await menu
+          .getByText("Open Link", { exact: true })
+          .click({ timeout: 3000 });
+        await waitForCondition(
+          async () => opened.at(-1)?.path === path,
+          "Context action changed the filename",
+        );
+        const before = opened.length;
+        await link.click({ timeout: 3000 });
+        await waitForCondition(
+          async () => opened.length === before + 1,
+          "Primary action did not open the file",
+        );
+        assert.equal(opened.at(-1)?.path, path);
+      }
+    } finally {
+      await currentPage.close();
+    }
+  }, 30000);
+
+  test("link context menus and sanitized file anchors support keyboard navigation without scrolling", async () => {
+    const currentPage = await openHarness();
+    try {
+      const opened: string[] = [];
+      await currentPage.route("**/api/open-default", async (route) => {
+        opened.push(route.request().postDataJSON().path);
+        await route.fulfill({ json: { ok: true } });
+      });
+      await currentPage.evaluate(async () => {
+        const { installLinkInteractions } = await import("/src/open-url.ts");
+        const { installMarkdownSelectionContextMenu } =
+          await import("/src/selection-markdown.ts");
+        installLinkInteractions();
+        installMarkdownSelectionContextMenu();
+        document.execCommand = (command) => {
+          if (command !== "copy") return false;
+          (window as any).copiedLink = (
+            document.querySelector("textarea[readonly]") as HTMLTextAreaElement
+          )?.value;
+          return true;
+        };
+      });
+      emitCodexEvents([
+        {
+          kind: "notification",
+          method: "item/completed",
+          threadId,
+          turnId: latestTurnId,
+          receivedAt: new Date().toISOString(),
+          params: {
+            item: {
+              id: "keyboard-link",
+              type: "agentMessage",
+              text: "[Windows keyboard file](C:/repo/file.ts)\n\n[Guide](https://example.test/guide)",
+            },
+          },
+        },
+      ]);
+      const windows = currentPage.getByText("Windows keyboard file", {
+        exact: true,
+      });
+      await windows.focus();
+      assert(
+        await windows.evaluate((el) => document.activeElement === el),
+        "Sanitized file anchor cannot receive focus",
+      );
+      await currentPage.keyboard.press("Enter");
+      await waitForCondition(
+        async () => opened.length === 1,
+        "Enter did not activate the file link",
+      );
+      assert.equal(opened[0], "C:\\repo\\file.ts");
+      const guide = currentPage.getByRole("link", { name: "Guide", exact: true });
+      await guide.focus();
+      const before = await currentPage
+        .locator(".messages")
+        .evaluate((el) => el.scrollTop);
+      await guide.dispatchEvent("contextmenu", {
+        button: 0,
+        clientX: 0,
+        clientY: 0,
+      });
+      const menu = currentPage.locator(".selection-context-menu");
+      assert.equal(await menu.getAttribute("role"), "menu");
+      assert.equal(
+        await currentPage.evaluate(() => document.activeElement?.textContent),
+        "Open Link",
+      );
+      await currentPage.keyboard.press("End");
+      assert.equal(
+        await currentPage.evaluate(() => document.activeElement?.textContent),
+        "Copy Link",
+      );
+      await currentPage.keyboard.press("Home");
+      await currentPage.keyboard.press("ArrowDown");
+      await currentPage.keyboard.press("Enter");
+      assert.equal(
+        await currentPage.evaluate(() => (window as any).copiedLink),
+        "https://example.test/guide",
+      );
+      assert(
+        await guide.evaluate((el) => document.activeElement === el),
+        "Closing the menu lost keyboard focus",
+      );
+      assert.equal(
+        await currentPage.locator(".messages").evaluate((el) => el.scrollTop),
+        before,
+      );
+      await guide.dispatchEvent("contextmenu", { button: 0 });
+      await currentPage.keyboard.press("Escape");
+      assert.equal(await menu.count(), 0);
+      assert(await guide.evaluate((el) => document.activeElement === el));
+    } finally {
+      await currentPage.close();
+    }
+  }, 30000);
+
+  test("primary and context link opens share HTTP-error fallback without browser-opening file paths", async () => {
+    const currentPage = await openHarness();
+    try {
+      const requests: string[] = [];
+      await currentPage.route("**/api/**/open-default", async (route) => {
+        requests.push(route.request().postDataJSON().path);
+        await route.fulfill({
+          status: 503,
+          json: { error: "Opener unavailable" },
+        });
+      });
+      await currentPage.route("**/api/open-default", async (route) => {
+        requests.push(route.request().postDataJSON().path);
+        await route.fulfill({
+          status: 503,
+          json: { error: "Opener unavailable" },
+        });
+      });
+      await currentPage.evaluate(async () => {
+        const { installLinkInteractions } = await import("/src/open-url.ts");
+        const { installMarkdownSelectionContextMenu } =
+          await import("/src/selection-markdown.ts");
+        installLinkInteractions();
+        installMarkdownSelectionContextMenu();
+        (window as any).fallbackLinks = [];
+        window.open = (url) => {
+          (window as any).fallbackLinks.push(url);
+          return null;
+        };
+      });
+      emitCodexEvents([
+        {
+          kind: "notification",
+          method: "item/completed",
+          threadId,
+          turnId: latestTurnId,
+          receivedAt: new Date().toISOString(),
+          params: {
+            item: {
+              id: "failing-links",
+              type: "agentMessage",
+              text: "[Website](https://example.test/fallback)\n\n[Local file](/tmp/report.md)",
+            },
+          },
+        },
+      ]);
+      const website = currentPage.getByRole("link", {
+        name: "Website",
+        exact: true,
+      });
+      await website.click();
+      await waitForCondition(
+        async () =>
+          await currentPage.evaluate(
+            () => (window as any).fallbackLinks.length === 1,
+          ),
+        "HTTP errors silently swallowed primary link opens",
+      );
+      await website.click({ button: "right" });
+      await currentPage
+        .locator(".selection-context-menu")
+        .getByText("Open Link", { exact: true })
+        .click();
+      await waitForCondition(
+        async () =>
+          await currentPage.evaluate(
+            () => (window as any).fallbackLinks.length === 2,
+          ),
+        "Context action did not use the same fallback",
+      );
+      const file = currentPage.getByRole("link", {
+        name: "Local file",
+        exact: true,
+      });
+      await file.click();
+      await file.click({ button: "right" });
+      await currentPage
+        .locator(".selection-context-menu")
+        .getByText("Open Link", { exact: true })
+        .click();
+      await waitForCondition(
+        async () => requests.length === 4,
+        "File open requests did not complete",
+      );
+      await currentPage.waitForTimeout(100);
+      assert.deepEqual(
+        await currentPage.evaluate(() => (window as any).fallbackLinks),
+        ["https://example.test/fallback", "https://example.test/fallback"],
+      );
+      assert.deepEqual(requests, [
+        "https://example.test/fallback",
+        "https://example.test/fallback",
+        "/tmp/report.md",
+        "/tmp/report.md",
+      ]);
+    } finally {
+      await currentPage.close();
+    }
+  }, 30000);
+
+  test("overflowing link menus scroll internally and keep keyboard actions visible", async () => {
+    const currentPage = await openHarness();
+    try {
+      await currentPage.evaluate(async () => {
+        const { installMarkdownSelectionContextMenu } =
+          await import("/src/selection-markdown.ts");
+        installMarkdownSelectionContextMenu();
+        const fixture = document.createElement("div");
+        fixture.dataset.supergitSessionCwd = "/repo";
+        fixture.innerHTML =
+          '<a href="/repo/report.md" data-supergit-file-path="/repo/report.md">Report</a>';
+        document.body.append(fixture);
+        const anchor = fixture.querySelector("a")!;
+        anchor.focus({ preventScroll: true });
+        const range = document.createRange();
+        range.selectNodeContents(anchor);
+        const selection = document.getSelection()!;
+        selection.removeAllRanges();
+        selection.addRange(range);
+        anchor.dispatchEvent(
+          new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
+        );
+        const menu = document.querySelector<HTMLElement>(
+          ".selection-context-menu",
+        )!;
+        menu.style.maxHeight = "80px";
+        menu.scrollTop = menu.scrollHeight;
+      });
+      const menu = currentPage.locator(".selection-context-menu");
+      await currentPage.waitForTimeout(100);
+      assert.equal(await menu.count(), 1, "Scrolling the menu dismissed it");
+      assert(await menu.evaluate((el) => el.scrollTop > 0));
+      await currentPage.keyboard.press("Home");
+      await currentPage.keyboard.press("End");
+      assert(
+        await menu.evaluate((el) => {
+          const menuBox = el.getBoundingClientRect();
+          const actionBox = document.activeElement!.getBoundingClientRect();
+          return (
+            el.contains(document.activeElement) &&
+            actionBox.top >= menuBox.top &&
+            actionBox.bottom <= menuBox.bottom
+          );
+        }),
+        "Keyboard navigation focused an action outside the visible menu",
+      );
+      await currentPage
+        .locator(".messages")
+        .evaluate((el) => el.dispatchEvent(new Event("scroll")));
+      assert.equal(
+        await menu.count(),
+        0,
+        "Transcript scrolling must still dismiss its menu",
+      );
     } finally {
       await currentPage.close();
     }
@@ -2539,7 +2933,7 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
         "Writing copy did not preserve the artifact body");
       const review = currentPage.locator(".md-review-comment");
       assert.equal(await review.locator(".work-preview-path").innerText(), "app.ts:10–11");
-      assert.equal(await review.locator(".work-preview-path").getAttribute("data-supergit-file-href"), "/tmp/app.ts");
+      assert.equal(await review.locator(".work-preview-path").getAttribute("data-supergit-file-path"), "/tmp/app.ts");
       assert.equal(await review.locator("strong").innerText(), "the final row");
       const text = await currentPage.locator(".messages").innerText();
       assert((text).includes("The draft is ready."));
@@ -2560,11 +2954,11 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
           receivedAt: "2026-10-14T11:00:01Z", params: { item: { id: "citation-response", type: "agentMessage",
             text: 'Verified :codex-file-citation{path="/tmp/citation-source.pdf" purpose="source"}.\n\n:codex-file-citation{path="/tmp/citation-output.pdf" purpose="output"}' } } },
       ]);
-      const citation = currentPage.locator('a.work-preview-path[data-supergit-file-href="/tmp/citation-source.pdf"]');
+      const citation = currentPage.locator('a.work-preview-path[data-supergit-file-path="/tmp/citation-source.pdf"]');
       await citation.waitFor();
       assert.equal(await citation.innerText(), "citation-source.pdf");
       assert.equal(await citation.getAttribute("title"), "source · /tmp/citation-source.pdf");
-      assert.equal(await currentPage.locator('a.work-preview-path[data-supergit-file-href="/tmp/citation-output.pdf"]').count(), 1);
+      assert.equal(await currentPage.locator('a.work-preview-path[data-supergit-file-path="/tmp/citation-output.pdf"]').count(), 1);
       assert(!(await currentPage.locator(".messages").innerText()).includes(":codex-file-citation"));
       assert.equal(await citation.evaluate(el => getComputedStyle(el).borderRadius), "999px");
       assert.equal(await citation.evaluate(el => getComputedStyle(el).cursor), "pointer");
