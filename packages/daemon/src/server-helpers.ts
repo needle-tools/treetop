@@ -371,48 +371,172 @@ export function availableShells(deps?: {
 }
 
 export const URL_RE =
-  /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}):\d{2,5}[^\s'")}\]>]*/g;
+  /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[(?:::1|::)\]|192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}):\d{1,5}[^\s'")}\]>]*/g;
 
 export function urlPriority(url: string): number {
   try {
     const host = new URL(url).hostname;
-    if (/^(192\.168|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)) return 2;
-    if (host === "localhost" || host === "127.0.0.1") return 1;
+    if (host === "localhost" || host === "127.0.0.1" || host === "[::1]")
+      return 2;
+    if (/^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)) return 1;
   } catch {}
   return 0;
 }
 
-/** Keep discovering URLs for the terminal's lifetime, including slow starts/restarts. */
+const COMMAND_PAGE_LIMIT = 12;
+const COMMAND_LINE_LIMIT = 8192;
+
+// Classify the words immediately before the URL. Vite's arrow and the
+// [service] prefix used by multi-process launchers can precede these labels.
+function commandUrlEvidence(prefix: string): number {
+  if (
+    /(?:^|[\]➜])\s*(?:local|frontend|web(?: app)?|dashboard|app url):\s*$/i.test(
+      prefix,
+    )
+  )
+    return 3;
+  if (/(?:^|[\]➜])\s*network:\s*$/i.test(prefix)) return 1;
+  if (
+    /(?:^|[\]➜])\s*(?:api|backend|docs|preview|screenshots|cf worker|minio ui|logto):\s*$/i.test(
+      prefix,
+    ) ||
+    /\b(?:listening (?:on|at)|ready (?:on|at)|running (?:on|at)|available (?:on|at)|started (?:on|at))\s*:?\s*$/i.test(
+      prefix,
+    )
+  )
+    return 2;
+  return 0;
+}
+
+interface CommandPage {
+  url: string;
+  evidence: number;
+  localPriority: number;
+  root: boolean;
+  order: number;
+}
+
+function compareCommandPages(a: CommandPage, b: CommandPage): number {
+  return (
+    b.evidence - a.evidence ||
+    b.localPriority - a.localPriority ||
+    (a.evidence === 3 ? b.order - a.order : a.order - b.order)
+  );
+}
+
+/** Read each completed PTY line once and keep a small ranked list of pages. */
 export function watchCommandUrls(
-  handle: { subscribe(sub: { onData(chunk: Uint8Array): void; onExit(): void }): () => void },
+  handle: {
+    subscribe(sub: {
+      onData(chunk: Uint8Array): void;
+      onExit(): void;
+    }): () => void;
+  },
   publish: (urls: string[]) => void,
   excludedPort: number,
 ): () => void {
   const decoder = new TextDecoder();
-  const seen = new Set<string>();
-  let buffer = "", exited = false;
+  const announced = new Map<string, CommandPage>();
+  const mentioned = new Map<string, CommandPage>();
+  let order = 0;
+  let hasServerAnnouncement = false;
+  let lastPublished: string[] = [];
+  let lineTail = "";
+  let exited = false;
   let unsubscribe: (() => void) | undefined;
+
+  function scan(line: string): boolean {
+    const clean = line
+      .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
+      .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "");
+    let changed = false;
+    for (const match of clean.matchAll(URL_RE)) {
+      const evidence = commandUrlEvidence(clean.slice(0, match.index));
+      // Once there is a server announcement, health checks and request paths
+      // printed afterwards should not add entries or trigger UI updates.
+      if (!evidence && hasServerAnnouncement) continue;
+      let url = match[0].replace(/[.,;:]+$/, "");
+      const parsed = URL.parse(url);
+      if (
+        !parsed ||
+        Number(parsed.port || (parsed.protocol === "https:" ? 443 : 80)) ===
+          excludedPort
+      )
+        continue;
+      if (parsed.hostname === "0.0.0.0" || parsed.hostname === "[::]") {
+        parsed.hostname = "localhost";
+        url = parsed.href;
+      }
+      if (evidence >= 2) hasServerAnnouncement = true;
+      const root = parsed.pathname === "/" && !parsed.search && !parsed.hash;
+      const pages = evidence ? announced : mentioned;
+      const key = evidence ? parsed.href : parsed.origin;
+      const existing = pages.get(key);
+      if (
+        existing &&
+        (evidence ? existing.evidence >= evidence : existing.root || !root)
+      )
+        continue;
+      pages.set(key, {
+        url,
+        evidence,
+        localPriority: urlPriority(url),
+        root,
+        order: existing?.order ?? ++order,
+      });
+      if (pages.size > COMMAND_PAGE_LIMIT) {
+        const worst = [...pages.entries()]
+          .sort((a, b) => compareCommandPages(a[1], b[1]))
+          .at(-1)!;
+        pages.delete(worst[0]);
+      }
+      changed = true;
+    }
+    return changed;
+  }
+
   unsubscribe = handle.subscribe({
     onData(chunk) {
       if (exited) return;
-      buffer += decoder.decode(chunk, { stream: true });
-      const clean = buffer.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, "");
-      URL_RE.lastIndex = 0;
-      let match: RegExpExecArray | null;
-      let added = false;
-      while ((match = URL_RE.exec(clean)) !== null) {
-        const url = match[0].replace(/[.,;:]+$/, "");
-        try { if (Number(new URL(url).port) === excludedPort) continue; }
-        catch { continue; }
-        if (!seen.has(url)) { seen.add(url); added = true; }
+      const lines = (lineTail + decoder.decode(chunk, { stream: true })).split(
+        /[\r\n]/,
+      );
+      // Keep an incomplete line for the next chunk. Publishing it now can
+      // turn a split at :51|73 or /ap|p into a permanently bogus page.
+      lineTail = lines.pop()!.slice(-COMMAND_LINE_LIMIT);
+      let changed = false;
+      for (const line of lines)
+        if (scan(line.slice(-COMMAND_LINE_LIMIT))) changed = true;
+      if (!changed) return;
+      const known = [...announced.values()];
+      const options = hasServerAnnouncement
+        ? known
+        : [...known, ...mentioned.values()];
+      const unique = new Map<string, string>();
+      for (const page of options.sort(compareCommandPages)) {
+        const key = new URL(page.url).href;
+        if (!unique.has(key)) unique.set(key, page.url);
+        if (unique.size === COMMAND_PAGE_LIMIT) break;
       }
-      if (added) publish([...seen].sort((a, b) => urlPriority(b) - urlPriority(a)));
-      if (buffer.length > 8192) buffer = buffer.slice(-4096);
+      const urls = [...unique.values()];
+      if (
+        urls.length === lastPublished.length &&
+        urls.every((url, i) => url === lastPublished[i])
+      )
+        return;
+      lastPublished = urls;
+      publish(urls);
     },
-    onExit() { exited = true; unsubscribe?.(); },
+    onExit() {
+      exited = true;
+      unsubscribe?.();
+    },
   });
   if (exited) unsubscribe();
-  return () => { exited = true; unsubscribe?.(); };
+  return () => {
+    exited = true;
+    unsubscribe?.();
+  };
 }
 
 export interface RequestRateSnapshot {

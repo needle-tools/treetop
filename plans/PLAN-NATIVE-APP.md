@@ -368,6 +368,13 @@ publishing URLs; the text buffer stays bounded and the observer unsubscribes
 on exit. A fake-clock regression emits colored/split HTTPS Vite output after
 three minutes, retaining the earlier HTTP service URL and excluding Treetop's port.
 
+Command page discovery scans complete PTY lines once. Primary startup labels
+such as `Frontend` and `Local` rank ahead of service and network addresses.
+Announced pages take precedence over URLs mentioned in request logs. When
+there is no server announcement, fallback discovery keeps one URL per origin,
+preferring a printed root path. The menu is bounded and distinguishes routes
+and schemes. A pinned page survives equivalent URL spelling changes.
+
 2026-10-23: Command-chip edit pencils replace the leading icon on hover/focus,
 adding no extra chip width and preserving access to detected-URL open buttons.
 The browser regression covers chip widths, pointer hit testing, URL clicks and

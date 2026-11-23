@@ -439,6 +439,72 @@ test("command URL capture survives slow startup and updates until terminal exit"
   } finally { jest.useRealTimers(); }
 });
 
+test("command pages prefer the frontend announcement and ignore API request traffic", () => {
+  let emit: (text: string) => void = () => {};
+  const snapshots: string[][] = [];
+  const stop = watchCommandUrls(
+    {
+      subscribe(sub) {
+        emit = (text) => sub.onData(new TextEncoder().encode(text));
+        return () => {};
+      },
+    },
+    (urls) => snapshots.push(urls),
+    27787,
+  );
+  emit("[frontend]   ➜ Network: https://192.168.8.228:5173/\r\n");
+  emit("[api] Listening on http://localhost:8081\r\n");
+  emit("  \x1b[1mFrontend:\x1b[0m  \x1b[36mhttps://localhost:51");
+  expect(snapshots.flat()).not.toContain("https://localhost:51");
+  emit(
+    "73\x1b[0m\r\nAPI: http://localhost:8081/\r\nMinIO UI: http://localhost:9001\r\n",
+  );
+  const pages = snapshots.at(-1);
+  expect(pages?.[0]).toBe("https://localhost:5173");
+  expect(pages).toHaveLength(4);
+  const updates = snapshots.length;
+  for (let i = 0; i < 400; i++)
+    emit(
+      `GET http://localhost:8081/api/jobs/${i}?t=${i} and http://127.0.0.1:${18000 + i}/health\n`,
+    );
+  expect(snapshots).toHaveLength(updates);
+  expect(snapshots.at(-1)).toEqual(pages);
+  emit("[frontend]   ➜ Local: https://localhost:5174/\n");
+  expect(snapshots.at(-1)?.[0]).toBe("https://localhost:5174/");
+  stop();
+});
+
+test("command page fallback groups incidental paths, prefers a local root and preserves announced routes", () => {
+  let emit: (text: string) => void = () => {};
+  let pages: string[] = [];
+  watchCommandUrls(
+    {
+      subscribe(sub) {
+        emit = (text) => sub.onData(new TextEncoder().encode(text));
+        return () => {};
+      },
+    },
+    (urls) => {
+      pages = urls;
+    },
+    27787,
+  );
+  emit("Try http://192.168.8.228:5173/app\nTry http://localhost:5173/health\n");
+  emit("Try http://localhost:5173/ and http://localhost:5173/other\n");
+  expect(pages).toEqual([
+    "http://localhost:5173/",
+    "http://192.168.8.228:5173/app",
+  ]);
+  for (let i = 0; i < 100; i++)
+    emit(`Mentioned http://localhost:${10000 + i}/health\n`);
+  expect(pages.length).toBeLessThanOrEqual(12);
+  emit("Local: http://localhost:5173/app\nDocs: http://localhost:5173/docs\n");
+  expect(pages).toEqual([
+    "http://localhost:5173/app",
+    "http://localhost:5173/docs",
+  ]);
+});
+
 describe("URL_RE", () => {
   test("matches localhost URLs", () => {
     URL_RE.lastIndex = 0;
@@ -500,43 +566,43 @@ describe("URL_RE", () => {
 // urlPriority
 // ---------------------------------------------------------------------------
 describe("urlPriority", () => {
-  test("192.168.x.x returns priority 2 (LAN)", () => {
-    expect(urlPriority("http://192.168.1.100:3000")).toBe(2);
+  test("192.168.x.x returns priority 1 (LAN)", () => {
+    expect(urlPriority("http://192.168.1.100:3000")).toBe(1);
   });
 
-  test("10.x.x.x returns priority 2 (LAN)", () => {
-    expect(urlPriority("http://10.0.0.1:3000")).toBe(2);
+  test("10.x.x.x returns priority 1 (LAN)", () => {
+    expect(urlPriority("http://10.0.0.1:3000")).toBe(1);
   });
 
-  test("172.16.x.x returns priority 2 (LAN)", () => {
-    expect(urlPriority("http://172.16.0.1:3000")).toBe(2);
+  test("172.16.x.x returns priority 1 (LAN)", () => {
+    expect(urlPriority("http://172.16.0.1:3000")).toBe(1);
   });
 
-  test("172.31.x.x returns priority 2 (LAN boundary)", () => {
-    expect(urlPriority("http://172.31.255.255:3000")).toBe(2);
+  test("172.31.x.x returns priority 1 (LAN boundary)", () => {
+    expect(urlPriority("http://172.31.255.255:3000")).toBe(1);
   });
 
   test("172.32.x.x returns priority 0 (outside LAN range)", () => {
     expect(urlPriority("http://172.32.0.1:3000")).toBe(0);
   });
 
-  test("localhost returns priority 1", () => {
-    expect(urlPriority("http://localhost:3000")).toBe(1);
+  test("localhost returns priority 2", () => {
+    expect(urlPriority("http://localhost:3000")).toBe(2);
   });
 
-  test("127.0.0.1 returns priority 1", () => {
-    expect(urlPriority("http://127.0.0.1:8080")).toBe(1);
+  test("127.0.0.1 returns priority 2", () => {
+    expect(urlPriority("http://127.0.0.1:8080")).toBe(2);
   });
 
   test("invalid URL returns priority 0 (catch swallows error)", () => {
     expect(urlPriority("not-a-url")).toBe(0);
   });
 
-  test("LAN sorts before localhost in descending priority sort", () => {
+  test("localhost sorts before LAN in descending priority sort", () => {
     const urls = ["http://localhost:3000", "http://192.168.1.1:3000"];
     const sorted = [...urls].sort((a, b) => urlPriority(b) - urlPriority(a));
-    expect(sorted[0]).toBe("http://192.168.1.1:3000");
-    expect(sorted[1]).toBe("http://localhost:3000");
+    expect(sorted[0]).toBe("http://localhost:3000");
+    expect(sorted[1]).toBe("http://192.168.1.1:3000");
   });
 });
 

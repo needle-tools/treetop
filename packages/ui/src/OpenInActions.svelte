@@ -961,6 +961,32 @@
     }
   }
 
+  function preferredCommandUrl(
+    urls: readonly string[] | undefined,
+    pinned: string | undefined,
+  ): string | undefined {
+    if (!urls?.length || !pinned) return urls?.[0];
+    let pinnedHref: string;
+    try {
+      pinnedHref = new URL(pinned).href;
+    } catch {
+      return urls[0];
+    }
+    return urls.find((url) => new URL(url).href === pinnedHref) ?? urls[0];
+  }
+
+  function commandUrlLabel(url: string, urls: readonly string[]): string {
+    const target = new URL(url);
+    const distinguishScheme = urls.some((other) => {
+      const candidate = new URL(other);
+      return (
+        candidate.host === target.host && candidate.protocol !== target.protocol
+      );
+    });
+    const path = target.pathname === "/" ? "" : target.pathname;
+    return `${distinguishScheme ? `${target.protocol}//` : ""}${target.host}${path}${target.search}${target.hash}`;
+  }
+
   async function openLink(link: CustomLink) {
     const k = customLinkKind(link);
     if (k === "command") {
@@ -1507,12 +1533,7 @@
     {@const cmdRunning = kind === "command" && runningCommandIds.has(link.id)}
     {@const cmdPending = pendingCommandIds.has(link.id)}
     {@const cmdUrls = kind === "command" ? commandUrls[link.id] : undefined}
-    {@const cmdUrl =
-      cmdUrls &&
-      cmdUrlOverride[link.id] &&
-      cmdUrls.includes(cmdUrlOverride[link.id])
-        ? cmdUrlOverride[link.id]
-        : cmdUrls?.[0]}
+    {@const cmdUrl = preferredCommandUrl(cmdUrls, cmdUrlOverride[link.id])}
     <span
       class="custom-link-wrap"
       class:editable={!!onEditCustomLink && !iconOnly}
@@ -1660,18 +1681,19 @@
             <svelte:fragment slot="content">
               {#if cmdUrls && cmdUrls.length > 1}
                 <div class="cmd-url-dropdown">
-                  {#each cmdUrls as u}
+                  {#each cmdUrls as u (u)}
                     <button
                       type="button"
                       class="cmd-url-option"
                       class:active={u === cmdUrl}
+                      title={u}
                       on:click|stopPropagation={() => {
                         openUrl(u);
                         cmdUrlOverride = { ...cmdUrlOverride, [link.id]: u };
                         cmdUrlPicks.set(link.id, u);
                       }}
                     >
-                      {new URL(u).host}
+                      <span class="cmd-url-option-label">{commandUrlLabel(u, cmdUrls)}</span>
                       {#if u === cmdUrl}
                         <svg
                           class="cmd-url-option-icon"
@@ -2495,8 +2517,11 @@
     transition: opacity 0.12s;
   }
   .cmd-url-dropdown {
-    min-width: 180px;
-    white-space: nowrap;
+    min-width: min(180px, 80vw);
+    max-width: min(28rem, 80vw);
+    max-height: min(19rem, 42vh);
+    overflow: auto;
+    overscroll-behavior: contain;
   }
   .cmd-url-option {
     display: flex;
@@ -2511,6 +2536,12 @@
     font-size: 0.82rem;
     text-align: left;
     cursor: pointer;
+  }
+  .cmd-url-option-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .cmd-url-option:hover {
     background: var(--bg-hover, #2a2a2a);

@@ -34,6 +34,11 @@ test("command URL hover preserves horizontal scrolling and remains clickable", {
         import '/src/styles/popover.css';
         import '/src/styles/worktree-row.css';
         let active = new Set(["0"]);
+        const extraPages = Array.from({length: 8}, (_, index) => 'http://localhost:' + (3100 + index));
+        let detected = {'12':['http://localhost:3000', 'http://localhost:3001', 'http://localhost:3001/docs', 'https://localhost:3001/', ...extraPages], '13':['http://localhost:4000']};
+        window.refreshDetectedPages = () => {
+          detected = {...detected, '12':detected['12'].map(url => url === 'http://localhost:3001' ? url + '/' : url)};
+        };
         window.exitCommand = id => { active = new Set([...active].filter(value => value !== id)); };
         let duplicateLinks = [{id:'original',kind:'command',name:'Build',cmd:'npm run build',cwd:'packages/ui',runMode:'external'}];
         window.originalCommand = duplicateLinks[0];
@@ -44,7 +49,7 @@ test("command URL hover preserves horizontal scrolling and remains clickable", {
       </script>
       <div style="width:500px; margin:40px">
         <Actions path="/test/project" customLinks={links} runningCommandIds={new Set(links.map(link => link.id))}
-          commandUrls={{'12':['http://localhost:3000', 'http://localhost:3001'], '13':['http://localhost:4000']}}
+          commandUrls={detected}
           onEditCustomLink={() => {}}
           openIn={() => {}} openRemote={() => {}} />
       </div>
@@ -256,14 +261,26 @@ test("command URL hover preserves horizontal scrolling and remains clickable", {
       );
       if (number === 12) {
         const choice = page.getByRole("button", {
-          name: "localhost:3001",
+          name: "http://localhost:3001",
           exact: true,
         });
         await choice.waitFor({ state: "visible" });
+        assert.equal(await page.getByRole("button", { name: "https://localhost:3001", exact: true }).count(), 1);
+        const docs = page.getByRole("button", { name: "http://localhost:3001/docs", exact: true });
+        assert.equal(await docs.getAttribute("title"), "http://localhost:3001/docs");
+        const dropdown = page.locator(".cmd-url-dropdown");
+        assert(await dropdown.evaluate(el => el.scrollHeight > el.clientHeight), "Long page menus must scroll within the viewport");
+        await dropdown.hover();
+        await page.mouse.wheel(0, 250);
+        await page.waitForFunction(() => (document.querySelector(".cmd-url-dropdown")?.scrollTop ?? 0) > 0);
+        const lastPage = page.getByRole("button", { name: "localhost:3107", exact: true });
+        assert(await lastPage.evaluate(el => el.getBoundingClientRect().bottom <= el.parentElement!.getBoundingClientRect().bottom));
         const selected = page.waitForRequest("**/api/open-default");
         await choice.click();
         const next = await selected;
         assert.equal(next.postDataJSON().path, "http://localhost:3001");
+        await page.evaluate(() => (window as typeof window & { refreshDetectedPages: () => void }).refreshDetectedPages());
+        assert.equal(await icon.getAttribute("title"), "Open http://localhost:3001/", "A saved pick must survive equivalent URL spellings");
       }
       await page.mouse.move(0, 0);
       await page.waitForTimeout(350);
