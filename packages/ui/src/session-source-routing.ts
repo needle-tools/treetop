@@ -1,5 +1,5 @@
 import { codexAppSource, isLiveCodexAppSource } from "./storage";
-import type { SessionMessageSource } from "./storage";
+import type { SessionMessageSource, CommandTermEntry } from "./storage";
 import type { VisualSubagentMeta } from "./last-user-message";
 
 /** Navigation context, not a fabricated child history message. */
@@ -298,6 +298,33 @@ export function resolveTermId(
   return undefined;
 }
 
+/** Retain the last visible order even after active command mappings are removed. */
+export function rememberCommandPositions<T extends { source: string }>(
+  previous: Record<string, CommandTermEntry>,
+  byWt: Record<string, T[]>,
+  commands: ReadonlyMap<string, { wtPath: string; source: string }>,
+  recovering = false,
+): Record<string, CommandTermEntry> {
+  let next = previous;
+  for (const [id, entry] of commands) {
+    const columns = byWt[entry.wtPath];
+    if (!columns?.some((column) => column.source === entry.source)) continue;
+    const columnOrder = columns.map((column) => column.source);
+    const old = previous[id];
+    if (recovering && old?.columnOrder) continue;
+    if (
+      old?.wtPath === entry.wtPath &&
+      old.source === entry.source &&
+      old.columnOrder?.length === columnOrder.length &&
+      old.columnOrder.every((source, index) => source === columnOrder[index])
+    )
+      continue;
+    if (next === previous) next = { ...previous };
+    next[id] = { ...entry, columnOrder };
+  }
+  return next;
+}
+
 /** Apply only the broker's canonical selection. IDs can match across command
  * subdirectories; missing owner IDs must never match unrelated new sessions. */
 export function applyBackgroundRestoreDecision<T extends OpenSession>(
@@ -307,13 +334,14 @@ export function applyBackgroundRestoreDecision<T extends OpenSession>(
     cwd: string;
     ownerId?: string;
     terminalId?: string;
-      kind?: "terminal" | "command";
-      worktreePath?: string;
-      commandId?: string;
+    kind?: "terminal" | "command";
+    worktreePath?: string;
+    commandId?: string;
   }[],
   results: { id: string; ok: boolean; termId?: string }[],
   newTermIds: Record<string, string>,
   liveTerminalIds: ReadonlySet<string> = new Set(),
+  commandPositions: Record<string, CommandTermEntry> = {},
 ) {
   const restored = new Map(
     results.filter((result) => result.ok).map((result) => [result.id, result]),
@@ -323,60 +351,162 @@ export function applyBackgroundRestoreDecision<T extends OpenSession>(
   const nextByWt: Record<string, T[]> = {};
   const matched = new Set<string>();
   for (const [wtPath, sessions] of Object.entries(byWt)) {
-    nextByWt[wtPath] = sessions.flatMap((session) => {
-      const row = candidates.find(
-        (row) =>
-          (!!row.terminalId &&
-            (row.terminalId === session.attachTermId ||
-              row.terminalId === resolveTermId(session, newTermIds))) ||
-          (!!row.ownerId &&
-            row.cwd === wtPath &&
-            (row.ownerId === session.resumeSessionId ||
-              row.ownerId === session.source)),
+    // Startup may already have announced the replacement at the end of the row.
+    // Remove that provisional copy so the saved slot is authoritative below.
+    const provisional = new Set(
+      candidates
+        .filter((row) => {
+          const saved = row.commandId
+            ? commandPositions[row.commandId]
+            : undefined;
+          return (
+            row.kind === "command" &&
+            saved?.wtPath === wtPath &&
+            saved.columnOrder?.includes(saved.source)
+          );
+        })
+        .flatMap((row) => {
+          const result = restored.get(row.id);
+          const source = result?.termId
+            ? `__attached__:shell:${result.termId}`
+            : undefined;
+          return source && source !== commandPositions[row.commandId!]?.source
+            ? [source]
+            : [];
+        }),
+    );
+    nextByWt[wtPath] = sessions
+      .filter((session) => !provisional.has(session.source))
+      .flatMap((session) => {
+        const row = candidates.find(
+          (row) =>
+            (!!row.terminalId &&
+              (row.terminalId === session.attachTermId ||
+                row.terminalId === resolveTermId(session, newTermIds))) ||
+            (row.kind === "command" &&
+              !!row.commandId &&
+              commandPositions[row.commandId]?.wtPath === wtPath &&
+              (row.worktreePath ?? row.cwd) === wtPath &&
+              commandPositions[row.commandId]?.source === session.source) ||
+            (!!row.ownerId &&
+              row.cwd === wtPath &&
+              (row.ownerId === session.resumeSessionId ||
+                row.ownerId === session.source)),
+        );
+        if (!row) {
+          const terminalId =
+            session.attachTermId ?? resolveTermId(session, newTermIds);
+          if (terminalId && liveTerminalIds.has(terminalId)) return [session];
+          // The broker's live manifest is authoritative, including on macOS.
+          // Historical terminal columns must not launch beside its selection.
+          if (
+            session.source.startsWith("__new__:") &&
+            (session.agent === "codex" || session.agent === "claude")
+          ) {
+            delete nextTermIds[session.source];
+            return [];
+          }
+          if (
+            (session.agent === "codex" || session.agent === "claude") &&
+            session.mode === "terminal"
+          ) {
+            delete nextTermIds[session.source];
+            return [
+              {
+                ...session,
+                mode: undefined,
+                attachTermId: undefined,
+                visualAppStopped: true,
+              },
+            ];
+          }
+          return [session];
+        }
+        matched.add(row.id);
+        delete nextTermIds[session.source];
+        const result = restored.get(row.id);
+        if (!result) return [];
+        if (!result.termId) return [session];
+        const source =
+          session.agent === "shell" &&
+          /^__(attached|new)__:shell:/.test(session.source)
+            ? `__attached__:shell:${result.termId}`
+            : session.source;
+        if (source !== session.source) sourceChanges[session.source] = source;
+        if (session.source.startsWith("__new__:"))
+          nextTermIds[session.source] = result.termId;
+        return [
+          {
+            ...session,
+            source,
+            attachTermId: result.termId,
+            ...(session.agent === "codex" || session.agent === "claude"
+              ? {
+                  mode: "terminal" as const,
+                  surface: "terminal" as const,
+                  visualAppStopped: undefined,
+                  renderKey: `restore:${result.termId}`,
+                }
+              : {}),
+          },
+        ];
+      });
+  }
+  const restoredCommandSources = new Map<string, string>();
+  for (const row of candidates) {
+    const result = restored.get(row.id);
+    const position = row.commandId
+      ? commandPositions[row.commandId]
+      : undefined;
+    if (row.kind === "command" && result?.termId && position)
+      restoredCommandSources.set(
+        position.source,
+        `__attached__:shell:${result.termId}`,
       );
-      if (!row) {
-        const terminalId = session.attachTermId ?? resolveTermId(session, newTermIds);
-        if (terminalId && liveTerminalIds.has(terminalId)) return [session];
-        // The broker's live manifest is authoritative, including on macOS.
-        // Historical terminal columns must not launch beside its selection.
-        if (session.source.startsWith("__new__:") && (session.agent === "codex" || session.agent === "claude")) {
-          delete nextTermIds[session.source];
-          return [];
-        }
-        if ((session.agent === "codex" || session.agent === "claude") && session.mode === "terminal") {
-          delete nextTermIds[session.source];
-          return [{ ...session, mode: undefined, attachTermId: undefined, visualAppStopped: true }];
-        }
-        return [session];
-      }
-      matched.add(row.id);
-      delete nextTermIds[session.source];
-      const result = restored.get(row.id);
-      if (!result) return [];
-      if (!result.termId) return [session];
-      const source =
-        session.agent === "shell" &&
-        /^__(attached|new)__:shell:/.test(session.source)
-          ? `__attached__:shell:${result.termId}`
-          : session.source;
-      if (source !== session.source) sourceChanges[session.source] = source;
-      if (session.source.startsWith("__new__:"))
-        nextTermIds[session.source] = result.termId;
-      return [{ ...session, source, attachTermId: result.termId,
-        ...(session.agent === "codex" || session.agent === "claude"
-          ? { mode: "terminal" as const, surface: "terminal" as const, visualAppStopped: undefined, renderKey: `restore:${result.termId}` } : {}),
-      }];
-    });
   }
   for (const row of candidates) {
     const result = restored.get(row.id);
-    if (row.kind !== "command" || matched.has(row.id) || !result?.termId) continue;
+    if (row.kind !== "command" || matched.has(row.id) || !result?.termId)
+      continue;
     const wtPath = row.worktreePath ?? row.cwd;
-    (nextByWt[wtPath] ??= []).push({agent:"shell",source:`__attached__:shell:${result.termId}`,attachTermId:result.termId} as T);
+    const columns = (nextByWt[wtPath] ??= []);
+    const position = row.commandId
+      ? commandPositions[row.commandId]
+      : undefined;
+    const order =
+      position?.wtPath === wtPath ? position.columnOrder : undefined;
+    const oldIndex = position && order ? order.indexOf(position.source) : -1;
+    let insertAt = columns.length;
+    if (order && oldIndex >= 0) {
+      const currentIndex = (source: string) =>
+        columns.findIndex(
+          (column) =>
+            column.source ===
+            (sourceChanges[source] ??
+              restoredCommandSources.get(source) ??
+              source),
+        );
+      const right = order
+        .slice(oldIndex + 1)
+        .map(currentIndex)
+        .find((index) => index >= 0);
+      const left = order
+        .slice(0, oldIndex)
+        .reverse()
+        .map(currentIndex)
+        .find((index) => index >= 0);
+      insertAt =
+        right ??
+        (left === undefined ? Math.min(oldIndex, columns.length) : left + 1);
+    }
+    columns.splice(insertAt, 0, {
+      agent: "shell",
+      source: `__attached__:shell:${result.termId}`,
+      attachTermId: result.termId,
+    } as T);
   }
   return { byWt: nextByWt, newTermIds: nextTermIds, sourceChanges };
 }
-
 // ---------------------------------------------------------------------------
 // isOpenInWt
 //

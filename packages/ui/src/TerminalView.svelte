@@ -68,7 +68,7 @@
   import { msSinceScroll, SCROLL_QUIET_MS } from "./scroll-activity";
   import { record as recordTiming } from "./timings";
   import { shouldAutofocusOnWsOpen } from "./terminal-autofocus";
-  import { createTerminalReconnect, codexResumeCommand, rememberCodexStandalone, createSlowResumeWatch, retryCodexStandalone } from "./terminal-reconnect";
+  import { createTerminalReconnect, codexWorkingDirectoryCommand, codexResumeCommand, rememberCodexStandalone, createSlowResumeWatch, retryCodexStandalone } from "./terminal-reconnect";
   import { getDaemonKV } from "./daemon-kv";
   import { requestTerminalStop } from "./api";
 
@@ -1135,7 +1135,9 @@
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            cmd: agent === "codex" ? codexResumeCommand(cmd,getDaemonKV(),ownerId ?? "",daemonId) : cmd,
+            cmd: agent === "codex"
+              ? codexWorkingDirectoryCommand(codexResumeCommand(cmd,getDaemonKV(),ownerId ?? "",daemonId), cwd)
+              : cmd,
             cwd,
             cols,
             rows,

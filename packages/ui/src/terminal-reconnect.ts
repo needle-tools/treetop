@@ -82,3 +82,12 @@ export function createTerminalReconnect(
     },
   };
 }
+
+
+/** A remote Codex server does not inherit the PTY's process working directory. */
+export function codexWorkingDirectoryCommand(cmd: string[], cwd: string): string[] {
+  const separator = cmd.indexOf("--");
+  const options = separator < 0 ? cmd : cmd.slice(0, separator);
+  if (options.some(arg => arg === "--cd" || arg.startsWith("--cd=") || arg === "-C" || /^-C.+/.test(arg))) return cmd;
+  return [cmd[0]!, "--cd", cwd, ...cmd.slice(1)];
+}

@@ -722,6 +722,33 @@ their own plan; group them into one polish PR when convenient.
 
 ---
 
+## Codex CLI working directory across the local daemon (2026-11-24)
+
+The Codex TUI's remote app-server connection does not inherit the PTY cwd when
+starting a new thread; without an explicit directory it can fall back to
+`~/.codex/app-server-daemon/workdir`. UI terminal launches and daemon MCP launch
+arguments now pass `--cd <project/worktree>` explicitly, preserving an existing
+`--cd`/`-C` choice. This covers new sessions, resumes and standalone retry without
+changing the shared Codex daemon's cwd. Updated UI launches carry the fix through
+an already-running broker. Existing running threads are not changed or restarted.
+Validation: 95 launch/integration/adapter tests pass; TerminalView compiles.
+
+## Restoring command column positions (2026-11-24)
+
+Project commands retain their last visible column order in daemon-backed prefs
+(`supergit:commandPositions`), separately from the active terminal/source mapping.
+Closing or losing a process does not erase its saved slot. User column reorders
+refresh it; pending broker recovery freezes existing slots so provisional startup
+notifications cannot overwrite them. Restore replaces a surviving old column in
+place, or inserts a missing command beside its nearest surviving saved neighbour.
+Multiple commands preserve relative order regardless of restore order, and startup
+notifications are reconciled without duplicate columns. Legacy commands with no
+saved order retain the append fallback until their layout has been observed.
+
+Validation covers lost terminal IDs, removed columns, reverse restore order,
+startup-notification duplicates, history persistence and the recovery freeze.
+This change is UI/prefs-only; no broker restart is required.
+
 ## App.svelte refactor (componentization)
 
 ### Status (2026-05-14)

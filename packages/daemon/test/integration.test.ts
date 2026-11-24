@@ -1302,3 +1302,15 @@ test("watch enable and disable retain order without using the project mutation q
   release.resolve(); await Promise.all([enabling, disabling]);
   expect(changes).toEqual([true, false]);
 });
+
+
+test("Codex MCP launch explicitly specifies project cwd for remote new and resumed sessions",()=>{
+ const cwd="C:/git/project with spaces";
+ for(const cmd of [["codex"],["codex","resume","thread"],["codex","--remote","unix://"]]) {
+  const launched=withTreetopMcp(cmd,"http://localhost:27787/mcp",cwd);
+  expect(launched[launched.indexOf("--cd")+1]).toBe(cwd);
+ }
+ const explicit=withTreetopMcp(["codex","-C","/chosen"],"http://localhost:27787/mcp",cwd);
+ expect(explicit.filter(arg=>arg==='--cd')).toHaveLength(0);
+ expect(explicit.slice(-2)).toEqual(["-C","/chosen"]);
+});

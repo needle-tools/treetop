@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createTerminalReconnect } from "../src/terminal-reconnect";
-import { codexResumeCommand, rememberCodexStandalone, createSlowResumeWatch, retryCodexStandalone } from "../src/terminal-reconnect";
+import { codexWorkingDirectoryCommand, codexResumeCommand, rememberCodexStandalone, createSlowResumeWatch, retryCodexStandalone } from "../src/terminal-reconnect";
 
 test("standalone preference survives reopening and is scoped to daemon and session", () => {
   const values = new Map<string,string>();
@@ -77,4 +77,17 @@ test("retries with capped backoff, wakes immediately, and cancels on recovery or
   reconnect.wake();
   expect(pending).toBeUndefined();
   expect(attempts).toBe(8);
+});
+
+
+test("Codex launch explicitly carries the project cwd across the remote daemon boundary",()=>{
+ const cwd="C:/git/project with spaces";
+ for(const cmd of [["codex"],["codex","resume","thread"],["codex","--remote","unix://"]]) {
+  const launch=codexWorkingDirectoryCommand(cmd,cwd);
+  expect(launch.slice(0,3)).toEqual(["codex","--cd",cwd]);
+  expect(launch.slice(3)).toEqual(cmd.slice(1));
+ }
+ for(const flag of [["--cd","/chosen"],["-C","/chosen"],["--cd=/chosen"],["-C/chosen"]]) {
+  const cmd=["codex",...flag];expect(codexWorkingDirectoryCommand(cmd,cwd)).toBe(cmd);
+ }
 });

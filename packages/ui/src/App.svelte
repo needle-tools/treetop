@@ -7,6 +7,7 @@
   import {
     resolveTermId,
     applyBackgroundRestoreDecision,
+    rememberCommandPositions,
     reorderSessionColumns,
     normalizeSessionForOpen,
     shellToSession,
@@ -3816,7 +3817,11 @@
   async function reconcileBackgroundRestore(event: any) {
     const { candidates, results, done } = event.detail;
     try {
-      const applied = applyBackgroundRestoreDecision(openSessionsByWt, candidates, results, newTermIds, liveTerminalIds);
+      persistCommandPositions(openSessionsByWt);
+      const applied = applyBackgroundRestoreDecision(
+        openSessionsByWt, candidates, results, newTermIds, liveTerminalIds,
+        { ...Object.fromEntries(commandTermSources), ...commandPositions },
+      );
       openSessionsByWt = applied.byWt;
       newTermIds = applied.newTermIds;
       const restoredIds = new Set(results.filter((result: any) => result.ok && result.termId).map((result: any) => result.termId));
@@ -3864,6 +3869,7 @@
     if (artifactOwner) {
       artifactItemStores.delete(artifactItemStoreKey(wtPath, artifactOwner));
     }
+    persistCommandPositions(openSessionsByWt);
     for (const [linkId, entry] of commandTermSources) {
       if (entry.source === s.source) {
         commandTermSources.delete(linkId);
@@ -4339,6 +4345,7 @@
       openSessionsByWt = withCodexSettings;
     } else {
       openSessionsPersistence.save(openSessionsByWt);
+      persistCommandPositions(openSessionsByWt, $backgroundRestorePending);
     }
   }
 
@@ -5988,16 +5995,33 @@
       for (const [k, v] of Object.entries(commandTermStore.load())) m.set(k, v);
       return m;
     })();
+  const commandPositionStore = new CommandTermStore(
+    getDaemonKV(), "supergit:commandPositions",
+  );
+  let commandPositions = commandPositionStore.load();
+  function persistCommandPositions(
+    byWt: Record<string, OpenSession[]>,
+    recovering = $backgroundRestorePending,
+  ) {
+    const next = rememberCommandPositions(
+      commandPositions, byWt, commandTermSources, recovering,
+    );
+    if (next === commandPositions) return;
+    commandPositions = next;
+    commandPositionStore.save(next);
+  }
   function persistCommandTermSources() {
     const map: Record<string, { wtPath: string; source: string }> = {};
     for (const [k, v] of commandTermSources) map[k] = v;
     commandTermStore.save(map);
+    persistCommandPositions(openSessionsByWt);
   }
 
   function forgetCommandTerm(
     linkId: string,
     entry: { wtPath: string; source: string },
   ): void {
+    persistCommandPositions(openSessionsByWt);
     commandTermSources.delete(linkId);
     persistCommandTermSources();
     const nextSet = new Set(runningCommandIds);

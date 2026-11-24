@@ -1552,6 +1552,8 @@ export class CommandUrlPickStore {
 export interface CommandTermEntry {
   wtPath: string;
   source: string;
+  /** Column identities at the last visible position, retained separately from active PTYs. */
+  columnOrder?: string[];
 }
 
 export class CommandTermStore {
@@ -1587,14 +1589,25 @@ export class CommandTermStore {
     )) {
       if (typeof linkId !== "string" || linkId.length === 0) continue;
       if (typeof value !== "object" || value === null) continue;
-      const v = value as { wtPath?: unknown; source?: unknown };
+      const v = value as {
+        wtPath?: unknown;
+        source?: unknown;
+        columnOrder?: unknown;
+      };
       if (
         typeof v.wtPath === "string" &&
         v.wtPath.length > 0 &&
         typeof v.source === "string" &&
         v.source.length > 0
       ) {
-        out[linkId] = { wtPath: v.wtPath, source: v.source };
+        out[linkId] = {
+          wtPath: v.wtPath,
+          source: v.source,
+          ...(Array.isArray(v.columnOrder) &&
+          v.columnOrder.every((source) => typeof source === "string")
+            ? { columnOrder: [...v.columnOrder] }
+            : {}),
+        };
       }
     }
     return out;
@@ -1611,7 +1624,14 @@ export class CommandTermStore {
           typeof v.wtPath === "string" &&
           typeof v.source === "string"
         ) {
-          sanitized[k] = { wtPath: v.wtPath, source: v.source };
+          sanitized[k] = {
+            wtPath: v.wtPath,
+            source: v.source,
+            ...(Array.isArray(v.columnOrder) &&
+            v.columnOrder.every((source) => typeof source === "string")
+              ? { columnOrder: [...v.columnOrder] }
+              : {}),
+          };
         }
       }
       this.storage.setItem(this.key, JSON.stringify(sanitized));

@@ -16,6 +16,7 @@ import { applySessionSurfacePreference } from "../src/storage";
 import {
   resolveTermId,
   applyBackgroundRestoreDecision,
+  rememberCommandPositions,
   reorderSessionColumns,
   isOpenInWt,
   isInspectorSessionSource,
@@ -1882,4 +1883,139 @@ test("restored commands recreate their columns after old process exits removed t
     [{id:"command:repo:dev",ok:true,termId:"new-command"}], {});
   expect(restored.byWt["/repo"]).toEqual([{agent:"shell",source:"__attached__:shell:new-command",attachTermId:"new-command"}]);
   expect(openSessionHasLiveTerminal(restored.byWt["/repo"]![0]!,{liveTerminalIds:new Set(["new-command"]),newTermIds:restored.newTermIds})).toBe(true);
+});
+
+
+test("command recovery retains a saved slot after terminal identity mappings are lost", () => {
+  const order = ["left.jsonl", "__new__:shell:dev", "right.jsonl"];
+  const positions = {
+    dev: { wtPath: "/repo", source: order[1], columnOrder: order },
+  };
+  const original = {
+    "/repo": order.map((source) => ({
+      agent: source.includes("shell") ? "shell" : "codex",
+      source,
+    })),
+  } as any;
+  const result = applyBackgroundRestoreDecision(
+    original,
+    [
+      {
+        id: "command:r:dev",
+        kind: "command",
+        commandId: "dev",
+        cwd: "/repo/package",
+        worktreePath: "/repo",
+        terminalId: "dead",
+      },
+    ],
+    [{ id: "command:r:dev", ok: true, termId: "new-dev" }],
+    {},
+    new Set(),
+    positions,
+  );
+  expect(result.byWt["/repo"].map((s) => s.source)).toEqual([
+    order[0],
+    "__attached__:shell:new-dev",
+    order[2],
+  ]);
+});
+
+test("missing command columns recover between their old neighbours independent of restore order", () => {
+  const order = ["left.jsonl", "old-a", "old-b", "right.jsonl"];
+  const positions = {
+    a: { wtPath: "/repo", source: "old-a", columnOrder: order },
+    b: { wtPath: "/repo", source: "old-b", columnOrder: order },
+  };
+  for (const ids of [
+    ["a", "b"],
+    ["b", "a"],
+  ]) {
+    const candidates = ids.map((id) => ({
+      id: `command:r:${id}`,
+      kind: "command" as const,
+      commandId: id,
+      cwd: "/repo/pkg",
+      worktreePath: "/repo",
+    }));
+    const result = applyBackgroundRestoreDecision(
+      {
+        "/repo": [
+          { agent: "codex", source: order[0] },
+          { agent: "codex", source: order[3] },
+        ],
+      } as any,
+      candidates,
+      ids.map((id) => ({
+        id: `command:r:${id}`,
+        ok: true,
+        termId: `new-${id}`,
+      })),
+      {},
+      new Set(),
+      positions,
+    );
+    expect(result.byWt["/repo"].map((s) => s.source)).toEqual([
+      order[0],
+      "__attached__:shell:new-a",
+      "__attached__:shell:new-b",
+      order[3],
+    ]);
+  }
+});
+
+test("recovery relocates a command already announced by startup without duplicating it", () => {
+  const order = ["left", "old-dev", "right"];
+  const result = applyBackgroundRestoreDecision(
+    {
+      "/repo": [
+        { agent: "codex", source: "left" },
+        { agent: "codex", source: "right" },
+        { agent: "shell", source: "__attached__:shell:new-dev" },
+      ],
+    } as any,
+    [
+      {
+        id: "command:r:dev",
+        kind: "command",
+        commandId: "dev",
+        cwd: "/repo/pkg",
+        worktreePath: "/repo",
+      },
+    ],
+    [{ id: "command:r:dev", ok: true, termId: "new-dev" }],
+    {},
+    new Set(),
+    { dev: { wtPath: "/repo", source: "old-dev", columnOrder: order } },
+  );
+  expect(result.byWt["/repo"].map((s) => s.source)).toEqual([
+    "left",
+    "__attached__:shell:new-dev",
+    "right",
+  ]);
+});
+
+test("command history tracks user reorders but freezes existing slots while restoration is pending", () => {
+  const commands = new Map([["dev", { wtPath: "/repo", source: "dev" }]]);
+  const original = rememberCommandPositions(
+    {},
+    { "/repo": [{ source: "left" }, { source: "dev" }, { source: "right" }] },
+    commands,
+  );
+  expect(original.dev.columnOrder).toEqual(["left", "dev", "right"]);
+  const removed = rememberCommandPositions(
+    original,
+    { "/repo": [{ source: "left" }, { source: "right" }] },
+    commands,
+  );
+  expect(removed).toBe(original);
+  const moved = {
+    "/repo": [{ source: "dev" }, { source: "left" }, { source: "right" }],
+  };
+  expect(
+    rememberCommandPositions(original, moved, commands).dev.columnOrder,
+  ).toEqual(["dev", "left", "right"]);
+  expect(rememberCommandPositions(original, moved, commands, true)).toBe(
+    original,
+  );
 });

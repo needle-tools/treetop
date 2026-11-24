@@ -3167,3 +3167,19 @@ test("restored Zen waits for its target, not every project", () => {
   expect(zenWaitingProject(null, [], [], true)).toBeNull();
   expect(zenWaitingProject(key, [], [], false)).toBeNull();
 });
+
+
+test("command position history survives removal of the active process mapping", () => {
+  const kv = new MemStore();
+  const active = new CommandTermStore(kv, "active");
+  const history = new CommandTermStore(kv, "positions");
+  const entry = {
+    wtPath: "/repo",
+    source: "old-command",
+    columnOrder: ["left", "old-command", "right"],
+  };
+  active.set("dev", entry);
+  history.set("dev", entry);
+  active.delete("dev");
+  expect(new CommandTermStore(kv, "positions").load().dev).toEqual(entry);
+});

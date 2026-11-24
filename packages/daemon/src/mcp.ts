@@ -393,6 +393,11 @@ export function withTreetopMcp(
       ? [
           ...(!cmd.some(arg => ["app-server", "exec", "review", "mcp", "login", "logout", "--no-daemon", "--remote"].includes(arg) || arg.startsWith("--remote="))
             ? ["--remote", "unix://"] : []),
+          // A remote app-server starts threads in its own cwd unless the CLI specifies one.
+          ...(cwd && !cmd.includes("app-server") &&
+            !cmd.slice(0, cmd.includes("--") ? cmd.indexOf("--") : cmd.length).some(arg =>
+              arg === "--cd" || arg.startsWith("--cd=") || arg === "-C" || /^-C.+/.test(arg))
+            ? ["--cd", cwd] : []),
           "-c",
           `mcp_servers.treetop.url=${JSON.stringify(url.toString())}`,
           "-c",
