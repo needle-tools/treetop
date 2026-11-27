@@ -2312,6 +2312,13 @@ describe("codex event stream hub", () => {
         turnId: "turn-1",
         blocks: [{ type: "text", text: "Found it." }],
       },
+      {
+        id: "codex-turn-complete-turn-1",
+        turnId: "turn-1",
+        role: "system",
+        timestamp: undefined,
+        blocks: [{ type: "marker", text: "[Task complete]" }],
+      },
     ]);
   });
 
@@ -2658,7 +2665,19 @@ describe("codex event stream hub", () => {
       receivedAt: timestamp,
     });
 
-    expect(live).toEqual(history);
+    expect(live).toEqual(history.slice(0, -1));
+    const completion = codexLiveMessagesFromEvent({
+      kind: "notification",
+      method: "turn/completed",
+      threadId: "thread-1",
+      turnId: "turn-1",
+      receivedAt: timestamp,
+      params: { turn: { id: "turn-1", status: "completed" } },
+    });
+    expect(completion).toEqual([{ ...history.at(-1), timestamp }]);
+    expect(
+      mergeCodexAppHistoryMessages(history, [...live, ...completion]),
+    ).toEqual([...live, ...completion]);
 
     const user = {
       id: "codex-user-user-1",
@@ -2674,9 +2693,18 @@ describe("codex event stream hub", () => {
     };
 
     expect(
-      visualContract(buildVisualTranscriptItems([user, ...live, response])),
+      visualContract(
+        buildVisualTranscriptItems([user, ...live, response, ...completion]),
+      ),
     ).toEqual(
-      visualContract(buildVisualTranscriptItems([user, ...history, response])),
+      visualContract(
+        buildVisualTranscriptItems([
+          user,
+          ...history.slice(0, -1),
+          response,
+          history.at(-1)!,
+        ]),
+      ),
     );
   });
 
@@ -3139,6 +3167,7 @@ describe("codex event stream hub", () => {
     expect(history.map((message) => message.timestamp)).toEqual([
       "2026-09-18T09:46:54.000Z",
       "2026-09-18T09:58:22.000Z",
+      "2026-09-18T09:58:22.000Z",
     ]);
   });
 
@@ -3336,6 +3365,13 @@ describe("codex event stream hub", () => {
           total: 82,
         },
         blocks: [],
+      },
+      {
+        id: "codex-turn-complete-turn-usage",
+        role: "system",
+        timestamp: "2026-06-22T10:00:02.000Z",
+        turnId: "turn-usage",
+        blocks: [{ type: "marker", text: "[Task complete]" }],
       },
     ]);
   });
@@ -4636,6 +4672,7 @@ describe("codex event stream hub", () => {
     expect(mergeCodexAppHistoryMessages(history, live)).toEqual([
       live[0],
       live[1],
+      history.at(-1),
     ]);
   });
 

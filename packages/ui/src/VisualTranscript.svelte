@@ -259,7 +259,7 @@
   export let onLiveWorkBodyScroll: (
     workKey: string,
     body: HTMLElement,
-  ) => void = () => {};
+  ) => boolean = () => false;
   export let showLiveThinkingLine = false;
   export let messageMotionSources: Map<string, ComposerMotionRect> = new Map();
   export let onMessageMotionDone: (id: string) => void = () => {};
@@ -1560,6 +1560,16 @@
     return JSON.stringify([workKey, getVisualWorkDisplayEntryKey(displayEntry)]);
   }
 
+  let readerWorkTimelineKeys = new Set<string>();
+
+  function retainWorkTimeline(workKey: string, retain: boolean): void {
+    if (readerWorkTimelineKeys.has(workKey) === retain) return;
+    const keys = new Set(readerWorkTimelineKeys);
+    if (retain) keys.add(workKey);
+    else keys.delete(workKey);
+    readerWorkTimelineKeys = keys;
+  }
+
   function setWorkFoldoutBodyRendered(workKey: string, open: boolean): void {
     if (open) {
       if (!openWorkFoldoutKeys.has(workKey)) {
@@ -1567,6 +1577,7 @@
       }
       return;
     }
+    retainWorkTimeline(workKey, false);
     if (!openWorkFoldoutKeys.has(workKey)) return;
     const next = new Set(openWorkFoldoutKeys);
     next.delete(workKey);
@@ -3754,14 +3765,16 @@
         open: item.open === true,
         endedAt: item.endedAt,
       })}
+      {@const readerTimelineOpen = readerWorkTimelineKeys.has(workKey)}
+      {@const timelineOpen = item.open === true || readerTimelineOpen}
       {@const workFoldoutOpen =
-        item.open === true || openWorkFoldoutKeys.has(workKey)}
+        timelineOpen || openWorkFoldoutKeys.has(workKey)}
       {@const visibleWorkEntries = buildVisibleVisualWorkDisplayEntries(item)}
       {@const workDetailOpen = openWorkDetailKeys.has(workKey)}
       {@const shownWorkEntries = visualWorkDetailEntries(
         item,
         visibleWorkEntries,
-        { full: workDetailOpen },
+        { full: workDetailOpen || readerTimelineOpen },
       )}
       {@const shownWorkGroups = visualWorkDetailGroups(
         shownWorkEntries,
@@ -3769,7 +3782,7 @@
       )}
       {@const autoOpenActionGroupId = visualWorkAutoOpenActionGroupId(
         shownWorkGroups,
-        item.open === true && !workDetailOpen,
+        timelineOpen && !workDetailOpen,
       )}
       {@const ownWorkOverview = visualWorkOverview(item, visibleWorkEntries, {
         now: liveNowIso,
@@ -3791,6 +3804,7 @@
         <details
           class="work-foldout"
           class:work-foldout-live={liveWorkOpen}
+          class:work-foldout-reader={readerTimelineOpen}
           class:work-foldout-aborted={item.terminalMarkerKind === "aborted"}
           class:work-foldout-failed={item.terminalMarkerKind === "failed"}
           open={workFoldoutOpen}
@@ -3839,11 +3853,14 @@
               class="work-foldout-body"
               data-work-key={workKey}
               on:wheel|capture={handOffNestedWheel}
-              on:scroll={(event) =>
-                onLiveWorkBodyScroll(
+              on:scroll={(event) => {
+                const paused = onLiveWorkBodyScroll(
                   workKey,
                   event.currentTarget as HTMLElement,
-                )}
+                );
+                // Keep the reader's bounded scrollport through completion.
+                if (liveWorkOpen) retainWorkTimeline(workKey, paused);
+              }}
             >
               <div class="work-overview">
                 {#if workOverview.lines.length > 0}
@@ -3900,8 +3917,7 @@
                 {/if}
                 <div
                   class="work-detail-list"
-                  class:work-detail-list-live={item.open === true &&
-                    !workDetailOpen}
+                  class:work-detail-list-live={timelineOpen && !workDetailOpen}
                 >
                   <button
                     type="button"
@@ -3917,14 +3933,14 @@
                     {#if workDetailOpen}
                       Showing all {visibleWorkEntries.length}
                       {visibleWorkEntries.length === 1 ? "step" : "steps"}
-                    {:else if item.open === true && shownWorkEntries.length > 0}
+                    {:else if timelineOpen && shownWorkEntries.length > 0}
                       Showing timeline
                     {:else}
                       Show {visibleWorkEntries.length}
                       {visibleWorkEntries.length === 1 ? "step" : "steps"}
                     {/if}
                   </button>
-                  {#if workDetailOpen || (item.open === true && shownWorkEntries.length > 0)}
+                  {#if workDetailOpen || (timelineOpen && shownWorkEntries.length > 0)}
                     <div class="work-detail-entries">
                       {#each shownWorkGroups as workGroup (workGroup.id)}
                         {@const groupIsCollapsible = workGroup.kind === "actions"}
@@ -4681,7 +4697,8 @@
     min-width: 0;
     max-width: calc(100% - 1.7rem);
   }
-  .work-foldout-live > .work-foldout-body {
+  .work-foldout-live > .work-foldout-body,
+  .work-foldout-reader > .work-foldout-body {
     /* Use the transcript's allocated height, leaving room for the round
        summary and thinking indicator while retaining nested tail-follow. */
     max-height: max(4rem, calc(100cqh - 6rem));

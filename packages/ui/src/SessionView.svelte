@@ -78,6 +78,7 @@
     formatVisualWorkDuration,
     hasCanonicalUserMessageMatchingOptimistic,
     canonicalUserMessageInsertionIndex,
+    getVisualTranscriptItemKey,
     lastUserMessageBurst,
     lastUserMessageWithContext as buildLastUserMessageWithContext,
     latestSessionMessageActivityIso,
@@ -671,8 +672,8 @@
     const turnIndex = sessionScroll.visibleTurnIndex();
     if (turnIndex !== undefined) onTranscriptTurnChange(turnIndex);
   }
-  function onLiveWorkBodyScroll(workKey: string, body: HTMLElement): void {
-    sessionScroll.onLiveWorkBodyScroll(workKey, body);
+  function onLiveWorkBodyScroll(workKey: string, body: HTMLElement): boolean {
+    return sessionScroll.onLiveWorkBodyScroll(workKey, body);
   }
   let lastLoadedAt = 0;
   let pollCount = 0;
@@ -1480,7 +1481,6 @@
   let previousArtifactMessages: NormalizedMessage[] = [];
   let previousArtifactTranscriptActive: boolean | undefined;
   $: if (renderReadBody) {
-    const pausedReaderAnchor = capturePausedVisualReaderAnchor();
     const changeStartHint = visualTranscriptChangeStartHint;
     const relativeChangeStartHint =
       typeof changeStartHint === "number"
@@ -1496,6 +1496,18 @@
       changeStartHint: relativeChangeStartHint,
       messageIndexOffset: visualRenderWindow.messageIndexOffset,
     });
+    sessionScroll.preserveLiveWorkReader(
+      (key) =>
+        visualTranscriptActive &&
+        visualTranscriptItems.some(
+          (item, index) =>
+            item.kind === "work" &&
+            item.open === true &&
+            !item.endedAt &&
+            getVisualTranscriptItemKey(item, index) === key,
+        ),
+    );
+    const pausedReaderAnchor = capturePausedVisualReaderAnchor();
     previousVisualSessionMessages = visualRenderWindow.messages;
     previousVisualMessageIndexOffset = visualRenderWindow.messageIndexOffset;
     previousVisualTranscriptActive = visualTranscriptActive;
@@ -3918,7 +3930,9 @@
     const hasLiveMarker = liveMessages.some((message) =>
       message.blocks.some((block) => block.type === "marker"),
     );
-    if (hasLiveMarker) {
+    // A successful completion marker belongs to the transcript as well as
+    // the normal turn lifecycle below (history refresh and queue promotion).
+    if (hasLiveMarker && event.method !== "turn/completed") {
       flushCodexDeltaPatches();
       upsertCodexLiveMessages(liveMessages);
       if (skipLifecycle) {

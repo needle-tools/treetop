@@ -1530,6 +1530,18 @@ tail-follow stays active. This browser test runs as part of the normal
 repository `bun test` discovery, rather than living as a manual Replay Lab
 check.
 
+App-server history and live events now project successful turn completion
+with the same per-turn marker. The final reply after steering becomes a
+standalone message as soon as its own turn completes, even when another
+turn keeps the thread active.
+
+If a reader has scrolled away from the live work timeline's tail, keep the
+same bounded timeline mounted when that turn completes. The outer scroll
+controller carries the nested pause across that transition and anchors
+against rows visible through the nested scrollport. The WebKit lifecycle
+suite checks the visible reply and the position of the reader's paragraph
+across completion.
+
 A 2026-10-07 question-popup review found that `AsyncQuestionCard` inherited
 16px body and option text and introduced oversized padding, rounded tiles,
 and a circled uppercase heading beside the compact composer panels. It now

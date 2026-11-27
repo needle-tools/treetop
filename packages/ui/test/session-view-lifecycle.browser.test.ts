@@ -38,7 +38,7 @@ const eventClients = new Set<ServerResponse>();
 const threadId = "lifecycle-thread";
 const latestTurnId = "turn-latest";
 
-function threadPage(complete: boolean): unknown {
+function threadPage(complete: boolean) {
   const turns = Array.from({ length: historicalTurnCount }, (_, index) => {
     const turnNumber = index + 1;
     return {
@@ -4651,6 +4651,232 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       await currentPage.close();
     }
   }, 30000);
+
+  test("promotes a completed steered reply from history and follows the next response", async () => {
+    const currentPage = await openHarness({
+      setup: async (page) => {
+        await page.route("**/api/codex-app/thread?**", async (route) => {
+          if (
+            new URL(route.request().url()).searchParams.get("threadId") !==
+            threadId
+          )
+            return route.continue();
+          const body = threadPage(false);
+          const older = body.thread.turns[1]!;
+          body.thread.turns[1] = {
+            ...older,
+            items: [
+              older.items[0],
+              {
+                id: "steered-progress",
+                type: "agentMessage",
+                text: "First progress report.",
+              },
+              {
+                id: "steered-request",
+                type: "userMessage",
+                content: [{ type: "text", text: "Adjust the approach" }],
+              },
+              {
+                id: "steered-tool",
+                type: "commandExecution",
+                command: "bun test",
+                status: "completed",
+              },
+              {
+                id: "steered-answer",
+                type: "agentMessage",
+                text: "Completed steered reply",
+              },
+            ],
+          };
+          await route.fulfill({ json: body });
+        });
+      },
+    });
+    try {
+      const reply = currentPage
+        .locator(".messages > .msg")
+        .getByText("Completed steered reply", { exact: true });
+      await reply.waitFor({ timeout: 3000 });
+      assert.equal(await reply.count(), 1);
+      emitCodexEvents([
+        {
+          kind: "notification",
+          method: "item/completed",
+          threadId,
+          turnId: latestTurnId,
+          receivedAt: new Date().toISOString(),
+          params: {
+            item: {
+              id: "reply-after-steered-history",
+              type: "agentMessage",
+              text: "Fresh response after reopening",
+            },
+          },
+        },
+      ]);
+      await waitForCondition(
+        async () =>
+          currentPage
+            .getByText("Fresh response after reopening", { exact: true })
+            .evaluate((el) => {
+              const rect = el.getBoundingClientRect();
+              const nested = el
+                .closest(".work-foldout-body")
+                ?.getBoundingClientRect();
+              const viewport = el.closest(".messages")!.getBoundingClientRect();
+              return (
+                rect.top >=
+                  Math.max(viewport.top, nested?.top ?? viewport.top) - 4 &&
+                rect.bottom <=
+                  Math.min(viewport.bottom, nested?.bottom ?? viewport.bottom) + 4
+              );
+            }),
+        "Next response was outside the followed viewport",
+      );
+    } finally {
+      await currentPage.close();
+    }
+  }, 30000);
+
+  for (const nextTurnStarts of [false, true]) {
+    test(`completion preserves the position of a reader scrolling a live work timeline${nextTurnStarts ? " when the next turn starts in the same batch" : ""}`, async () => {
+      historicalWorkGroupCount = 24;
+      const currentPage = await openHarness();
+      try {
+        emitCodexEvents([
+          {
+            kind: "notification",
+            method: "turn/started",
+            threadId,
+            turnId: latestTurnId,
+            receivedAt: new Date().toISOString(),
+            params: { turn: { id: latestTurnId } },
+          },
+        ]);
+        const visibleWork = currentPage.locator(
+          ".messages .work-foldout-live > .work-foldout-body",
+        );
+        await visibleWork.waitFor({ timeout: 3000 });
+        await visibleWork.hover();
+        await currentPage.mouse.wheel(0, -240);
+        await waitForCondition(
+          async () =>
+            (await currentPage
+              .locator(".session-tail-follow")
+              .getAttribute("aria-label")) ===
+            "Jump to latest transcript message",
+          "Reader did not pause follow",
+        );
+        const viewport = currentPage.locator(".messages");
+        const readPosition = (text?: string | null) =>
+          viewport.evaluate((el, text) => {
+            const body = el.querySelector(".work-foldout-body");
+            if (!body) return null;
+            const box = body.getBoundingClientRect();
+            const outer = el.getBoundingClientRect();
+            for (const paragraph of body.querySelectorAll<HTMLElement>(
+              ".work-step-text p, .work-response .md p, .work-agent-message p",
+            )) {
+              const r = paragraph.getBoundingClientRect();
+              if (
+                text
+                  ? paragraph.textContent === text
+                  : r.top >= Math.max(box.top, outer.top) + 8 &&
+                    r.bottom <= Math.min(box.bottom, outer.bottom)
+              ) {
+                return {
+                  text: paragraph.textContent,
+                  top: r.top,
+                  outerScroll: el.scrollTop,
+                  bodyScroll: body.scrollTop,
+                  bodyTop: box.top,
+                  clipTop: outer.top,
+                };
+              }
+            }
+            return null;
+          }, text);
+        await waitForCondition(
+          async () => !!(await readPosition()),
+          "No progress message inside the reader viewport",
+        );
+        await currentPage.waitForTimeout(180);
+        const before = await readPosition();
+        assert(before);
+        latestTurnComplete = true;
+        const receivedAt = new Date().toISOString();
+        emitCodexEvents([
+          {
+            kind: "notification",
+            method: "item/completed",
+            threadId,
+            turnId: latestTurnId,
+            receivedAt,
+            params: {
+              item: {
+                id: "latest-answer",
+                type: "agentMessage",
+                text:
+                  "The previous answer arrived during completion reconciliation.\n\n" +
+                  "Final response.\n\n".repeat(12),
+              },
+            },
+          },
+          {
+            kind: "notification",
+            method: "turn/completed",
+            threadId,
+            turnId: latestTurnId,
+            receivedAt,
+            params: { turn: { id: latestTurnId, status: "completed" } },
+          },
+          ...(nextTurnStarts
+            ? [
+                {
+                  kind: "notification" as const,
+                  method: "turn/started",
+                  threadId,
+                  turnId: "next-turn-after-reader-pause",
+                  receivedAt,
+                  params: { turn: { id: "next-turn-after-reader-pause" } },
+                },
+              ]
+            : []),
+        ]);
+        await currentPage
+          .locator(".messages > .msg")
+          .getByText(
+            "The previous answer arrived during completion reconciliation.",
+            { exact: true },
+          )
+          .waitFor({ timeout: 3000 });
+        await currentPage.waitForTimeout(200);
+        const after = await readPosition(before.text);
+        assert(after, "Completion removed the paragraph the reader was reading");
+        assert(
+          Math.abs(after.top - before.top) < 5,
+          `Reader position moved: ${JSON.stringify({ before, after })}`,
+        );
+        await currentPage
+          .getByRole("button", { name: "Jump to latest transcript message" })
+          .click();
+        await currentPage
+          .getByRole("button", { name: "Following latest transcript messages" })
+          .waitFor();
+        assert(
+          await viewport.evaluate(
+            (el) => el.scrollHeight - el.scrollTop - el.clientHeight < 5,
+          ),
+        );
+      } finally {
+        historicalWorkGroupCount = 0;
+        latestTurnComplete = false;
+        await currentPage.close();
+      }
+    }, 30000);
+  }
 
   for (const width of [760, 360]) {
     for (const sendRequest of [true, false]) {

@@ -56,6 +56,8 @@ export interface PausedSessionReaderAnchor {
   key: string;
   offsetTop: number;
   scrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
   duringScrollInput: boolean;
   pauseSeq: number;
 }
@@ -540,7 +542,7 @@ export class SessionScrollController {
     if (scrollMoved && this.paused) this.options.requestOlder?.();
   }
 
-  onLiveWorkBodyScroll(workKey: string, body: HTMLElement): void {
+  onLiveWorkBodyScroll(workKey: string, body: HTMLElement): boolean {
     const current = metrics(body);
     const previous = this.observedLiveWorkBodies.get(body);
     this.observedLiveWorkBodies.set(body, current);
@@ -563,7 +565,7 @@ export class SessionScrollController {
       // reader intent. Keep its follow armed for the next correction.
       this.rowLayoutPending = true;
       this.settleTailFollow(this.el);
-      return;
+      return false;
     }
     const paused = shouldPauseVisualTailAfterUserScroll({
       metrics: current,
@@ -571,6 +573,19 @@ export class SessionScrollController {
     if (paused) this.pausedLiveWorkBodyKeys.add(workKey);
     else this.pausedLiveWorkBodyKeys.delete(workKey);
     this.syncActive();
+    return paused;
+  }
+
+  /** Transfer nested reader intent before the live scroll target closes. */
+  preserveLiveWorkReader(staysLive: (workKey: string) => boolean): void {
+    if (this.paused || !this.el || !this.pausedLiveWorkBodyKeys.size) return;
+    if (
+      this.liveWorkBodies(this.el).some(
+        ({ key }) => this.pausedLiveWorkBodyKeys.has(key) && !staysLive(key),
+      )
+    ) {
+      this.setPaused(true);
+    }
   }
 
   capturePausedReaderAnchor(): PausedSessionReaderAnchor | undefined {
@@ -584,8 +599,11 @@ export class SessionScrollController {
     const anchor = this.scrollAnchor(this.el);
     return anchor
       ? {
-          el: this.el, ...anchor, scrollTop: this.el.scrollTop,
-          duringScrollInput: this.wheelFrame !== null || this.keyboardFrame !== null, pauseSeq: this.pauseSeq,
+          el: this.el,
+          ...anchor,
+          ...metrics(this.el),
+          duringScrollInput: this.wheelFrame !== null || this.keyboardFrame !== null,
+          pauseSeq: this.pauseSeq,
         }
       : undefined;
   }
@@ -616,7 +634,14 @@ export class SessionScrollController {
       // the same frame. The capture retains that ownership after the frame
       // marker expires and before the browser dispatches its scroll event.
       if (anchor.duringScrollInput && scrollDelta !== 0) return;
-      if (scrollDelta !== 0 && Math.abs(delta + scrollDelta) < 0.5) return;
+      if (
+        scrollDelta !== 0 &&
+        anchor.el.scrollHeight === anchor.scrollHeight &&
+        anchor.el.clientHeight === anchor.clientHeight &&
+        Math.abs(delta + scrollDelta) < 0.5
+      ) {
+        return;
+      }
       if (Math.abs(delta) >= 0.5) anchor.el.scrollTop += delta;
       this.recordProgrammaticScroll();
     });
@@ -974,6 +999,7 @@ export class SessionScrollController {
     const anchors = Array.from(
       el.querySelectorAll<HTMLElement>("[data-visual-scroll-anchor]"),
     );
+    const bodyClips = new Map<HTMLElement, DOMRect>();
     return selectVisualScrollAnchor({
       viewportTop: scrollerRect.top,
       viewportBottom: scrollerRect.bottom,
@@ -981,6 +1007,20 @@ export class SessionScrollController {
         const key = anchor.dataset.visualScrollAnchor;
         if (!key) return [];
         const box = anchor.getBoundingClientRect();
+        if (box.bottom <= scrollerRect.top || box.top >= scrollerRect.bottom) {
+          return [];
+        }
+        const body = anchor.parentElement?.closest<HTMLElement>(
+          ".work-foldout-live > .work-foldout-body, .work-foldout-reader > .work-foldout-body",
+        );
+        if (body) {
+          let clip = bodyClips.get(body);
+          if (!clip) {
+            clip = body.getBoundingClientRect();
+            bodyClips.set(body, clip);
+          }
+          if (box.bottom <= clip.top || box.top >= clip.bottom) return [];
+        }
         let depth = 0;
         let parent = anchor.parentElement?.closest<HTMLElement>(
           "[data-visual-scroll-anchor]",

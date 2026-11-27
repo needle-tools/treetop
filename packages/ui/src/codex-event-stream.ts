@@ -1730,11 +1730,20 @@ export function codexLiveMessagesFromEvent(
       context.pendingCompactionMarker = { ...liveMarker, timestamp };
     }
   }
-  const turnId =
-    event.turnId ??
-    (typeof event.params.turnId === "string"
-      ? event.params.turnId
-      : undefined);
+  const turnId = eventTurnId(event);
+  if (event.method === "turn/completed") {
+    const turn = codexObjectField(event.params, "turn");
+    const completedTurnId = turnId ?? (turn && stringField(turn, "id"));
+    const status = turn && stringField(turn, "status");
+    if (completedTurnId && (!status || status === "completed")) {
+      messages.push(
+        codexCompletedTurnMessage(
+          completedTurnId,
+          codexUnixSecondsToIso(turn?.completedAt) ?? timestamp,
+        ),
+      );
+    }
+  }
   return turnId
     ? messages.map((message) =>
         message.turnId ? message : { ...message, turnId },
@@ -1801,6 +1810,14 @@ export function codexAppHistoryMessagesFromThread(
         ...turnMessages[finalIndex]!,
         timestamp: completedTimestamp,
       };
+    }
+    const status = stringField(turnRecord, "status");
+    if (
+      turnId &&
+      turnMessages.length &&
+      (status === "completed" || (!status && completedTimestamp))
+    ) {
+      turnMessages.push(codexCompletedTurnMessage(turnId, completedTimestamp));
     }
     messages.push(
       ...turnMessages.map((message) =>
@@ -2926,6 +2943,20 @@ function codexToolResultMessage(opts: {
       },
       ...(opts.extraBlocks ?? []),
     ],
+  };
+}
+
+function codexCompletedTurnMessage(
+  turnId: string,
+  timestamp: string | undefined,
+): CodexAppHistoryMessage {
+  return {
+    ...codexMarkerMessage(
+      `codex-turn-complete-${turnId}`,
+      timestamp,
+      "[Task complete]",
+    ),
+    turnId,
   };
 }
 

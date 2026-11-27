@@ -2690,7 +2690,7 @@ export function buildVisualTranscriptItems<
           segmentStartedAt,
           false,
           entry.message.timestamp,
-          forceWorkSegment,
+          forceWorkSegment && markerKind !== "complete",
         );
         entries = [];
         segmentStartedAt = entry.message.timestamp;
