@@ -1,9 +1,63 @@
 import type { VisualCommandSummary } from "../types.js";
 import { lowerCommandName } from "./common.js";
 
+type ScriptFileSummary = Extract<VisualCommandSummary, { kind: "script-file" }>;
+
+type PythonInvocation =
+  | ScriptFileSummary
+  | { kind: "eval" | "module"; value: string; args: string[] }
+  | { kind: "version" | "help" };
+
+export function isPythonRuntime(name: string): boolean {
+  return /^python(?:3(?:\.\d+)?)?$/.test(name);
+}
+
+export function parsePythonInvocation(
+  tokens: readonly string[],
+): PythonInvocation | undefined {
+  for (let index = 1; index < tokens.length; index += 1) {
+    const token = tokens[index]!;
+    if (token === "--") {
+      const script = tokens[index + 1];
+      if (script && script !== "-" && !isShellBoundaryToken(script))
+        return scriptFileSummary("Python", script, tokens.slice(index + 2));
+      return undefined;
+    }
+    if (token === "-" || isShellBoundaryToken(token)) return undefined;
+    if (!token.startsWith("-")) {
+      return scriptFileSummary("Python", token, tokens.slice(index + 1));
+    }
+    if (token === "--version") return { kind: "version" };
+    if (/^--help(?:-all|-env|-xoptions)?$/.test(token)) return { kind: "help" };
+    if (token === "--check-hash-based-pycs") {
+      index += 1;
+      continue;
+    }
+    // CPython permits clusters such as -Im and attached option values.
+    const option = token.match(/^-[bBdEiIOPqRsSuvx]*([WVXcmh?])(.*)$/s);
+    if (option) {
+      const [, flag, attached] = option;
+      if (flag === "V") return { kind: "version" };
+      if (flag === "h" || flag === "?") return { kind: "help" };
+      const value = attached || tokens[++index];
+      if (!value) return undefined;
+      if (flag === "c" || flag === "m") {
+        return {
+          kind: flag === "c" ? "eval" : "module",
+          value,
+          args: tokens.slice(index + 1),
+        };
+      }
+      continue;
+    }
+    if (!/^-[bBdEiIOPqRsSuvx]+$/.test(token)) return undefined;
+  }
+  return undefined;
+}
+
 export function summarizeDirectScriptCommand(
   tokens: readonly string[],
-): Extract<VisualCommandSummary, { kind: "script-file" }> | undefined {
+): ScriptFileSummary | undefined {
   if (tokens.length < 2) return undefined;
   const runtimeIndex = tokens.findIndex((token) =>
     /^(?:python(?:3(?:\.\d+)?)?|node|bun|deno|swift|ruby|perl|bash|dash|fish|ksh|sh|zsh)$/.test(
@@ -12,40 +66,50 @@ export function summarizeDirectScriptCommand(
   );
   if (runtimeIndex < 0) return undefined;
   const runtime = lowerCommandName(tokens[runtimeIndex]);
-  const python = runtimeIndex === 0 && runtime.startsWith("python");
-  let positionalOnly = false;
+  if (isPythonRuntime(runtime)) {
+    const invocation = parsePythonInvocation(tokens.slice(runtimeIndex));
+    if (
+      invocation?.kind === "script-file" &&
+      (runtimeIndex === 0 || looksLikeScriptPath(invocation.script))
+    )
+      return invocation;
+    return undefined;
+  }
   for (let index = runtimeIndex + 1; index < tokens.length; index += 1) {
     const token = tokens[index]!;
-    if (python && (token === "-" || isShellBoundaryToken(token)))
+    if (
+      token === "-c" ||
+      token === "-e" ||
+      token === "--eval" ||
+      token === "-m"
+    )
       return undefined;
-    if (!positionalOnly) {
-      if (
-        token === "-c" ||
-        token === "-e" ||
-        token === "--eval" ||
-        token === "-m"
-      )
-        return undefined;
-      if (python && /^(-[cm]|-[hV]$|--(?:help|version))/.test(token))
-        return undefined;
-      if (optionTakesValue(runtime, token)) {
-        index += 1;
-        continue;
-      }
-      if (python && token === "--") positionalOnly = true;
-      if (token.startsWith("-")) continue;
+    if (optionTakesValue(runtime, token)) {
+      index += 1;
+      continue;
     }
-    if (!python && !looksLikeScriptPath(token)) continue;
-    const remaining = tokens.slice(index + 1);
-    const boundary = remaining.findIndex(isShellBoundaryToken);
-    return {
-      kind: "script-file",
-      language: scriptLanguage(runtime),
-      script: token,
-      args: boundary < 0 ? [...remaining] : remaining.slice(0, boundary),
-    };
+    if (token.startsWith("-") || !looksLikeScriptPath(token)) continue;
+    return scriptFileSummary(
+      scriptLanguage(runtime),
+      token,
+      tokens.slice(index + 1),
+    );
   }
   return undefined;
+}
+
+function scriptFileSummary(
+  language: string,
+  script: string,
+  args: string[],
+): ScriptFileSummary {
+  const boundary = args.findIndex(isShellBoundaryToken);
+  return {
+    kind: "script-file",
+    language,
+    script,
+    args: boundary < 0 ? args : args.slice(0, boundary),
+  };
 }
 
 function isShellBoundaryToken(token: string): boolean {
@@ -69,9 +133,6 @@ function optionTakesValue(runtime: string, token: string): boolean {
     return /^(?:--require|-r|--loader|--import|--env-file|--conditions)$/.test(
       token,
     );
-  }
-  if (runtime.startsWith("python")) {
-    return /^(?:-W|-X)$/.test(token);
   }
   return false;
 }

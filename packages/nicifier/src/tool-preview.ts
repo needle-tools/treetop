@@ -10,6 +10,10 @@ import {
   summarizeWorkflowCli,
   systemProbeLabel,
 } from "./core/index.js";
+import {
+  isPythonRuntime,
+  parsePythonInvocation,
+} from "./core/recognizers/scripts.js";
 import type {
   VisualCommandSummary,
   VisualToolEnvAssignment,
@@ -3667,12 +3671,14 @@ function stripInlineEnvAssignments(command: string): {
   env: VisualToolEnvAssignment[];
 } {
   const tokenStarts: number[] = [];
-  const tokens = shellTokens(command, tokenStarts);
+  let tokens = shellTokens(command, tokenStarts);
   const env: VisualToolEnvAssignment[] = [];
   const startsWithExport = tokens[0] === "export";
   const startsWithEnv = shellLauncherName(tokens[0] ?? "") === "env";
   let commandStart = startsWithExport || startsWithEnv ? 1 : 0;
   if (startsWithEnv) {
+    tokenStarts.length = 0;
+    tokens = shellTokens(command, tokenStarts, true);
     for (; commandStart < tokens.length; commandStart += 1) {
       const token = tokens[commandStart]!;
       if (token === "--") {
@@ -4154,6 +4160,7 @@ function splitShellCommandChain(command: string): string[] {
   let start = 0;
   let quote: "'" | '"' | null = null;
   let escaped = false;
+  let parenDepth = 0;
   for (let i = 0; i < command.length; i += 1) {
     const range = heredocRanges[rangeIndex];
     if (range && i === range.start) {
@@ -4178,10 +4185,14 @@ function splitShellCommandChain(command: string): string[] {
       quote = ch;
       continue;
     }
-    if (ch === ";" || ch === "\n" || (ch === "&" && command[i + 1] === "&")) {
+    if (ch === "(") parenDepth += 1;
+    else if (ch === ")" && parenDepth > 0) parenDepth -= 1;
+    if (parenDepth > 0) continue;
+    const conditional = (ch === "&" || ch === "|") && command[i + 1] === ch;
+    if (ch === ";" || ch === "\n" || conditional) {
       const part = command.slice(start, i).trim();
       if (part) parts.push(part);
-      if (ch === "&") i += 1;
+      if (conditional) i += 1;
       start = i + 1;
     }
   }
@@ -4422,7 +4433,11 @@ function lsRequestsDetails(tokens: string[]): boolean {
     );
 }
 
-function shellTokens(command: string, tokenStarts?: number[]): string[] {
+function shellTokens(
+  command: string,
+  tokenStarts?: number[],
+  stopAtOperator = false,
+): string[] {
   const tokens: string[] = [];
   let current = "";
   let quote: "'" | '"' | null = null;
@@ -4433,7 +4448,8 @@ function shellTokens(command: string, tokenStarts?: number[]): string[] {
     const ch = command[index]!;
     if (tokenStart < 0 && !/\s/.test(ch)) tokenStart = index;
     if (escaped) {
-      current += ch;
+      if (ch !== "\n") current += ch;
+      else if (!current) tokenStart = -1;
       escaped = false;
       continue;
     }
@@ -4474,6 +4490,16 @@ function shellTokens(command: string, tokenStarts?: number[]): string[] {
     if (ch === "'" || ch === '"') {
       quote = ch;
       continue;
+    }
+    if (stopAtOperator && /[\n;&|<>]/.test(ch)) {
+      // A file descriptor next to a redirection is part of the operator.
+      if (
+        (ch === "<" || ch === ">") &&
+        /^\d+$/.test(command.slice(tokenStart, index))
+      ) {
+        current = "";
+      }
+      break;
     }
     if (/\s/.test(ch)) {
       if (current) {
@@ -4540,6 +4566,7 @@ function summarizeShellCommand(
   const name =
     cleanPowerShellBoundaryToken(tokens[0]!).split("/").pop() ?? tokens[0]!;
   const lowerName = shellLauncherName(name);
+  if (isPythonRuntime(lowerName)) return summarizePythonCommand(tokens);
   const sshTunnel = summarizeSshTunnel(tokens);
   if (sshTunnel) return sshTunnel;
   const scpTransfer = summarizeScp(tokens);
@@ -4559,10 +4586,8 @@ function summarizeShellCommand(
   const systemInfo = summarizeSystemInfo(tokens);
   if (systemInfo) return systemInfo;
   const scriptFile = summarizeDirectScriptCommand(tokens);
-  const python = /^python(?:3(?:\.\d+)?)?$/.test(lowerName);
-  if (python && scriptFile) return scriptFile;
-  if (lowerName === "node" || python) {
-    const runtime = summarizeRuntimeCommand(tokens);
+  if (lowerName === "node") {
+    const runtime = summarizeNodeCommand(tokens);
     if (runtime) return runtime;
   }
   if (scriptFile) return scriptFile;
@@ -4623,8 +4648,11 @@ function summarizeShellCommand(
   if (name === "cat" || name.toLowerCase() === "type") {
     return summarizeCatRead(tokens);
   }
-  if (name === "rg" || name === "ripgrep" || name === "grep") {
-    return summarizeFileSearch(tokens) ?? summarizeSearch(tokens);
+  if (isSearchCommandName(name)) {
+    const searchTokens = /[<>|]/.test(command)
+      ? shellTokens(command, undefined, true)
+      : tokens;
+    return summarizeFileSearch(searchTokens) ?? summarizeSearch(searchTokens);
   }
   if (name === "find") return summarizeFind(tokens);
   return undefined;
@@ -5048,36 +5076,44 @@ function summarizePackageCommand(
   };
 }
 
-function summarizeRuntimeCommand(
+function summarizePythonCommand(
+  tokens: string[],
+): VisualCommandSummary | undefined {
+  const invocation = parsePythonInvocation(tokens);
+  if (!invocation || invocation.kind === "script-file") return invocation;
+  if (invocation.kind === "module" && invocation.value === "pytest") {
+    return {
+      kind: "test",
+      runner: "Pytest",
+      targets: testPathArgs(invocation.args),
+    };
+  }
+  return {
+    kind: "runtime",
+    runtime: "Python",
+    action: invocation.kind,
+    targets: invocation.kind === "module" ? [invocation.value] : [],
+  };
+}
+
+function summarizeNodeCommand(
   tokens: string[],
 ): Extract<VisualCommandSummary, { kind: "runtime" }> | undefined {
-  const command = shellLauncherName(tokens[0] ?? "");
-  const runtime = command === "node" ? "Node" : "Python";
+  const runtime = "Node";
   if (tokens[1] === "-v" || tokens[1] === "--version") {
     return { kind: "runtime", runtime, action: "version", targets: [] };
   }
   if (tokens.includes("--help") || tokens.includes("-h")) {
     return { kind: "runtime", runtime, action: "help", targets: [] };
   }
-  const moduleIndex = tokens.indexOf("-m");
-  if (runtime === "Python" && moduleIndex >= 0 && tokens[moduleIndex + 1]) {
-    return {
-      kind: "runtime",
-      runtime,
-      action: "module",
-      targets: [tokens[moduleIndex + 1]!],
-    };
-  }
-  const evalIndex = tokens.findIndex(
-    (token) => token === "-p" || token === "-e" || token === "--eval" || token === "-c",
+  const evalOption = tokens.find(
+    (token) =>
+      token === "-p" || token === "-e" || token === "--eval" || token === "-c",
   );
-  if (
-    (runtime === "Node" && evalIndex >= 0 && tokens[evalIndex] !== "-c") ||
-    (runtime === "Python" && evalIndex >= 0 && tokens[evalIndex] === "-c")
-  ) {
+  if (evalOption && evalOption !== "-c") {
     return { kind: "runtime", runtime, action: "eval", targets: [] };
   }
-  if (runtime === "Node" && tokens[1] === "--check") {
+  if (tokens[1] === "--check") {
     return {
       kind: "runtime",
       runtime,
@@ -5368,16 +5404,6 @@ function summarizeTestCommand(
       runner: "Pytest",
       targets: testPathArgs(tokens.slice(pytestIndex + 1)),
     };
-  }
-  if (/^python(?:3(?:\.\d+)?)?$/.test(command)) {
-    const moduleIndex = tokens.findIndex((token) => token === "-m");
-    if (moduleIndex >= 0 && tokens[moduleIndex + 1] === "pytest") {
-      return {
-        kind: "test",
-        runner: "Pytest",
-        targets: testPathArgs(tokens.slice(moduleIndex + 2)),
-      };
-    }
   }
   return undefined;
 }
@@ -6647,20 +6673,21 @@ function summarizePipeRead(
 
 function summarizePipeSearch(
   command: string,
-): Extract<VisualCommandSummary, { kind: "search" }> | undefined {
+): VisualCommandSummary | undefined {
   const parts = splitShellPipeline(command);
   if (parts.length < 2) return undefined;
-  const left = shellTokens(parts[0]!);
+  const left = shellTokens(parts[0]!, undefined, true);
   if (isSearchCommandName(left[0])) {
-    const summary = summarizeSearch(left);
-    return summary?.kind === "search" ? summary : undefined;
+    return summarizeFileSearch(left) ?? summarizeSearch(left);
   }
   const searchIndex = parts.findIndex((part, index) => {
     if (index === 0) return false;
     return isSearchCommandName(shellTokens(part)[0]);
   });
   if (searchIndex < 1) return undefined;
-  const summary = summarizeSearch(shellTokens(parts[searchIndex]!));
+  const summary = summarizeSearch(
+    shellTokens(parts[searchIndex]!, undefined, true),
+  );
   if (summary?.kind !== "search") return undefined;
   const source = agentBrowserHelpSource(shellTokens(parts[0]!));
   if (!source) return undefined;
@@ -6692,7 +6719,11 @@ function isSearchCommandName(command: string | undefined): boolean {
   if (!command) return false;
   const name = shellLauncherName(command);
   return (
-    name === "rg" || name === "grep" || name === "egrep" || name === "fgrep"
+    name === "rg" ||
+    name === "ripgrep" ||
+    name === "grep" ||
+    name === "egrep" ||
+    name === "fgrep"
   );
 }
 
@@ -6777,6 +6808,7 @@ function splitShellPipeline(command: string): string[] {
   let start = 0;
   let quote: "'" | '"' | null = null;
   let escaped = false;
+  let parenDepth = 0;
   for (let i = 0; i < command.length; i += 1) {
     const ch = command[i]!;
     if (escaped) {
@@ -6795,7 +6827,10 @@ function splitShellPipeline(command: string): string[] {
       quote = ch;
       continue;
     }
-    if (ch === "|") {
+    if (ch === "(") parenDepth += 1;
+    else if (ch === ")" && parenDepth > 0) parenDepth -= 1;
+    if (parenDepth > 0) continue;
+    if (ch === "|" && command[i - 1] !== "|" && command[i + 1] !== "|") {
       const part = command.slice(start, i).trim();
       if (part) parts.push(part);
       start = i + 1;
@@ -8375,19 +8410,37 @@ function inlineScriptFromCommand(
 
   const tokens = shellTokens(command);
   if (tokens.length < 2) return undefined;
-  const runtimeIndex = tokens.findIndex((token) =>
-    /^(?:python3?|node|bun|deno|swift|ruby|perl)$/.test(
-      token.split("/").pop() ?? token,
-    ),
-  );
+  const runtimeIndex = tokens.findIndex((token) => {
+    const name = shellLauncherName(token);
+    return (
+      isPythonRuntime(name) || /^(?:node|bun|deno|swift|ruby|perl)$/.test(name)
+    );
+  });
   if (runtimeIndex < 0) return undefined;
   if (
     wholeCommandOnly &&
     (runtimeIndex !== 0 || splitShellCommandChain(command).length > 1)
   )
     return undefined;
-  const runtime =
-    tokens[runtimeIndex]!.split("/").pop() ?? tokens[runtimeIndex]!;
+  const runtime = shellLauncherName(tokens[runtimeIndex]!);
+  if (isPythonRuntime(runtime)) {
+    if (runtimeIndex !== 0) {
+      const parts = splitShellCommandChain(command);
+      if (parts.length < 2) return undefined;
+      for (const part of parts) {
+        const script = inlineScriptFromCommand(
+          normalizeLaunchedCommand(part).command,
+          true,
+        );
+        if (script) return script;
+      }
+      return undefined;
+    }
+    const invocation = parsePythonInvocation(tokens);
+    return invocation?.kind === "eval"
+      ? inlineScriptDisplay("python", invocation.value)
+      : undefined;
+  }
   for (let i = runtimeIndex + 1; i < tokens.length; i += 1) {
     const token = tokens[i]!;
     if (

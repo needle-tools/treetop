@@ -4219,6 +4219,101 @@ describe("visual tool payload display helpers", () => {
     ).toEqual(["logs/storm.log"]);
   });
 
+  it("keeps standalone environment commands separate at shell boundaries", () => {
+    for (const command of [
+      "env\nrg --files src",
+      "env -u NAME; rg --files src",
+    ]) {
+      expect(nicifyCommand(command)).toMatchObject({
+        text: expect.stringMatching(/^env.* · Read directory src$/),
+        env: [],
+      });
+    }
+    for (const command of ["env -u NAME | tail -5", "env -u NAME 2> env.log"]) {
+      expect(nicifyCommand(command)).toMatchObject({
+        env: [],
+        unnicifiedParts: [command],
+      });
+    }
+    expect(
+      nicifyCommand(["env -u NAME \\", "  rg --files src"].join("\n")),
+    ).toMatchObject({
+      text: "Read directory src",
+      env: [{ name: "NAME", value: "", unset: true }],
+    });
+  });
+
+  it("uses the Python invocation mode before interpreting its arguments", () => {
+    const script = {
+      type: "tool_use" as const,
+      toolName: "exec_command",
+      toolInput: { cmd: "python3 bin/render -c config.yml --help" },
+    };
+    expect(visualToolInlineScript(script)).toBeUndefined();
+    expect(visualToolPreviewText(script)).toBe(
+      "Run Python script render -c config.yml --help",
+    );
+    expect(nicifyCommand("python3 -Im render --help").summaries).toEqual([
+      {
+        kind: "runtime",
+        runtime: "Python",
+        action: "module",
+        targets: ["render"],
+      },
+    ]);
+    expect(
+      nicifyCommand("python3 -Im pytest tests/test_render.py").kinds,
+    ).toEqual(["test"]);
+    expect(nicifyCommand("python3.12 -Ic'print(42)'").inlineScript).toMatchObject(
+      {
+        language: "python",
+        code: "print(42)",
+      },
+    );
+    expect(nicifyCommand("python3 -V").text).toBe("Check Python version");
+    expect(nicifyCommand("python3 -v").text).toBe("");
+    expect(nicifyCommand("python3 - --help").summaries).toEqual([]);
+    expect(
+      nicifyCommand("printf '%s' python3 -Ic'print(42)'").inlineScript,
+    ).toBeUndefined();
+    expect(
+      visualToolInlineScript({
+        ...script,
+        toolInput: { cmd: "git status && python3 -c 'print(42)'" },
+      }),
+    ).toMatchObject({ language: "python", code: "print(42)" });
+  });
+
+  it("keeps file listing, fallback searches and redirections distinct", () => {
+    for (const command of [
+      "rg --files src | head -5",
+      "git status && rg --files src | head -5",
+    ]) {
+      expect(nicifyCommand(command).summaries.at(-1)).toEqual({
+        kind: "find",
+        root: "src",
+        patterns: [],
+      });
+    }
+    expect(nicifyCommand("rg -n key a.txt || rg -n key b.txt").summaries).toEqual(
+      [
+        { kind: "search", pattern: "key", paths: ["a.txt"] },
+        { kind: "search", pattern: "key", paths: ["b.txt"] },
+      ],
+    );
+    expect(nicifyCommand("rg 'a|b' source.log > result.log").summaries).toEqual([
+      { kind: "search", pattern: "a|b", paths: ["source.log"] },
+    ]);
+    expect(
+      nicifyCommand(
+        "rg key $(printf a || printf b) | tail -3 || rg key fallback.log",
+      ).summaries,
+    ).toEqual([
+      { kind: "search", pattern: "key", paths: ["$(printf a || printf b)"] },
+      { kind: "search", pattern: "key", paths: ["fallback.log"] },
+    ]);
+  });
+
   it("does not interpret shell positional arguments as additional commands", () => {
     expect(nicifyCommand(`zsh -lc 'git status --short' 'name && git diff --stat'`)).toMatchObject({
       text: "Check git status", summaries: [{ kind: "git" }], fullyNicified: true,

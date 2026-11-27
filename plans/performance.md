@@ -1788,6 +1788,12 @@ ENV popover retains unset operations, Python script previews recognize the
 interpreter's first file argument without relying on a filename suffix, and
 each command segment can use the existing pipeline summaries.
 
+Environment-only commands keep their own shell boundaries. Python preview,
+test, and inline-code labels use the same interpreter mode, so arguments
+belonging to a script or module are preserved. Search previews distinguish
+file enumeration and fallback commands from text search and redirected
+output, including inside a larger command chain.
+
 Detected-link interactions share destination resolution for hover hints, primary
 anchor navigation, and Open Link / Copy Link context actions. File destinations
 resolve against the session directory and keep the owning daemon, including

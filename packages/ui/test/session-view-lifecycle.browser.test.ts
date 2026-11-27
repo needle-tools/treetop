@@ -741,7 +741,7 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
     try {
       const command = [
         'native="$HOME/local"',
-        'env -u PXR_PLUGINPATH_NAME PYTHONPATH="$native/lib/python" python3 "$native/bin/usdrecord" scene.usda > storm.log 2>&1',
+        'env -u PXR_PLUGINPATH_NAME PYTHONPATH="$native/lib/python" python3 "$native/bin/usdrecord" scene.usda -c render.ini > storm.log 2>&1',
       ].join("\n");
       const receivedAt = new Date().toISOString();
       emitCodexEvents([
@@ -771,7 +771,7 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
         },
       ]);
       const script = page.locator(".work-tool-preview").filter({
-        hasText: "Run Python script $native/bin/usdrecord scene.usda",
+        hasText: "Run Python script $native/bin/usdrecord scene.usda -c render.ini",
       });
       await script.waitFor({ timeout: 3000 });
       const env = page.getByRole("button", {
