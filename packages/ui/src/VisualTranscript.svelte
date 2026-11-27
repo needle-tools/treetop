@@ -307,7 +307,6 @@
   let openWorkActionGroupKeys = new Set<string>();
   let closedWorkActionGroupKeys = new Set<string>();
   let openWorkArtifactKeys = new Set<string>();
-  let closedWorkArtifactKeys = new Set<string>();
 
   const MEDIA_IMAGE_ROOT_MARGIN = "300px 0px";
 
@@ -1734,24 +1733,14 @@
     restoreDetailsScrollAnchor();
   }
 
-  function workArtifactsOpen(workKey: string, artifactCount: number): boolean {
-    if (closedWorkArtifactKeys.has(workKey)) return false;
-    return openWorkArtifactKeys.has(workKey) || artifactCount <= 6;
-  }
-
   function onWorkArtifactsToggle(event: Event, workKey: string): void {
     const details = event.currentTarget as HTMLDetailsElement | null;
     if (!details) return;
-    if (details.open) {
-      const nextClosed = new Set(closedWorkArtifactKeys);
-      nextClosed.delete(workKey);
-      closedWorkArtifactKeys = nextClosed;
-      openWorkArtifactKeys = new Set([...openWorkArtifactKeys, workKey]);
-    } else {
-      const nextOpen = new Set(openWorkArtifactKeys);
-      nextOpen.delete(workKey);
-      openWorkArtifactKeys = nextOpen;
-      closedWorkArtifactKeys = new Set([...closedWorkArtifactKeys, workKey]);
+    if (details.open !== openWorkArtifactKeys.has(workKey)) {
+      const keys = new Set(openWorkArtifactKeys);
+      if (details.open) keys.add(workKey);
+      else keys.delete(workKey);
+      openWorkArtifactKeys = keys;
     }
     restoreDetailsScrollAnchor();
   }
@@ -3893,12 +3882,10 @@
                   {/if}
                 </div>
                 {#if workOverview.artifacts.length > 0}
+                  {@const artifactsOpen = openWorkArtifactKeys.has(workKey)}
                   <details
                     class="work-artifacts"
-                    open={workArtifactsOpen(
-                      workKey,
-                      workOverview.artifacts.length,
-                    )}
+                    open={artifactsOpen}
                     use:preserveDetailsToggleScroll
                     on:toggle={(event) => onWorkArtifactsToggle(event, workKey)}
                   >
@@ -3906,14 +3893,17 @@
                       on:click|capture={(event) =>
                         captureDetailsScrollAnchor(event.currentTarget)}
                     >
+                      <span class="work-detail-toggle-caret" aria-hidden="true">▸</span>
                       Artifacts {workOverview.artifacts.length}
                     </summary>
-                    <SparseArtifactTree
-                      artifacts={workOverview.artifacts}
-                      worktreePath={sessionCwd}
-                      {daemonId}
-                      onOpenPath={openWorkArtifact}
-                    />
+                    {#if artifactsOpen}
+                      <SparseArtifactTree
+                        artifacts={workOverview.artifacts}
+                        worktreePath={sessionCwd}
+                        {daemonId}
+                        onOpenPath={openWorkArtifact}
+                      />
+                    {/if}
                   </details>
                 {/if}
                 <div
@@ -3923,14 +3913,13 @@
                   <button
                     type="button"
                     class="work-detail-toggle"
+                    aria-expanded={workDetailOpen}
                     on:click={(event) => {
                       captureDetailsScrollAnchor(event.currentTarget);
                       toggleWorkDetail(workKey);
                     }}
                   >
-                    <span class="work-detail-toggle-caret" aria-hidden="true">
-                      {workDetailOpen ? "▾" : "▸"}
-                    </span>
+                    <span class="work-detail-toggle-caret" aria-hidden="true">▸</span>
                     {#if workDetailOpen}
                       Showing all {visibleWorkEntries.length}
                       {visibleWorkEntries.length === 1 ? "step" : "steps"}
@@ -4818,33 +4807,38 @@
   }
   .work-artifacts > summary,
   .work-detail-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
     width: fit-content;
     max-width: 100%;
+    padding: 0.08rem 0.22rem;
+    border-radius: 999px;
     color: var(--text-muted);
     font: inherit;
     font-size: 0.74rem;
     line-height: 1.25;
+    cursor: pointer;
   }
   .work-artifacts > summary {
-    padding: 0.08rem 0.22rem;
-    border-radius: 999px;
-    cursor: pointer;
+    list-style: none;
+  }
+  .work-artifacts > summary::-webkit-details-marker {
+    display: none;
   }
   .work-detail-toggle {
     border: 0;
-    display: inline-flex;
-    align-items: center;
-    gap: 0.25rem;
     background: transparent;
-    padding: 0.08rem 0.22rem;
-    border-radius: 999px;
-    cursor: pointer;
   }
   .work-detail-toggle-caret {
     width: 0.75em;
     flex: 0 0 auto;
     color: inherit;
     text-align: center;
+  }
+  .work-artifacts[open] > summary .work-detail-toggle-caret,
+  .work-detail-toggle[aria-expanded="true"] .work-detail-toggle-caret {
+    transform: rotate(90deg);
   }
   .work-detail-list {
     display: grid;

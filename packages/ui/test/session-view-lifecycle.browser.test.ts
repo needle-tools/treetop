@@ -736,6 +736,62 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
     } finally { await currentPage.close(); }
   }, 30000);
 
+  test("starts Artifacts collapsed and uses the timeline disclosure indicator", async () => {
+    usageHistoryItems = [
+      {
+        id: "disclosure-artifact",
+        type: "commandExecution",
+        command: "cat docs/guide.md",
+        status: "completed",
+        aggregatedOutput: "Guide contents",
+      },
+    ];
+    let page: Page | undefined;
+    try {
+      page = await openHarness();
+      const round = page.locator(".work-foldout").last();
+      if ((await round.getAttribute("open")) === null) {
+        await round.locator(":scope > summary").press("Enter");
+      }
+      const artifacts = round.locator(".work-artifacts");
+      const summary = artifacts.locator(":scope > summary");
+      const tree = artifacts.locator(".sparse-artifact-tree");
+      const timeline = round.locator(".work-detail-toggle");
+      await summary.waitFor({ timeout: 3000 });
+      assert.equal(
+        await summary.innerText().then((text) => text.replace(/^[▸▾]\s*/, "")),
+        "Artifacts 1",
+      );
+      assert.equal(await artifacts.getAttribute("open"), null);
+      assert.equal(await tree.count(), 0);
+      const indicator = (control: typeof summary) =>
+        control.locator(":scope > [aria-hidden=true]").evaluate((el) => {
+          const style = getComputedStyle(el);
+          return {
+            glyph: el.textContent?.trim(),
+            width: style.width,
+            transform: style.transform,
+          };
+        });
+      const collapsed = await indicator(timeline);
+      assert.deepEqual(await indicator(summary), collapsed);
+      await summary.press("Enter");
+      await tree
+        .getByText("guide.md", { exact: true })
+        .waitFor({ timeout: 3000 });
+      await timeline.press("Enter");
+      assert.notDeepEqual(await indicator(timeline), collapsed);
+      assert.deepEqual(await indicator(summary), await indicator(timeline));
+      await summary.press("Enter");
+      await tree.waitFor({ state: "detached", timeout: 3000 });
+      assert.equal(await artifacts.getAttribute("open"), null);
+      assert.deepEqual(await indicator(summary), collapsed);
+    } finally {
+      usageHistoryItems = [];
+      await page?.close();
+    }
+  }, 30000);
+
   test("live tool rows show an extensionless Python script and all its environment operations", async () => {
     const page = await openHarness();
     try {
@@ -4409,7 +4465,7 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
         (await group.getAttribute("open") !== null) ===
         (await group.locator(":scope > .work-action-group-entries").count() > 0),
         "Action group did not settle after expanding work steps");
-      if (await group.getAttribute("open") === null) await group.locator(":scope > summary").click();
+      if (await group.getAttribute("open") === null) await group.locator(":scope > summary").press("Enter");
       await group.locator(":scope > .work-action-group-entries").waitFor();
       await currentPage.locator(".work-file-edit-preview .work-preview-path").last().hover({ timeout: 5000 });
       await currentPage.locator(".visual-preview-diff-tooltip .line.remove").filter({ hasText: "-old instructions" }).waitFor();
