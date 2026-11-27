@@ -1782,6 +1782,12 @@ uses the existing heredoc ranges to avoid interpreting input code as shell
 syntax. Real content sources such as `/proc/self/status`, `/dev/shm` files and
 ordinary `dev/` directories remain represented.
 
+Command previews normalize consecutive environment wrappers before selecting a
+runtime summary, including an `env` invocation after shell assignments. The
+ENV popover retains unset operations, Python script previews recognize the
+interpreter's first file argument without relying on a filename suffix, and
+each command segment can use the existing pipeline summaries.
+
 Detected-link interactions share destination resolution for hover hints, primary
 anchor navigation, and Open Link / Copy Link context actions. File destinations
 resolve against the session directory and keep the owning daemon, including

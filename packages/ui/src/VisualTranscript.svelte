@@ -87,6 +87,7 @@
     type VisualPlanItem,
     type VisualMarkerKind,
     type VisualSubagentMeta,
+    type VisualToolEnvAssignment,
     type VisualToolResultBadge,
     type VisualToolPreviewContext,
     type VisualTranscriptItem,
@@ -417,7 +418,7 @@
   interface ToolKeyValuePopoverState {
     summary: string;
     tooltip: string;
-    items: { name: string; value: string }[];
+    items: VisualToolEnvAssignment[];
     left: number;
     top?: number;
     bottom?: number;
@@ -493,7 +494,7 @@
     event: MouseEvent | FocusEvent,
     summary: string,
     tooltip: string,
-    items: { name: string; value: string }[],
+    items: VisualToolEnvAssignment[],
   ): void {
     if (items.length === 0 || typeof window === "undefined") return;
     const target =
@@ -2192,7 +2193,7 @@
 {#snippet renderToolKeyValueBadges(
   summary: string,
   tooltip: string,
-  items: { name: string; value: string }[],
+  items: VisualToolEnvAssignment[],
   ariaPrefix: string,
 )}
   {#if items.length > 0}
@@ -4154,10 +4155,13 @@
   >
     <div class="tool-env-popover-title">{toolKeyValuePopover.summary}</div>
     <div class="tool-env-popover-list">
-      {#each toolKeyValuePopover.items as item (`${item.name}=${item.value}`)}
-        <span class="tool-env-badge" title={`${item.name}=${item.value}`}>
+      {#each toolKeyValuePopover.items as item}
+        <span
+          class="tool-env-badge"
+          title={item.unset ? `unset ${item.name}` : `${item.name}=${item.value}`}
+        >
           <span class="tool-env-key">{item.name}</span>
-          <span class="tool-env-value">{item.value}</span>
+          <span class="tool-env-value">{item.unset ? "Unset" : item.value}</span>
         </span>
       {/each}
     </div>

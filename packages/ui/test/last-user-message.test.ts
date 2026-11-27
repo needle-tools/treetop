@@ -4139,6 +4139,86 @@ describe("visual tool payload display helpers", () => {
     }
   });
 
+  it("shows nested environment operations in one tooltip and displays the Python script", () => {
+    const command = [
+      'native="$HOME/local"',
+      'fixture="$PWD/scene.usda"',
+      'env -u PXR_PLUGINPATH_NAME PYTHONPATH="$native/lib/python" TF_DEBUG=PLUG_LOAD /usr/local/bin/python3 "$native/bin/usdrecord" --frames 1,24 "$fixture" > storm.log 2>&1',
+    ].join("\n");
+    const block = {
+      type: "tool_use" as const,
+      toolName: "exec_command",
+      toolInput: { cmd: `/bin/zsh -lc '${command}'` },
+    };
+    expect(visualToolEnvTooltipText(block)).toBe(
+      [
+        "native=$HOME/local",
+        "fixture=$PWD/scene.usda",
+        "unset PXR_PLUGINPATH_NAME",
+        "PYTHONPATH=$native/lib/python",
+        "TF_DEBUG=PLUG_LOAD",
+      ].join("\n"),
+    );
+    expect(visualToolPreviewText(block)).toBe(
+      "Run Python script $native/bin/usdrecord --frames 1,24 $fixture",
+    );
+    expect(visualToolExecutionLayers(block)).toEqual([
+      { kind: "shell", label: "Zsh" },
+      { kind: "runtime", label: "Python" },
+    ]);
+  });
+
+  it("unwraps consecutive env wrappers even for an unknown executable", () => {
+    const block = {
+      type: "tool_use" as const,
+      toolName: "exec_command",
+      toolInput: { cmd: "env -u OUTER env -u INNER CUSTOM=1 unknown-tool arg" },
+    };
+    expect(visualToolEnvTooltipText(block)).toBe(
+      "unset OUTER\nunset INNER\nCUSTOM=1",
+    );
+    expect(visualToolPreviewText(block)).toBe("unknown-tool arg");
+  });
+
+  it("uses the first Python file argument as the script even without a suffix", () => {
+    expect(
+      nicifyCommand("python3 -X utf8 bin/render --asset scene.py").summaries,
+    ).toEqual([
+      {
+        kind: "script-file",
+        language: "Python",
+        script: "bin/render",
+        args: ["--asset", "scene.py"],
+      },
+    ]);
+    expect(nicifyCommand("python3 - < input.py").summaries).toEqual([]);
+    expect(
+      nicifyCommand("git status && python3 -m compileall src").kinds,
+    ).toEqual(["git", "runtime"]);
+    expect(nicifyCommand("python3 bin/render --help").summaries).toEqual([
+      {
+        kind: "script-file",
+        language: "Python",
+        script: "bin/render",
+        args: ["--help"],
+      },
+    ]);
+  });
+
+  it("keeps pipeline stages out of search targets in a command chain", () => {
+    const search = "rg -n 'Renderer plugin|error' logs/storm.log | tail -30";
+    const command = nicifyCommand(`${search}\ngit status --short`);
+    expect(command.summaries[0]).toEqual(nicifyCommand(search).summaries[0]);
+    expect(command.text).toBe(
+      'Search storm.log for "Renderer plugin|error" · Check git status',
+    );
+    expect(
+      command.parts
+        .filter((part) => part.kind === "path")
+        .map((part) => part.path),
+    ).toEqual(["logs/storm.log"]);
+  });
+
   it("does not interpret shell positional arguments as additional commands", () => {
     expect(nicifyCommand(`zsh -lc 'git status --short' 'name && git diff --stat'`)).toMatchObject({
       text: "Check git status", summaries: [{ kind: "git" }], fullyNicified: true,

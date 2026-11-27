@@ -736,6 +736,63 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
     } finally { await currentPage.close(); }
   }, 30000);
 
+  test("live tool rows show an extensionless Python script and all its environment operations", async () => {
+    const page = await openHarness();
+    try {
+      const command = [
+        'native="$HOME/local"',
+        'env -u PXR_PLUGINPATH_NAME PYTHONPATH="$native/lib/python" python3 "$native/bin/usdrecord" scene.usda > storm.log 2>&1',
+      ].join("\n");
+      const receivedAt = new Date().toISOString();
+      emitCodexEvents([
+        {
+          kind: "notification",
+          method: "turn/started",
+          threadId,
+          turnId: latestTurnId,
+          receivedAt,
+          params: { turn: { id: latestTurnId } },
+        },
+        {
+          kind: "notification",
+          method: "item/completed",
+          threadId,
+          turnId: latestTurnId,
+          receivedAt,
+          params: {
+            item: {
+              id: "nested-environment-render",
+              type: "commandExecution",
+              command: `/bin/zsh -lc '${command}'`,
+              status: "completed",
+              aggregatedOutput: "",
+            },
+          },
+        },
+      ]);
+      const script = page.locator(".work-tool-preview").filter({
+        hasText: "Run Python script $native/bin/usdrecord scene.usda",
+      });
+      await script.waitFor({ timeout: 3000 });
+      const env = page.getByRole("button", {
+        name: /Environment adjustments:.*PXR_PLUGINPATH_NAME/s,
+      });
+      await env.focus();
+      const popover = page
+        .getByRole("tooltip")
+        .filter({ hasText: "PXR_PLUGINPATH_NAME" });
+      await popover
+        .getByTitle("unset PXR_PLUGINPATH_NAME")
+        .getByText("Unset", { exact: true })
+        .waitFor({ timeout: 3000 });
+      await popover
+        .getByTitle("PYTHONPATH=$native/lib/python")
+        .waitFor({ timeout: 3000 });
+    } finally {
+      await page.close();
+    }
+  }, 30000);
+
   test("Markdown web links expose their destination and retain link actions alongside selected text", async () => {
     const currentPage = await openHarness();
     try {

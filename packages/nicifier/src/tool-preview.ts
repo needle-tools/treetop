@@ -3199,7 +3199,8 @@ function visualCommandPreview(
   const summaryPairs = normalizedParts.map((part) => ({
     part,
     summary: applyRemoteContextCwdToSummary(
-      summarizeShellCommand(part),
+      (part.includes("|") ? summarizePipeCommand(part) : undefined) ??
+        summarizeShellCommand(part),
       remoteContextCwd,
     ),
   }));
@@ -3253,7 +3254,7 @@ function visualCommandPreview(
       parts: [],
       launcher: normalized.launcher,
       remoteHost: normalized.remoteHost,
-      env: normalized.env,
+      env,
       summaries: [],
     };
   }
@@ -3338,7 +3339,7 @@ function visualCommandPreview(
       parts,
       launcher: normalized.launcher,
       remoteHost: normalized.remoteHost,
-      env: normalized.env,
+      env,
       summaries,
     };
   }
@@ -3515,7 +3516,8 @@ function normalizeLaunchedCommand(command: string): {
   for (let i = 0; i < 8; i += 1) {
     current = stripOuterShellGroup(current);
     const setup = stripInlineEnvAssignments(current);
-    if (setup.command !== current || setup.env.length > 0) {
+    const hadSetup = setup.command !== current;
+    if (hadSetup) {
       env.push(...setup.env);
       current = setup.command.trim();
     }
@@ -3547,6 +3549,8 @@ function normalizeLaunchedCommand(command: string): {
       unwrappedDockerPayload(tokens) ??
       unwrappedWslPayload(tokens, current);
     if (!unwrapped) {
+      // Stripping one prefix can expose another env invocation.
+      if (hadSetup && shell === "env") continue;
       return {
         command: current,
         launcher,
@@ -4554,11 +4558,13 @@ function summarizeShellCommand(
   if (systemProbe) return systemProbe;
   const systemInfo = summarizeSystemInfo(tokens);
   if (systemInfo) return systemInfo;
-  if (lowerName === "node" || /^python(?:3(?:\.\d+)?)?$/.test(lowerName)) {
+  const scriptFile = summarizeDirectScriptCommand(tokens);
+  const python = /^python(?:3(?:\.\d+)?)?$/.test(lowerName);
+  if (python && scriptFile) return scriptFile;
+  if (lowerName === "node" || python) {
     const runtime = summarizeRuntimeCommand(tokens);
     if (runtime) return runtime;
   }
-  const scriptFile = directScriptCommand(command);
   if (scriptFile) return scriptFile;
   if (lowerName === "git") return summarizeGit(tokens);
   if (lowerName === "npm" || lowerName === "npx")

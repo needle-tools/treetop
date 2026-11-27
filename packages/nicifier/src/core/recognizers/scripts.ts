@@ -6,23 +6,36 @@ export function summarizeDirectScriptCommand(
 ): Extract<VisualCommandSummary, { kind: "script-file" }> | undefined {
   if (tokens.length < 2) return undefined;
   const runtimeIndex = tokens.findIndex((token) =>
-    /^(?:python3?|node|bun|deno|swift|ruby|perl|bash|dash|fish|ksh|sh|zsh)$/.test(
+    /^(?:python(?:3(?:\.\d+)?)?|node|bun|deno|swift|ruby|perl|bash|dash|fish|ksh|sh|zsh)$/.test(
       lowerCommandName(token),
     ),
   );
   if (runtimeIndex < 0) return undefined;
   const runtime = lowerCommandName(tokens[runtimeIndex]);
+  const python = runtimeIndex === 0 && runtime.startsWith("python");
+  let positionalOnly = false;
   for (let index = runtimeIndex + 1; index < tokens.length; index += 1) {
     const token = tokens[index]!;
-    if (token === "-c" || token === "-e" || token === "--eval")
+    if (python && (token === "-" || isShellBoundaryToken(token)))
       return undefined;
-    if (token === "-m") return undefined;
-    if (optionTakesValue(runtime, token)) {
-      index += 1;
-      continue;
+    if (!positionalOnly) {
+      if (
+        token === "-c" ||
+        token === "-e" ||
+        token === "--eval" ||
+        token === "-m"
+      )
+        return undefined;
+      if (python && /^(-[cm]|-[hV]$|--(?:help|version))/.test(token))
+        return undefined;
+      if (optionTakesValue(runtime, token)) {
+        index += 1;
+        continue;
+      }
+      if (python && token === "--") positionalOnly = true;
+      if (token.startsWith("-")) continue;
     }
-    if (token.startsWith("-")) continue;
-    if (!looksLikeScriptPath(token)) continue;
+    if (!python && !looksLikeScriptPath(token)) continue;
     const remaining = tokens.slice(index + 1);
     const boundary = remaining.findIndex(isShellBoundaryToken);
     return {
