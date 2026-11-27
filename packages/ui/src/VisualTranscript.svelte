@@ -5466,6 +5466,14 @@
       "Liberation Mono", "Courier New", monospace;
     font-size: 0.7rem;
   }
+  .work-tool-preview a {
+    color: inherit;
+    text-underline-offset: 0.12em;
+  }
+  .work-tool-preview a:hover,
+  .work-tool-preview a:focus-visible {
+    color: var(--text-1);
+  }
   .messages :global(.work-preview-path) {
     display: inline;
     max-width: 100%;

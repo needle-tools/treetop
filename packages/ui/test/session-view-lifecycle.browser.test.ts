@@ -854,7 +854,7 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
         bounds.right <= bounds.width && bounds.bottom <= bounds.height,
         "Link actions overflow the viewport",
       );
-      const resourceUrl = "https://example.test/status.json";
+      const resourceUrl = "http://localhost:5173/";
       emitCodexEvents([
         {
           kind: "notification",
@@ -878,6 +878,15 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       );
       await resourceLink.waitFor({ timeout: 3000 });
       assert.equal(await resourceLink.getAttribute("title"), resourceUrl);
+      const previewColors = await resourceLink.evaluate((el) => ({
+        link: getComputedStyle(el).color,
+        text: getComputedStyle(el.parentElement!).color,
+      }));
+      assert.equal(
+        previewColors.link,
+        previewColors.text,
+        "Tool links should use the tool summary's text color",
+      );
       await resourceLink.click({ button: "right" });
       await menu.getByRole("menuitem", { name: "Copy Link", exact: true }).click();
       assert.equal(
