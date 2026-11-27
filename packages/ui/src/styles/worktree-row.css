@@ -379,11 +379,6 @@ button.branch-button:hover {
   stroke-linejoin: round;
   opacity: 0.7;
 }
-.branch-caret {
-  font-size: 0.65rem;
-  opacity: 0.7;
-  line-height: 1;
-}
 .branch-anchor {
   position: relative;
   display: inline-flex;
@@ -1478,14 +1473,6 @@ button.branch-button:hover {
 .chevron:hover {
   background: var(--surface-2);
   color: var(--text-2);
-}
-.chevron .arrow {
-  display: inline-block;
-  line-height: 1;
-  transition: transform 0.15s ease-out;
-}
-.chevron.open .arrow {
-  transform: rotate(90deg);
 }
 
 /* ------------------------------------------------------------------

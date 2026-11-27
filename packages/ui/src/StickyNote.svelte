@@ -60,6 +60,7 @@
 </script>
 
 <script lang="ts">
+  import ChevronIcon from "./ChevronIcon.svelte";
   /**
    * A single floating sticky note. Paper-y, slightly rotated, draggable,
    * inline editable. Position is held by the parent (StickyNotesLayer)
@@ -3323,15 +3324,19 @@
                 class="attachment-media-nav"
                 aria-label="Previous attachment"
                 title="Previous attachment"
-                on:click={() => openAttachmentByStep(-1)}>‹</button
+                on:click={() => openAttachmentByStep(-1)}
               >
+                <ChevronIcon kind="navigation" direction="left" />
+              </button>
               <button
                 type="button"
                 class="attachment-media-nav"
                 aria-label="Next attachment"
                 title="Next attachment"
-                on:click={() => openAttachmentByStep(1)}>›</button
+                on:click={() => openAttachmentByStep(1)}
               >
+                <ChevronIcon kind="navigation" />
+              </button>
             {/if}
             <span class="attachment-media-count">
               {openIndex + 1} / {attachmentParts.length}

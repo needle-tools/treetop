@@ -511,7 +511,7 @@
                           if (v) onMute(row.peer.id, Number(v));
                         }}
                       >
-                        <option value="">Mute ▾</option>
+                        <option value="">Mute</option>
                         <option value="15">15 min</option>
                         <option value="60">1 hour</option>
                         <option value="1440">24 hours</option>
@@ -549,7 +549,7 @@
                           if (v) onMute(row.peer.id, Number(v));
                         }}
                       >
-                        <option value="">Mute ▾</option>
+                        <option value="">Mute</option>
                         <option value="15">15 min</option>
                         <option value="60">1 hour</option>
                         <option value="1440">24 hours</option>

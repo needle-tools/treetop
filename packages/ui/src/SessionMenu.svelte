@@ -76,6 +76,7 @@
 </script>
 
 <script lang="ts">
+  import ChevronIcon from "./ChevronIcon.svelte";
   import { onMount, onDestroy } from "svelte";
   import Popover from "./Popover.svelte";
   import { writeBrowserClipboard } from "./clipboard-write";
@@ -262,7 +263,7 @@
                   </span>
                 {/if}
                 {#if item.kind === "submenu"}
-                  <span class="chevron" aria-hidden="true">▸</span>
+                  <span class="submenu-indicator"><ChevronIcon kind="navigation" size={14} /></span>
                 {/if}
               {/if}
             </button>
@@ -464,9 +465,8 @@
     color: var(--status-clean);
     flex: 0 0 auto;
   }
-  .menu-item .chevron {
+  .menu-item .submenu-indicator {
     flex: 0 0 auto;
-    font-size: 0.7rem;
     color: var(--text-muted);
     margin-left: auto;
   }

@@ -6,6 +6,7 @@
 </script>
 
 <script lang="ts">
+  import ChevronIcon from "./ChevronIcon.svelte";
   import { onDestroy, tick } from "svelte";
   import { flip } from "svelte/animate";
   import { scale } from "svelte/transition";
@@ -2631,6 +2632,7 @@
     class:work-step-detail={placement === "work"}
   >
     <summary>
+      <ChevronIcon />
       <span class="context-update-heading">
         <span class="tag-label">{contextUpdateLabel(block)}</span>
         <span class="context-update-meta">{contextUpdateMeta(block)}</span>
@@ -3659,6 +3661,7 @@
                                             event.currentTarget,
                                           )}
                                       >
+                                        <ChevronIcon />
                                         Raw tool input/output
                                       </summary>
                                       {#if displayEntry.pairedToolUse}
@@ -3737,6 +3740,7 @@
     <li class="msg role-system" data-visual-scroll-anchor={`parent-task:${parentTask.id}`} aria-label="Parent task">
       <details class="context-update block sys-reminder" open>
         <summary>
+          <ChevronIcon />
           <span class="context-update-heading">
             <span class="tag-label">Task from parent</span>
             <span class="context-update-meta">{visualSubagentLabel(parentTask)}</span>
@@ -3893,7 +3897,7 @@
                       on:click|capture={(event) =>
                         captureDetailsScrollAnchor(event.currentTarget)}
                     >
-                      <span class="work-detail-toggle-caret" aria-hidden="true">▸</span>
+                      <ChevronIcon />
                       Artifacts {workOverview.artifacts.length}
                     </summary>
                     {#if artifactsOpen}
@@ -3919,7 +3923,7 @@
                       toggleWorkDetail(workKey);
                     }}
                   >
-                    <span class="work-detail-toggle-caret" aria-hidden="true">▸</span>
+                    <ChevronIcon direction={workDetailOpen ? "down" : "right"} />
                     {#if workDetailOpen}
                       Showing all {visibleWorkEntries.length}
                       {visibleWorkEntries.length === 1 ? "step" : "steps"}
@@ -4184,15 +4188,19 @@
             class="attachment-media-nav"
             aria-label="Previous image"
             title="Previous image"
-            on:click={() => openMediaByStep(-1)}>‹</button
+            on:click={() => openMediaByStep(-1)}
           >
+            <ChevronIcon kind="navigation" direction="left" />
+          </button>
           <button
             type="button"
             class="attachment-media-nav"
             aria-label="Next image"
             title="Next image"
-            on:click={() => openMediaByStep(1)}>›</button
+            on:click={() => openMediaByStep(1)}
           >
+            <ChevronIcon kind="navigation" />
+          </button>
           <span class="attachment-media-count">
             {openMediaIndex + 1} / {openMediaBlocks.length}
           </span>
@@ -4829,16 +4837,6 @@
   .work-detail-toggle {
     border: 0;
     background: transparent;
-  }
-  .work-detail-toggle-caret {
-    width: 0.75em;
-    flex: 0 0 auto;
-    color: inherit;
-    text-align: center;
-  }
-  .work-artifacts[open] > summary .work-detail-toggle-caret,
-  .work-detail-toggle[aria-expanded="true"] .work-detail-toggle-caret {
-    transform: rotate(90deg);
   }
   .work-detail-list {
     display: grid;
@@ -5606,17 +5604,6 @@
   .work-raw-tool-details > summary::-webkit-details-marker {
     display: none;
   }
-  .work-raw-tool-details > summary::before {
-    content: "▸";
-    display: inline-block;
-    flex: 0 0 auto;
-    color: var(--text-faint);
-    line-height: 1;
-    transition: transform 0.15s ease-out;
-  }
-  .work-raw-tool-details[open] > summary::before {
-    transform: rotate(90deg);
-  }
   .work-file-add,
   .work-file-del {
     flex: 0 0 auto;
@@ -6121,15 +6108,6 @@
   }
   .context-update > summary::-webkit-details-marker {
     display: none;
-  }
-  .context-update > summary::before {
-    content: "▸";
-    flex: 0 0 auto;
-    width: 0.7rem;
-    color: var(--text-faint);
-  }
-  .context-update[open] > summary::before {
-    content: "▾";
   }
   .context-update-heading {
     display: flex;

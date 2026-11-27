@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ChevronIcon from "./ChevronIcon.svelte";
   import { applySessionInput } from "./mcp-session-input";
   export let onInitialLoad: () => void = () => {};
   import BackgroundSessions from "./BackgroundSessions.svelte";
@@ -10556,7 +10557,7 @@
                 on:click|stopPropagation={() =>
                   toggleRowFolded(row.key, wt?.path)}
               >
-                <span class="arrow">▸</span>
+                <ChevronIcon direction={!rowFolded[row.key] ? "down" : "right"} />
               </button>
               <!-- Clicking the chip opens an edit popover (name + accent
                  colour + a "Reorder repos…" entry point). The colour
@@ -10718,8 +10719,7 @@
                           d="M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 9c0 4-4 6-12 6"
                         /></svg
                       >{wt.branch}
-                      <span class="branch-caret" aria-hidden="true">▾</span
-                      ></button
+                      <ChevronIcon direction="down" size={12} /></button
                     >
                       </svelte:fragment>
                       <div slot="content" aria-label={`Recent commits on ${wt.branch}`}>
@@ -11077,8 +11077,8 @@
                                   />
                                   <span class="agent-row-name">Ollama</span>
                                   <span class="agent-title muted">
-                                    {ollamaSubmenuOpen[wt.path] ? "▾" : "▸"} pick
-                                    model
+                                    <ChevronIcon direction={ollamaSubmenuOpen[wt.path] ? "down" : "right"} size={12} />
+                                    pick model
                                   </span>
                                 </button>
                                 {#if ollamaSubmenuOpen[wt.path]}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ChevronIcon from "./ChevronIcon.svelte";
   import { afterUpdate, onDestroy, onMount, tick } from "svelte";
   import SessionView from "./SessionView.svelte";
   import SessionArtifactMap from "./SessionArtifactMap.svelte";
@@ -1679,8 +1680,9 @@
               title="Expand turn analysis"
               aria-label="Expand turn analysis"
               on:click={() => (analysisCollapsed = false)}
-              >‹</button
-            >
+              >
+                <ChevronIcon kind="navigation" direction="left" />
+              </button>
           {:else}
             <div class="replay-analysis-content">
               <InspectorPanelHeader
@@ -1693,7 +1695,9 @@
                   title="Collapse turn analysis"
                   aria-label="Collapse turn analysis"
                   on:click={() => (analysisCollapsed = true)}
-                >›</button>
+                >
+                  <ChevronIcon kind="navigation" />
+                </button>
               </InspectorPanelHeader>
               {#if !turnAnalysis.turns.length}
                 <span class="replay-analysis-empty">No turn data</span>

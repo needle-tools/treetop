@@ -1,5 +1,5 @@
 /**
- * Inline SVG path registry for the "open in <tool>" buttons.
+ * Inline SVG path registry for app controls and "open in <tool>" buttons.
  *
  * All icons render at 24x24, monochrome with `currentColor`. Default
  * style is stroked (1.8) so they sit visually next to the small button
@@ -256,6 +256,15 @@ export const ICONS: Record<string, IconDef> = {
   },
 
   // ---- UI chrome -------------------------------------------------------
+  // A filled disclosure triangle stays readable in a 16px control. Page and
+  // gallery navigation use an open chevron with the standard rounded stroke.
+  disclosure: {
+    filled: true,
+    paths: ["M6 4l15 8-15 8Z"],
+  },
+  chevron: {
+    paths: ["M9 5l7 7-7 7"],
+  },
   pin: {
     paths: ["M9 4v6l-2 4v2h10v-2l-2-4V4", "M12 16v5", "M8 4h8"],
   },

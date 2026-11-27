@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ChevronIcon from "./ChevronIcon.svelte";
   /**
    * Per-row source-control panel: the chevron + last-commit summary line
    * that's always visible, plus the foldout (Unstaged/Staged tabs +
@@ -311,7 +312,7 @@
       aria-label={expanded ? "Hide source control" : "Show source control"}
       on:click={() => dispatch("toggle")}
     >
-      <span class="arrow">▸</span>
+      <ChevronIcon direction={expanded ? "down" : "right"} />
     </button>
     <span class="sha">{wt.lastCommit.shortSha}</span>
     <span class="commit-subject">{wt.lastCommit.subject}</span>

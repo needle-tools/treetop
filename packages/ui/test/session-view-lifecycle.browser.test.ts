@@ -585,7 +585,13 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       }
       assert.deepEqual(requests, [urlOnly], "A persisted image URL must avoid reading a stale local path");
       await thumbnails.first().click();
-      assert((await currentPage.locator(".transcript-media-scrim img").getAttribute("src"))?.startsWith(cachedUrl));
+      const image = currentPage.locator(".transcript-media-scrim img");
+      const firstSource = await image.getAttribute("src");
+      assert(firstSource?.startsWith(cachedUrl));
+      await currentPage.getByRole("button", { name: "Next image", exact: true }).click();
+      await waitForCondition(async () => (await image.getAttribute("src")) !== firstSource, "Next image did not advance the viewer");
+      await currentPage.getByRole("button", { name: "Previous image", exact: true }).click();
+      assert.equal(await image.getAttribute("src"), firstSource);
     } finally {
       usageHistoryItems = [];
       await currentPage?.close();
@@ -758,33 +764,42 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       const tree = artifacts.locator(".sparse-artifact-tree");
       const timeline = round.locator(".work-detail-toggle");
       await summary.waitFor({ timeout: 3000 });
-      assert.equal(
-        await summary.innerText().then((text) => text.replace(/^[▸▾]\s*/, "")),
-        "Artifacts 1",
-      );
+      assert.equal(await summary.innerText(), "Artifacts 1");
       assert.equal(await artifacts.getAttribute("open"), null);
       assert.equal(await tree.count(), 0);
       const indicator = (control: typeof summary) =>
         control.locator(":scope > [aria-hidden=true]").evaluate((el) => {
           const style = getComputedStyle(el);
           return {
-            glyph: el.textContent?.trim(),
+            icon: el instanceof SVGSVGElement,
             width: style.width,
+            height: style.height,
             transform: style.transform,
           };
         });
       const collapsed = await indicator(timeline);
+      assert.equal(collapsed.icon, true, "The disclosure should render a vector icon");
+      assert.equal(collapsed.width, "16px");
+      assert.equal(collapsed.height, "16px");
       assert.deepEqual(await indicator(summary), collapsed);
       await summary.press("Enter");
       await tree
         .getByText("guide.md", { exact: true })
         .waitFor({ timeout: 3000 });
       await timeline.press("Enter");
+      await waitForCondition(
+        async () => (await indicator(timeline)).transform === "matrix(0, 1, -1, 0, 0, 0)",
+        "The expanded disclosure did not rotate",
+      );
       assert.notDeepEqual(await indicator(timeline), collapsed);
       assert.deepEqual(await indicator(summary), await indicator(timeline));
       await summary.press("Enter");
       await tree.waitFor({ state: "detached", timeout: 3000 });
       assert.equal(await artifacts.getAttribute("open"), null);
+      await waitForCondition(
+        async () => (await indicator(summary)).transform === collapsed.transform,
+        "The collapsed Artifacts disclosure did not reset",
+      );
       assert.deepEqual(await indicator(summary), collapsed);
     } finally {
       usageHistoryItems = [];

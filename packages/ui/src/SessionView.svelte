@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ChevronIcon from "./ChevronIcon.svelte";
   import { createSessionInputController, registerSessionInput } from "./mcp-session-input";
   import { apiUrl, withRequestDeadline, requestTerminalStop } from "./api";
   import {
@@ -7649,15 +7650,19 @@
               class="attachment-media-nav"
               aria-label="Previous attachment"
               title="Previous attachment"
-              on:click={() => stepComposerAttachment(-1)}>‹</button
+              on:click={() => stepComposerAttachment(-1)}
             >
+              <ChevronIcon kind="navigation" direction="left" />
+            </button>
             <button
               type="button"
               class="attachment-media-nav"
               aria-label="Next attachment"
               title="Next attachment"
-              on:click={() => stepComposerAttachment(1)}>›</button
+              on:click={() => stepComposerAttachment(1)}
             >
+              <ChevronIcon kind="navigation" />
+            </button>
           {/if}
           <span class="attachment-media-count">
             {openComposerAttachmentIndex + 1} / {composerAttachments.length}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ChevronIcon from "./ChevronIcon.svelte";
   /**
    * Animation / layer debug overlay. Toggle with F8 (ignored while typing in
    * an input / textarea / terminal). Lets you kill CSS-animation groups live
@@ -340,7 +341,7 @@
         class="dbg-marker"
         title="Emitted as performance.mark / console.timeStamp"
       >
-        ▸ {markerLabel(active)}
+        <ChevronIcon size={12} /> {markerLabel(active)}
       </p>
       <ul class="dbg-list">
         {#each ANIM_GROUPS as g (g.id)}
