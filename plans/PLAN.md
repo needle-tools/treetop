@@ -1324,6 +1324,12 @@ area. Unit coverage checks inclusive window boundaries, future exclusion and
 weekday/project aggregation; browser coverage checks all 182 squares, day selection,
 weekday bars, removed controls and compact modal dimensions.
 
+Weekday bars now show average daily hours across each weekday's calendar
+occurrences in the last 31 days, including zero-work days. Both values and bar
+heights use the average; hover text names the denominator. Rolling 7-/31-day
+summaries remain totals. Regression coverage checks five-occurrence weekdays,
+zero-work weekdays and unchanged rolling totals.
+
 Work-time follow-up: Focus loss/hidden state no longer ends a work interval.
 The existing five-minute allowance continues against the last selected project
 while using other apps; return focus or visibility counts as fresh activity and

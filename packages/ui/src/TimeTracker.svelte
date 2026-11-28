@@ -356,20 +356,20 @@
       {/each}
     </div>
     <div class="history-label">
-      <span>Hours by weekday</span><span>Last 31 days</span>
+      <span>Average hours by weekday</span><span>Last 31 days</span>
     </div>
     <div
       class="weekday-chart"
       role="group"
-      aria-label="Work hours by weekday, last 31 days"
+      aria-label="Average work hours by weekday, last 31 days"
     >
       {#each history.weekdays as day}
-        <div class="weekday" title={`${day.label}: ${hours(day.ms)}`}>
-          <span>{hours(day.ms)}</span>
+        <div class="weekday" title={`${day.label}: ${hours(day.averageMs)} average across ${day.days} days`}>
+          <span>{hours(day.averageMs)}</span>
           <div class="bar-track">
             <div
               class="weekday-bar"
-              style={`height:${(day.ms / history.maxWeekdayMs) * 100}%`}
+              style={`height:${(day.averageMs / history.maxWeekdayAverageMs) * 100}%`}
             ></div>
           </div>
           <span>{day.label}</span>

@@ -241,7 +241,7 @@ test(
       assert.equal(
         await page
           .getByRole("group", {
-            name: "Work hours by weekday, last 31 days",
+            name: "Average work hours by weekday, last 31 days",
             exact: true,
           })
           .locator(".weekday")

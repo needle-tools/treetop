@@ -66,3 +66,19 @@ test("history totals use inclusive local calendar windows and sum projects per d
   expect(h.weekdays.reduce((sum, d) => sum + d.ms, 0)).toBe(h.last31Ms);
   expect(h.weekdays[2].ms).toBe(5.5 * 3600000);
 });
+
+
+test("weekday averages divide by calendar occurrences, including zero-work days", () => {
+  const history = workHistory([
+    {day:"2026-11-26",ms:8*3600000},
+    {day:"2026-11-19",ms:4*3600000},
+    {day:"2026-11-27",ms:5*3600000},
+  ],"2026-11-28");
+  expect(history.weekdays[3].days).toBe(5);
+  expect(history.weekdays[3].averageMs).toBe(12*3600000/5);
+  expect(history.weekdays[4].averageMs).toBe(3600000);
+  expect(history.weekdays[0].averageMs).toBe(0);
+  expect(history.weekdays.reduce((sum,day)=>sum+day.days,0)).toBe(31);
+  expect(history.last31Ms).toBe(17*3600000);
+  expect(history.maxWeekdayAverageMs).toBe(12*3600000/5);
+});

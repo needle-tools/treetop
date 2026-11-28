@@ -101,7 +101,7 @@ export function workHistory(
   for (const row of rows)
     daily.set(row.day, (daily.get(row.day) ?? 0) + row.ms);
   const weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map(
-    (label) => ({ label, ms: 0 }),
+    (label) => ({ label, ms: 0, days: 0, averageMs: 0 }),
   );
   let last7Ms = 0,
     last31Ms = 0;
@@ -109,8 +109,12 @@ export function workHistory(
     const ms = Math.max(0, daily.get(offset(-i)) ?? 0);
     last31Ms += ms;
     if (i < 7) last7Ms += ms;
-    weekdays[(new Date(year, month - 1, date - i, 12).getDay() + 6) % 7].ms +=
-      ms;
+    const weekday = weekdays[(new Date(year, month - 1, date - i, 12).getDay() + 6) % 7];
+    weekday.ms += ms;
+    weekday.days++;
+  }
+  for (const weekday of weekdays) {
+    weekday.averageMs = weekday.ms / weekday.days;
   }
   const start = -((anchor.getDay() + 6) % 7) - 25 * 7;
   const days = Array.from({ length: 182 }, (_, i) => {
@@ -126,6 +130,6 @@ export function workHistory(
       3600000,
       ...days.filter((d) => !d.future).map((d) => d.ms),
     ),
-    maxWeekdayMs: Math.max(3600000, ...weekdays.map((d) => d.ms)),
+    maxWeekdayAverageMs: Math.max(3600000, ...weekdays.map((d) => d.averageMs)),
   };
 }
