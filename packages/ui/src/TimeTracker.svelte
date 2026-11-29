@@ -75,8 +75,9 @@
   );
   const hours = (ms: number) =>
     `${(ms / 3600000).toLocaleString(undefined, { maximumFractionDigits: 1 })}h`;
-  const dayLabel = (day: string) =>
+  const dayLabel = (day: string, includeWeekday = false) =>
     new Date(day + "T12:00:00").toLocaleDateString(undefined, {
+      ...(includeWeekday ? { weekday: "long" as const } : {}),
       day: "numeric",
       month: "short",
       year: "numeric",
@@ -348,7 +349,7 @@
           class:selected={date === day.day}
           disabled={day.future}
           style={`--activity:${day.ms ? 0.25 + (0.75 * day.ms) / history.maxDayMs : 0}`}
-          title={`${dayLabel(day.day)}: ${hours(day.ms)}`}
+          title={`${dayLabel(day.day, true)}: ${hours(day.ms)}`}
           aria-label={`${day.day}: ${hours(day.ms)}`}
           aria-pressed={date === day.day}
           on:click={() => (date = day.day)}

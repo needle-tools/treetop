@@ -21,6 +21,7 @@ test(
     const requests: Array<{ status: number; body: string }> = [];
     let captures = 0,
       folderOpens = 0,
+      sizeReads = 0,
       installs = 0,
       encoderAvailable = true;
     let finishInstall: (() => void) | undefined,
@@ -52,6 +53,9 @@ test(
             if (req.url === "/api/timelapse/capture") {
               captures++;
               res.end(JSON.stringify({ captured: true }));
+            } else if (req.url === "/api/timelapse/size") {
+              sizeReads++;
+              res.end(JSON.stringify({ bytes: 4096 }));
             } else if (req.url === "/api/timelapse/install") {
               installs++;
               downloading = true;
@@ -307,6 +311,11 @@ test(
       assert.equal(captures, 0, "timelapse must be off by default");
       console.log("work clock: tracking and default-off recording verified");
       assert.equal(
+        sizeReads,
+        0,
+        "folder scans must not run before opening recordings",
+      );
+      assert.equal(
         await page.evaluate(async () => {
           const { getSetting } = await import("/src/settings-registry.ts");
           return getSetting("timelapse.enabled");
@@ -358,6 +367,23 @@ test(
         .getByRole("button", { name: "Open timelapse folder", exact: true })
         .click();
       await until(async () => folderOpens === 1, "Folder action did not run");
+      await until(
+        async () => sizeReads === 1,
+        "opening recordings did not calculate folder size",
+      );
+      assert.match(
+        await page
+          .getByLabel("Timelapse folder size", { exact: true })
+          .innerText(),
+        /4 KB/,
+      );
+      const timelapseRow = page.locator("dialog[open] section").first();
+      assert.ok(
+        (await timelapseRow.boundingBox())!.height < 60,
+        "recording rows should be compact",
+      );
+      await mkdir(resolve(root,"../../.cache"),{recursive:true});
+      await page.locator('dialog[open]').screenshot({path:resolve(root,"../../.cache/timelapse-compact.png")});
       assert.deepEqual(errors, []);
       // Settings writes must retain the controls and the user's scroll position.
       await page.evaluate(async () => {

@@ -9839,6 +9839,10 @@ const server = Bun.serve<TermWsData, never>({
         return json({enabled:await timelapseEnabled(),supported:process.platform==="win32",encoder:!!findTimelapseEncoder(),folder:timelapse.root,installation:timelapseEncoder.status(),
           days:(await timelapse.list()).map(day=>({...day,frames:day.frames.length}))});
       }
+      if (url.pathname === "/api/timelapse/size" && req.method === "GET") {
+        srv.timeout(req,60);
+        return json({bytes:await timelapse.folderSize()});
+      }
       if (url.pathname === "/api/timelapse/install" && req.method === "POST") {
         // The daemon owns the job; closing a dialog or disconnecting a client does not cancel it.
         void timelapseEncoder.install().catch(error=>console.error("supergit daemon: timelapse encoder install",error));

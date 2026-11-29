@@ -15,6 +15,32 @@
     reason = "Waiting for active work",
     lastCapture = 0;
   let generating = "";
+  let folderBytes: number | null = null;
+  let sizeLoading = false,
+    sizeError = "";
+  const formatSize = (bytes: number) => {
+    const units = ["B", "KB", "MB", "GB", "TB"];
+    const index =
+      bytes > 0 ? Math.min(4, Math.floor(Math.log(bytes) / Math.log(1024))) : 0;
+    return `${(bytes / 1024 ** index).toLocaleString(undefined, { maximumFractionDigits: 1 })} ${units[index]}`;
+  };
+  async function refreshSize() {
+    sizeLoading = true;
+    sizeError = "";
+    try {
+      const r = await fetch(apiUrl("/api/timelapse/size"));
+      if (!r.ok) throw new Error("Could not calculate folder size");
+      folderBytes = (await r.json()).bytes;
+    } catch (e) {
+      sizeError = String(e);
+    } finally {
+      sizeLoading = false;
+    }
+  }
+  async function openHistory() {
+    dialog.showModal();
+    await Promise.all([refresh(), refreshSize()]);
+  }
   let days: Array<{
     day: string;
     frames: number;
@@ -50,10 +76,7 @@
         label: "Daily timelapses",
         type: "action",
         buttonLabel: "View recordings",
-        onInvoke: () => {
-          dialog.showModal();
-          return refresh();
-        },
+        onInvoke: openHistory,
       },
     ],
   });
@@ -205,10 +228,8 @@
         : !supported
           ? "Capture requires the Windows native app"
           : reason)}
-    on:click={() => {
-      dialog.showModal();
-      void refresh();
-    }}><span aria-hidden="true">●</span></button
+    on:click={() => void openHistory()}
+    ><span aria-hidden="true">●</span></button
   >
 {/if}
 <dialog
@@ -228,8 +249,22 @@
     {$enabled ? "Recording is enabled" : "Recording is off"}. Captures stay on
     this computer.
   </p>
-  <button on:click={openFolder}>Open timelapse folder</button>
+  <div class="folder-summary">
+    <button on:click={openFolder}>Open timelapse folder</button>
+    <span aria-label="Timelapse folder size" role="status" title={sizeError}
+      >{sizeLoading
+        ? "Calculating size..."
+        : sizeError
+          ? "Size unavailable"
+          : folderBytes === null
+            ? ""
+            : formatSize(folderBytes)}</span
+    >
+  </div>
   {#if folder}<small>{folder}</small>{/if}
+  <small class="export-note"
+    >Completed days export after 8 hours without screenshots.</small
+  >
   {#if !encoder}<p class="warning">
       {installing
         ? "The encoder is downloading in the background."
@@ -244,32 +279,35 @@
   {#each days as day}
     <section>
       <strong>{day.day}</strong><span>{day.frames} frames</span>
-      {#if day.complete || day.generatedAt}<a
-          href={video(day.day, "crisp")}
-          target="_blank"
-          rel="noreferrer">Crisp MP4</a
-        ><a
-          href={video(day.day, "motion-blur")}
-          target="_blank"
-          rel="noreferrer">Motion blur MP4</a
-        >
-      {:else}<span>Export 8 hours after last screenshot</span>{/if}
-      {#if !day.complete && day.frames > 0}
-        <div class="generate-actions">
-          <button
-            disabled={!encoder || !!generating}
-            title="Create both MP4s and keep all screenshots"
-            on:click={() => generate(day.day, false)}>Generate preview</button
+      <div class="day-actions">
+        {#if day.complete || day.generatedAt}<a
+            href={video(day.day, "crisp")}
+            target="_blank"
+            rel="noreferrer">Crisp MP4</a
+          ><a
+            href={video(day.day, "motion-blur")}
+            target="_blank"
+            rel="noreferrer">Motion blur MP4</a
           >
-          <button
-            disabled={!encoder || !!generating}
-            title="Create both MP4s, then delete their screenshots only after both succeed"
-            on:click={() => generate(day.day, true)}>Generate and delete</button
-          >
-          {#if generating === day.day}<span role="status">Generating...</span
-            >{/if}
-        </div>
-      {/if}
+        {/if}
+        {#if !day.complete && day.frames > 0}
+          <div class="generate-actions">
+            <button
+              disabled={!encoder || !!generating}
+              title="Create both MP4s and keep all screenshots"
+              on:click={() => generate(day.day, false)}>Generate preview</button
+            >
+            <button
+              disabled={!encoder || !!generating}
+              title="Create both MP4s, then delete their screenshots only after both succeed"
+              on:click={() => generate(day.day, true)}
+              >Generate and delete</button
+            >
+            {#if generating === day.day}<span role="status">Generating...</span
+              >{/if}
+          </div>
+        {/if}
+      </div>
       {#if day.error}<p class="warning">
           {day.error} · JPEGs retained for retry.
         </p>{/if}
@@ -339,8 +377,7 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 0.5rem;
-    width: 100%;
+    gap: 0.35rem;
   }
   footer {
     display: flex;
@@ -375,7 +412,7 @@
     width: min(520px, calc(100vw - 40px));
     max-height: 80vh;
     overflow: auto;
-    padding: 1.25rem;
+    padding: 0.85rem 1rem;
     border: 1px solid var(--surface-2, #555);
     border-radius: 8px;
     background: var(--surface-1, #222);
@@ -411,22 +448,58 @@
     overflow-wrap: anywhere;
     margin-top: 0.5rem;
   }
+  .folder-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.6rem;
+  }
+  .folder-summary span {
+    font-size: 0.72rem;
+    color: var(--text-muted, #aaa);
+    white-space: nowrap;
+  }
+  .folder-summary button,
+  .generate-actions button {
+    font: inherit;
+    font-size: 0.72rem;
+    padding: 0.25rem 0.45rem;
+  }
+  .export-note {
+    font-size: 0.68rem;
+    margin-bottom: 0.5rem;
+  }
   section {
+    display: grid;
+    grid-template-columns: 6rem 4.5rem minmax(0, 1fr);
+    align-items: center;
+    gap: 0.35rem 0.6rem;
+    margin: 0;
+    padding: 0.45rem 0;
+    border-top: 1px solid var(--surface-2, #555);
+    font-size: 0.75rem;
+  }
+  section > span {
+    color: var(--text-muted, #aaa);
+    font-variant-numeric: tabular-nums;
+  }
+  .day-actions {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 0.6rem;
-    margin-top: 1rem;
-    padding-top: 0.75rem;
-    border-top: 1px solid var(--surface-2, #555);
-    font-size: 0.85rem;
-  }
-  section strong {
-    flex: 1;
+    gap: 0.35rem 0.65rem;
   }
   section p {
-    width: 100%;
+    grid-column: 1/-1;
     margin: 0;
+  }
+  @media (max-width: 480px) {
+    section {
+      grid-template-columns: 1fr auto;
+    }
+    .day-actions {
+      grid-column: 1/-1;
+    }
   }
   a {
     color: var(--needle-green, #9dbe62);

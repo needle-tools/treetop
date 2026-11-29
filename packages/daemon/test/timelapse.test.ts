@@ -2,6 +2,7 @@ import { test, expect } from "bun:test";
 import nativeConfig from "../../../electrobun.config";
 import {
   mkdtemp,
+  mkdir,
   readFile,
   readdir,
   rm,
@@ -142,9 +143,13 @@ test("real encoder creates crisp and blended MP4s before removing JPEG sources",
       now += 10_000;
     }
     const previewDay = (await store.list())[0].day;
-    await store.generate(previewDay,false);
-    expect((await readdir(join(root,previewDay))).filter(f=>f.endsWith(".jpg"))).toHaveLength(3);
-    expect((await stat(join(root,previewDay,"crisp.mp4"))).size).toBeGreaterThan(100);
+    await store.generate(previewDay, false);
+    expect(
+      (await readdir(join(root, previewDay))).filter((f) => f.endsWith(".jpg")),
+    ).toHaveLength(3);
+    expect(
+      (await stat(join(root, previewDay, "crisp.mp4"))).size,
+    ).toBeGreaterThan(100);
     now += 8 * 3600_000;
     await store.finalize();
     const [day] = await store.list();
@@ -291,6 +296,33 @@ test("manual previews retain frames; generate-and-delete cleans only after succe
     now += 10000;
     expect((await store.capture()).captured).toBe(true);
     expect((await store.list())[0].frames).toHaveLength(1);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("timelapse folder size includes all nested captures and exports without creating missing folders", async () => {
+  const root = await mkdtemp(join(tmpdir(), "treetop-timelapse-size-"));
+  const store = new TimelapseStore(join(root, "recordings"), {
+    enabled: async () => false,
+    capture: async () => null,
+  });
+  try {
+    expect(await store.folderSize()).toBe(0);
+    expect(await readdir(root)).toEqual([]);
+    await mkdir(join(store.root, "2026-11-29"), { recursive: true });
+    await writeFile(
+      join(store.root, "2026-11-29", "frame-1.jpg"),
+      Buffer.alloc(1500),
+    );
+    await writeFile(
+      join(store.root, "2026-11-29", "crisp.mp4"),
+      Buffer.alloc(2500),
+    );
+    await writeFile(join(store.root, "note.txt"), Buffer.alloc(96));
+    expect(await store.folderSize()).toBe(4096);
+    await rm(join(store.root, "2026-11-29", "frame-1.jpg"));
+    expect(await store.folderSize()).toBe(2596);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

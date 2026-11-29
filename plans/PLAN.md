@@ -1249,6 +1249,11 @@ local FFmpeg to encode one JPEG every ten seconds. No screen/window picker or
 desktop-wide recording is used. Non-native/unsupported windows do not capture.
 
 Media lives under `<workspace>/timelapses/YYYY-MM-DD/`, with atomic daily manifests.
+The recordings dialog uses compact date/frame/action rows and shows the export
+schedule once. Opening it requests an on-demand total of all files in the recordings
+folder, including nested JPEGs, manifests and MP4s. The scan skips symlinks, tolerates
+files removed by export cleanup, and does not run during ordinary status polling.
+
 Completed days export eight hours after their last screenshot as 1080p/30fps
 `crisp.mp4` and weighted-frame-blended `motion-blur.mp4`. Both outputs must succeed
 before JPEG cleanup. A minute scheduler catches up after restart and retries failed

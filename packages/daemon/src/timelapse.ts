@@ -6,6 +6,7 @@ import {
   rename,
   unlink,
   chmod,
+  lstat,
 } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
@@ -302,6 +303,38 @@ export class TimelapseStore {
   ) {}
   private now() {
     return this.options.now?.() ?? Date.now();
+  }
+  /** On-demand scan only; never follows symlinks outside the recordings folder. */
+  async folderSize(): Promise<number> {
+    const scan = async (folder: string): Promise<number> => {
+      let entries;
+      try {
+        entries = await readdir(folder, { withFileTypes: true });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return 0;
+        throw error;
+      }
+      let total = 0;
+      for (let i = 0; i < entries.length; i += 16) {
+        const sizes = await Promise.all(
+          entries.slice(i, i + 16).map(async (entry) => {
+            const path = join(folder, entry.name);
+            if (entry.isDirectory()) return scan(path);
+            if (!entry.isFile()) return 0;
+            try {
+              const file = await lstat(path);
+              return file.isFile() ? file.size : 0;
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code === "ENOENT") return 0;
+              throw error;
+            }
+          }),
+        );
+        total += sizes.reduce((sum, size) => sum + size, 0);
+      }
+      return total;
+    };
+    return scan(this.root);
   }
   async list(): Promise<TimelapseDay[]> {
     let entries: string[];
