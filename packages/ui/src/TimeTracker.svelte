@@ -541,7 +541,8 @@
     grid-template-columns: repeat(26, minmax(0, 1fr));
     gap: 3px;
   }
-  .activity-day {
+  .activity-day,
+  .activity-day:hover:not(:disabled) {
     padding: 0;
     min-width: 0;
     width: 100%;
