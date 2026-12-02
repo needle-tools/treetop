@@ -1,6 +1,26 @@
 import { test, expect, describe } from "bun:test";
-import { restoreScrollAfterDelay, type ScrollRestoreEnv } from "../src/scroll-restore";
+import { rememberStripScroll, restoreScrollAfterDelay, type ScrollRestoreEnv } from "../src/scroll-restore";
 import { type CoalescerTimer } from "../src/terminal-resize";
+
+test("restores row offsets once their sessions fit and saves the latest position on unmount", () => {
+  const offsets = new Map([["project-a", "320"], ["project-b", "80"]]);
+  const prefs = {
+    getItem: (key: string) => offsets.get(key) ?? null,
+    setItem: (key: string, value: string) => offsets.set(key, value),
+  };
+  const strip = Object.assign(new EventTarget(), { scrollLeft: 0, clientWidth: 500, scrollWidth: 500 });
+  const action = rememberStripScroll(strip as unknown as HTMLElement, "project-a", prefs);
+  strip.dispatchEvent(new Event("scroll"));
+  expect(offsets.get("project-a")).toBe("320");
+  strip.scrollWidth = 900;
+  action.restore();
+  expect(strip.scrollLeft).toBe(320);
+  strip.scrollLeft = 240;
+  strip.dispatchEvent(new Event("scroll"));
+  action.destroy();
+  expect(offsets.get("project-a")).toBe("240");
+  expect(offsets.get("project-b")).toBe("80");
+});
 
 /** Deterministic fake timer: only ever holds the most recent pending cb. */
 function fakeTimer() {

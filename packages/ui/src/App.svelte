@@ -61,7 +61,7 @@
   import { getDaemonKV } from "./daemon-kv";
   import { openUrl } from "./open-url";
   import { createResizeCoalescer } from "./terminal-resize";
-  import { restoreScrollAfterDelay } from "./scroll-restore";
+  import { rememberStripScroll, restoreScrollAfterDelay } from "./scroll-restore";
   import { msSinceScroll, SCROLL_QUIET_MS } from "./scroll-activity";
   import {
     animateValue,
@@ -5146,6 +5146,19 @@
    *  reload lands where the user left off (rule 11: daemon prefs, not
    *  raw localStorage). */
   const SCROLL_KEY = "supergit:scrollY";
+
+  function restoreRowScroll(node: HTMLElement, params: { key: string; count: number; zen: boolean }) {
+    const saved = rememberStripScroll(node, `supergit:scrollX:${params.key}`, getDaemonKV());
+    const observer = new ResizeObserver(saved.restore);
+    observer.observe(node);
+    return {
+      update: saved.restore,
+      destroy() {
+        observer.disconnect();
+        saved.destroy();
+      },
+    };
+  }
 
   /** Trailing-edge save: persist scrollY once the user stops scrolling
    *  for 250ms. Reuses the resize coalescer's debounce — a scroll burst
@@ -12378,6 +12391,7 @@
                       <div
                         class="sessions-strip"
                         data-wt-strip={wt.path}
+                        use:restoreRowScroll={{ key: row.key, count: visibleSessions.length, zen: zenRowKey === row.key }}
                         on:dragleave={(e) => handleStripDragLeave(e, wt.path)}
                       >
                         <!-- Trailing spacer (the leading inset is handled by
