@@ -3033,3 +3033,12 @@ duplicate work and let parent previews arrive before that work completes.
 Live read-only diagnostics showed 230-380 KB queued in needle-cloud/needle-web-editor terminal renderers, 100-190 ms parser callbacks, and 15-22 FPS windows. Direct daemon memory/timing routes responded in about 30 ms; stored input-probe samples were 18-37 ms round trip, with 0-9 ms broker time, but some samples were old and do not prove every keystroke was fast. The write queue independently waited for an animation frame after every transport packet, including tiny packets, serializing visible echo behind the backlog. A regression reproduces 31 yields for 31 tiny packets, reduced to two bounded batches after coalescing. Continuations now yield through timer tasks instead of display frames, retaining one in-flight parser batch, immediate idle echo, ordered bytes, cancellation generations and bounded batch size. Sessions/subscriptions are untouched. A small isolated headless Edge page with real xterm, 400 fragmented packets and a simulated 12.5 FPS display painted typed echo in 75 ms. This verifies the queue scenario, not the currently installed app or every source of input latency. No build, installation or production restart was performed.
 
 Typing fix validation follow-up: the persistent browser regression now passes with real xterm and a 1.5-second deadline for a typed echo to reach onRender behind 400 transport packets at simulated low FPS. All 72 queue/hold/focus/reconnect/mount unit checks pass. The existing source-fixture mount test required CRLF normalization on Windows; its assertions were not changed. User requested installer build and installation after validation.
+
+### macOS startup after broker PID reuse
+
+Broker discovery on macOS now checks the recorded PID's executable and
+start time when the authenticated status endpoint is unreachable. After a
+reboot or PID reuse, a different executable started after the descriptor
+was published cannot be its broker. Startup can recover under the existing
+workspace lock while retaining the refusal for an unresponsive possible
+broker.

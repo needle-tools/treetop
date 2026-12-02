@@ -2,12 +2,85 @@ import { CodexAppServerAdapter } from "../src/codex-app-server";
 import { BrokerCodexAdapter } from "../src/broker-codex";
 import { Workspace } from "../src/workspace";
 import { expect, test } from "bun:test";
-import { mkdtemp, readFile, writeFile, mkdir, rename } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, mkdir, rename, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startTerminalBroker, replayBrokerTerminals } from "../src/terminal-broker";
 import { BrokerBackend, TerminalReplayBuffer } from "../src/terminals/broker-backend";
+import { connectPersistentBroker } from "../src/terminals/broker-runtime";
 import { UpdateHandoff } from "../../../src/electrobun/update-handoff";
+
+if (process.platform === "darwin") {
+  test("reuses a workspace when a stale broker PID belongs to a newer unrelated process", async () => {
+    const workspace = await mkdtemp(
+      join(tmpdir(), "treetop-broker-reused-pid-"),
+    );
+    const unrelated = Bun.spawn(["/bin/sleep", "30"]);
+    const probe = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response(),
+    });
+    const url = probe.url.origin;
+    await probe.stop(true);
+    const path = join(workspace, "terminal-broker.json");
+    const old = {
+      protocol: 1,
+      generation: "stale",
+      url,
+      token: "stale-test",
+      pid: unrelated.pid,
+      workspace,
+    };
+    let client: BrokerBackend | undefined;
+    try {
+      await writeFile(path, JSON.stringify(old));
+      const past = new Date(Date.now() - 60_000);
+      await utimes(path, past, past);
+      client = await connectPersistentBroker(workspace);
+      expect((await client.request("status")).generation).not.toBe(
+        old.generation,
+      );
+      expect(unrelated.exitCode).toBeNull();
+    } finally {
+      if (client) {
+        await client.request("shutdown");
+        await client.shutdown();
+      }
+      unrelated.kill();
+      await unrelated.exited;
+    }
+  });
+
+  test("protects a possible live broker when its endpoint is unreachable", async () => {
+    const workspace = await mkdtemp(
+      join(tmpdir(), "treetop-broker-unreachable-"),
+    );
+    const probe = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response(),
+    });
+    const url = probe.url.origin;
+    await probe.stop(true);
+    const path = join(workspace, "terminal-broker.json");
+    const old = {
+      protocol: 1,
+      generation: "unreachable",
+      url,
+      token: "unreachable-test",
+      pid: process.pid,
+      workspace,
+    };
+    await writeFile(path, JSON.stringify(old));
+    const past = new Date(Date.now() - 60_000);
+    await utimes(path, past, past);
+    await expect(connectPersistentBroker(workspace)).rejects.toThrow(
+      "refusing to start a duplicate",
+    );
+    expect(await readFile(path, "utf8")).toBe(JSON.stringify(old));
+  });
+}
 
 test("planned broker restart retains exactly the live manifest for automatic recovery", async () => {
   const workspace = await mkdtemp(join(tmpdir(), "treetop-broker-planned-restart-"));

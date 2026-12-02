@@ -1,4 +1,4 @@
-import { join, dirname, resolve } from "node:path";
+import { basename, isAbsolute, join, dirname, resolve } from "node:path";
 import { homedir } from "node:os";
 import {
   mkdir,
@@ -27,14 +27,52 @@ function alive(pid: number): boolean {
     return (error as NodeJS.ErrnoException).code === "EPERM";
   }
 }
+
+async function macPidWasReused(
+  pid: number,
+  publishedAt: number,
+): Promise<boolean> {
+  if (process.platform !== "darwin") return false;
+  const probe = Bun.spawn(
+    ["/bin/ps", "-ww", "-p", String(pid), "-o", "lstart=", "-o", "comm="],
+    {
+      env: { ...process.env, LC_ALL: "C", TZ: "UTC" },
+      stdout: "pipe",
+      stderr: "ignore",
+      timeout: 1000,
+    },
+  );
+  const output = await new Response(probe.stdout).text();
+  if ((await probe.exited) !== 0) return false;
+  const identity = /^(.{24})\s+(.+)$/.exec(output.trim());
+  if (!identity) return false;
+  const executable = identity[2]!;
+  const name = basename(executable);
+  if (
+    !isAbsolute(executable) ||
+    executable === process.execPath ||
+    name === "terminal-broker" ||
+    /^bun(?:[.-]|$)/.test(name)
+  )
+    return false;
+  // ps only reports whole seconds. A different executable that started
+  // after publication cannot be the broker that wrote this descriptor.
+  return Date.parse(identity[1]! + " UTC") > publishedAt + 1000;
+}
+
 async function descriptor(
   workspace: string,
 ): Promise<BrokerDescriptor | undefined> {
   let value: BrokerDescriptor;
+  let publishedAt: number;
   try {
-    value = JSON.parse(
-      await readFile(join(workspace, BROKER_DESCRIPTOR), "utf8"),
-    );
+    const file = await open(join(workspace, BROKER_DESCRIPTOR), "r");
+    try {
+      value = JSON.parse(await file.readFile("utf8"));
+      publishedAt = (await file.stat()).mtimeMs;
+    } finally {
+      await file.close();
+    }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
     throw new Error(
@@ -60,10 +98,18 @@ async function descriptor(
     headers: { Authorization: `Bearer ${value.token}` },
     signal: AbortSignal.timeout(2000),
   }).catch(() => undefined);
-  if (!response?.ok)
+  if (!response?.ok) {
+    if (!alive(value.pid)) return;
+    if (!response && (await macPidWasReused(value.pid, publishedAt))) {
+      console.info(
+        `[background] ignoring stale broker descriptor for reused PID ${value.pid}`,
+      );
+      return;
+    }
     throw new Error(
       "Live broker is not responding; refusing to start a duplicate",
     );
+  }
   const status = (await response.json()) as any;
   if (
     status.protocol !== BROKER_PROTOCOL ||
