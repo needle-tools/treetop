@@ -258,14 +258,17 @@ async function isPortBound(port: number): Promise<boolean> {
  *  that there's a zombie daemon — a process that bound the port but
  *  isn't responding to HTTP. Returns true if we killed something. */
 async function killPortHolder(port: number): Promise<boolean> {
+  llog(`startup recovery: attempting port-holder termination port=${port}`);
   if (isWin) {
     const r = await runCapture([
       "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
       `$pids = (Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue).OwningProcess | Select-Object -Unique; ` +
-      `foreach ($p in $pids) { Stop-Process -Id $p -Force -ErrorAction SilentlyContinue }; ` +
+      `foreach ($p in $pids) { Write-Output "termination target pid=$p"; Stop-Process -Id $p -Force -ErrorAction SilentlyContinue }; ` +
       `Write-Output ($pids.Count)`,
     ]);
-    const killed = parseInt(r.stdout.trim() || "0", 10);
+    const lines = r.stdout.trim().split(/\r?\n/);
+    for (const line of lines.slice(0, -1)) llog(`startup recovery port=${port}: ${line}`);
+    const killed = parseInt(lines.at(-1) || "0", 10);
     return killed > 0;
   }
   const r = await runCapture(["bash", "-c", `lsof -i TCP:${port} -sTCP:LISTEN -t | xargs -r kill -9`]);
@@ -413,6 +416,7 @@ async function ensureDaemon(): Promise<void> {
   } catch {}
   const logPath = join(logDir, logName);
   const logFd = openSync(logPath, "a");
+  const spawnStartedAt = Date.now();
 
   try {
     daemonProc = bunSpawn({
@@ -422,12 +426,21 @@ async function ensureDaemon(): Promise<void> {
       stdout: logFd,
       stderr: logFd,
       stdin: "ignore",
+      onExit(child, exitCode, signalCode, error) {
+        const uptimeMs = Date.now() - spawnStartedAt;
+        llog(
+          `daemon exited pid=${child.pid} launcherPid=${process.pid} port=${PORT} uptimeMs=${uptimeMs} ` +
+          `exitCode=${exitCode ?? "none"} signal=${signalCode ?? "none"} error=${error?.message ?? "none"}`,
+        );
+      },
     });
   } catch (err) {
+    llog(`daemon spawn failed port=${PORT}: ${err}`);
     console.error("Failed to start daemon:", (err as Error).message);
     throw err;
   }
 
+  llog(`daemon spawned pid=${daemonProc.pid} port=${PORT} log=${logPath}`);
   ownsDaemon = true;
   await waitForDaemon();
 }
@@ -436,6 +449,7 @@ async function ensureDaemon(): Promise<void> {
 
 process.on("exit", () => {
   if (ownsDaemon && daemonProc) {
+    llog(`launcher exiting; requesting daemon stop pid=${daemonProc.pid} port=${PORT}`);
     try { daemonProc.kill(); } catch {}
   }
 });

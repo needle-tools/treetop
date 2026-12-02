@@ -1,6 +1,6 @@
 import { resolveAgentBinary } from "./procs";
+import { fileURLToPath } from "node:url";
 import {
-  listCodexModelsFresh,
   resolveCodexBinary,
   type CodexModelInfo,
 } from "./codex-app-server";
@@ -46,6 +46,20 @@ export function pickSmallCodexModel(models: CodexModelInfo[]): string | null {
   return small?.model ?? small?.id ?? null;
 }
 
+export async function lookupSummaryCodexModel(cwd: string, command?: string[]): Promise<string | null> {
+  const args = /(?:%7E|~)BUN|\$bunfs/i.test(import.meta.url)
+    ? [process.execPath, "--summary-codex-model", cwd]
+    : [process.execPath, fileURLToPath(new URL("./server.ts", import.meta.url)), "--summary-codex-model", cwd];
+  const child = Bun.spawn(command ?? args, {
+    windowsHide: true, stdin: "ignore", stdout: "pipe", stderr: "inherit",
+  });
+  const [output, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+  if (code !== 0) throw new Error(`Summary model lookup exited with code ${code}`);
+  const model: unknown = JSON.parse(output);
+  if (model !== null && typeof model !== "string") throw new Error("Invalid summary model lookup response");
+  return model;
+}
+
 export function parseAgentSummary(
   raw: string,
 ): { title: string; body: string } | null {
@@ -89,7 +103,12 @@ export async function runAgentSummary(
     transcript;
 
   if (agent === "codex") {
-    model = pickSmallCodexModel(await listCodexModelsFresh(cwd)) ?? "";
+    console.log(`supergit daemon: summary model lookup started pid=${process.pid}`);
+    try {
+      model = (await lookupSummaryCodexModel(cwd)) ?? "";
+    } finally {
+      console.log(`supergit daemon: summary model lookup settled pid=${process.pid}`);
+    }
     if (!model)
       throw new Error(
         "No small Codex model is available in the current CLI catalog.",
@@ -139,6 +158,7 @@ export async function runAgentSummary(
   }
 
   if (signal.aborted) throw new Error("Summary cancelled.");
+  console.log(`supergit daemon: summary CLI spawning agent=${agent} parentPid=${process.pid}`);
   const proc = Bun.spawn([bin, ...args], {
     windowsHide: true,
     cwd,
@@ -146,17 +166,24 @@ export async function runAgentSummary(
     stdout: "pipe",
     stderr: "pipe",
   });
+  console.log(`supergit daemon: summary CLI spawned agent=${agent} childPid=${proc.pid}`);
   proc.stdin.write(prompt);
   proc.stdin.end();
-  const stop = () => proc.kill();
-  signal.addEventListener("abort", stop, { once: true });
-  const timeout = setTimeout(stop, 60_000);
+  const stop = (reason: string) => {
+    if (proc.exitCode !== null) return;
+    console.log(`supergit daemon: summary CLI stop reason=${reason} childPid=${proc.pid}`);
+    proc.kill();
+  };
+  const abort = () => stop("abort");
+  signal.addEventListener("abort", abort, { once: true });
+  const timeout = setTimeout(() => stop("timeout"), 60_000);
   try {
     const [output, error, exitCode] = await Promise.all([
       new Response(proc.stdout).text(),
       new Response(proc.stderr).text(),
       proc.exited,
     ]);
+    console.log(`supergit daemon: summary CLI exited childPid=${proc.pid} exitCode=${exitCode}`);
     if (signal.aborted) throw new Error("Summary cancelled.");
     if (exitCode !== 0)
       throw new Error(
@@ -168,6 +195,6 @@ export async function runAgentSummary(
     return { ...parsed, model: `${agent}:${model}`, ...(recapOutput ? { inputTokens: recapOutput.inputTokens, outputTokens: recapOutput.outputTokens } : {}) };
   } finally {
     clearTimeout(timeout);
-    signal.removeEventListener("abort", stop);
+    signal.removeEventListener("abort", abort);
   }
 }

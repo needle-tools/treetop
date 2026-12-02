@@ -194,7 +194,7 @@ import {
   isCurrentSummary,
 } from "./summaries";
 import { sampleSessionForSummary, cleanAiTitle } from "./ollama-summarize";
-import { runAgentSummary } from "./agent-summary";
+import { pickSmallCodexModel, runAgentSummary } from "./agent-summary";
 import {
   collectRepoActivity,
   formatActivityPrompt,
@@ -291,6 +291,16 @@ import {
 import { createNativeAgentRegistry } from "./native-agent-adapters";
 
 // Channel subprocesses must not open a workspace, start a daemon or log to stdout.
+if (process.argv[2] === "--summary-codex-model") {
+  try {
+    const model = pickSmallCodexModel(await listCodexModelsFresh(process.argv[3]!));
+    await Bun.write(Bun.stdout, JSON.stringify(model));
+    process.exit(0);
+  } catch (error) {
+    console.error("Summary model lookup:", error);
+    process.exit(1);
+  }
+}
 if (process.argv[2] === "--mcp-stdio") {
   try { await runTreetopMcpStdioBridge(process.argv[3]!); process.exit(0); }
   catch (error) { console.error("Treetop MCP channel:", error); process.exit(1); }
@@ -5739,6 +5749,7 @@ const server = Bun.serve<TermWsData, never>({
           signal?: string;
         };
         const sig = body.signal === "SIGKILL" ? "SIGKILL" : "SIGTERM";
+        console.log(`supergit daemon: process termination requested callerPid=${process.pid} targetPid=${pid} signal=${sig}`);
         try {
           process.kill(pid, sig);
         } catch (e: any) {

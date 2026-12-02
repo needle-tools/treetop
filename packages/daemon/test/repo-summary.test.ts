@@ -192,3 +192,10 @@ describe("shouldGenerate", () => {
     expect(reason).toBe("new-commits");
   });
 });
+import { lookupSummaryCodexModel } from "../src/agent-summary";
+
+test("a model lookup process exit becomes a summary error", async () => {
+  await expect(lookupSummaryCodexModel(process.cwd(), [
+    process.execPath, "-e", "process.exit(9)",
+  ])).rejects.toThrow("exited with code 9");
+});
