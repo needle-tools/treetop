@@ -3,6 +3,7 @@ import {
   shouldCancelBackgroundSummary,
   shouldAutoSummarizeTui,
   MIN_TURNS_TO_SEED,
+  isSessionSummaryOutdated,
   type TuiAutoSummaryInput,
 } from "../src/tui-auto-summary";
 
@@ -104,3 +105,11 @@ describe("shouldCancelBackgroundSummary", () => {
     ).toBe(false);
   });
 });
+
+ test("summary freshness follows conversation timestamps across sliding transcript windows", () => {
+  const summary = "2026-11-30T11:01:25Z";
+  expect(isSessionSummaryOutdated(summary, false, [{role: "user", timestamp: "2026-12-02T06:43:44Z"}])).toBe(true);
+  expect(isSessionSummaryOutdated(summary, false, [{role: "assistant", timestamp: "2026-11-30T10:00:00Z"}])).toBe(false);
+  expect(isSessionSummaryOutdated(summary, true, [])).toBe(true);
+  expect(isSessionSummaryOutdated(summary, false, [{role: "tool", timestamp: "2026-12-02T06:43:44Z"}])).toBe(false);
+ });

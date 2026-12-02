@@ -62,6 +62,7 @@
   } from "./summary-queue";
   import {
     shouldAutoSummarizeTui,
+    isSessionSummaryOutdated,
     shouldCancelBackgroundSummary,
   } from "./tui-auto-summary";
   import { openRepair } from "./repair-session-dialog";
@@ -761,15 +762,10 @@
    *  session. Empty when there's no summary or it predates titles. */
   let summaryTitle: string = "";
   let summarySource: string = "";
-  /** Total user+assistant text turns at the moment the cached
-   *  summary was generated. The Refresh chip is hidden when the
-   *  current count is within 2 of this — a fresh summary stays
-   *  useful for a few more turns, so we don't badger the user. */
-  let summaryTotalMessages: number = 0;
-  /** "Show Refresh" gate: hide the chip when a summary exists and
-   *  fewer than 2 messages have been added since. Counts only
-   *  user/assistant turns with non-empty text (same shape the
-   *  sampler stores under `totalMessages`). */
+  // The transcript position sampled by the saved summary, independent of
+  // the number of messages retained in the UI's sliding history window.
+  let summaryGeneratedAt: string | undefined;
+  let summaryReportedStale = false;
   $: currentSampledCount = ((): number => {
     const msgs = session?.messages;
     if (!msgs) return 0;
@@ -785,10 +781,9 @@
     }
     return n;
   })();
-  $: messagesSinceSummary = summarySnippet
-    ? Math.max(0, currentSampledCount - summaryTotalMessages)
-    : 0;
-  $: shouldShowRefresh = !!summarySnippet && messagesSinceSummary >= 2;
+  $: shouldShowRefresh = !!summarySnippet && isSessionSummaryOutdated(
+    summaryGeneratedAt, summaryReportedStale, session?.messages ?? [],
+  );
   /** True while a Refresh summary stream is running in-place
    *  (chip-driven, no dialog). Drives the chip label/disabled
    *  state and the snippet's live-update mode. */
@@ -807,8 +802,9 @@
       summarySnippet = "";
       summaryModel = "";
       summaryTitle = "";
-      summaryTotalMessages = 0;
       summarySource = "";
+      summaryGeneratedAt = undefined;
+      summaryReportedStale = false;
       return;
     }
     const targetSource = sessionFileSource;
@@ -822,14 +818,19 @@
       summarySnippet = body?.summary?.body?.trim() ?? "";
       summaryModel = body?.summary?.frontmatter?.model ?? "";
       summaryTitle = body?.summary?.frontmatter?.title ?? "";
-      summaryTotalMessages = body?.summary?.frontmatter?.totalMessages ?? 0;
       summarySource = targetSource;
+      const sourceMtime = body?.summary?.frontmatter?.sourceMtimeMs;
+      summaryGeneratedAt = typeof sourceMtime === "number"
+        ? new Date(sourceMtime).toISOString()
+        : body?.summary?.frontmatter?.generatedAt;
+      summaryReportedStale = body?.stale === true;
     } catch {
       if (targetSource === sessionFileSource) {
         summarySnippet = "";
         summaryModel = "";
         summaryTitle = "";
-        summaryTotalMessages = 0;
+        summaryGeneratedAt = undefined;
+        summaryReportedStale = false;
       }
     }
   }
@@ -1253,7 +1254,7 @@
           // don't pile up Ollama calls.
           if (
             shouldAutoSummarizeTui({
-              enabled: backgroundSummariesEnabled,
+              enabled: backgroundSummariesEnabled && columnNearViewport,
               refreshing: summaryRefreshing,
               hasSummary: !!summarySnippet,
               sampledCount: currentSampledCount,
@@ -6269,6 +6270,7 @@
                   >
                 </span>
               {:else if summarySnippet}
+                {#if shouldShowRefresh}<span class="dim">Outdated: </span>{/if}
                 {summarySnippet}
                 {#if summaryModel}
                   <span class="tui-summary-model">{summaryModel}</span>
@@ -6375,6 +6377,7 @@
                 >
               </span>
             {:else if summarySnippet}
+              {#if shouldShowRefresh}<span class="dim">Outdated: </span>{/if}
               {summarySnippet}
               {#if summaryModel}
                 <span class="tui-summary-model">{summaryModel}</span>

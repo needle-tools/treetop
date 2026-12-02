@@ -805,3 +805,22 @@ describe("createSessionPoller", () => {
     expect(liveInflight).toEqual([["send-1"]]);
   });
 });
+
+test("keeps cursor indexes aligned with retained history after the daemon tail slides", async () => {
+ let phase = 0;
+ const cursors: unknown[] = [];
+ const { fn } = makeFetch((url, init) => {
+  if (!url.includes("/api/sessions/batch")) return jsonResponse([]);
+  cursors.push(JSON.parse(String(init?.body)).sources[0].messageCursor);
+  phase++;
+  return jsonResponse({results: [phase === 1
+   ? {source: "slide", status: 200, etag: "1", body: '{"messages":["a","b"]}', messageHashes: ["a","b"]}
+   : {source: "slide", status: 206, etag: String(phase), session: {}, patch: {oldStart: 1, oldEnd: phase === 2 ? 2 : 3, messages: [phase === 2 ? "c" : "latest user message"]}, messageHashes: phase === 2 ? ["b","c"] : ["b","c","latest"]}]});
+ });
+ const poller = createSessionPoller({fetchImpl: fn, isIdle: () => false});
+ const bodies: string[] = [];
+ poller.register({source: "slide", getSessionId: () => undefined, onSession: body => bodies.push(body), onInflight: noop});
+ await poller.tick(); await poller.tick(); await poller.tick();
+ expect(cursors[2]).toEqual([{index: 2, hash: "c"}, {index: 1, hash: "b"}, {index: 0, hash: "a"}]);
+ expect(JSON.parse(bodies[2]).messages).toEqual(["a", "b", "c", "latest user message"]);
+});

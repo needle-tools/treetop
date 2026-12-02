@@ -74,6 +74,8 @@ export function enqueueSummary(job: SummaryJob): () => void {
 export interface CachedSessionSummary {
   body?: string;
   frontmatter?: {
+    generatedAt?: string;
+    sourceMtimeMs?: number;
     model?: string;
     totalMessages?: number;
     title?: string;
@@ -81,6 +83,7 @@ export interface CachedSessionSummary {
 }
 
 interface SessionSummaryResponse {
+  stale?: boolean;
   summary?: CachedSessionSummary | null;
 }
 

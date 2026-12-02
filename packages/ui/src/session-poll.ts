@@ -334,7 +334,11 @@ export function createSessionPoller(deps: SessionPollerDeps): SessionPoller {
               }
             } else if (result.status === 206) {
               g.etag = result.etag;
-              g.messageHashes = result.messageHashes;
+              // The component retains scrollback before the daemon's moving
+              // tail. Cursor indexes must address that same retained history.
+              g.messageHashes = (g.messageHashes ?? [])
+                .slice(0, result.patch.oldStart)
+                .concat(result.messageHashes);
               const cacheKey = sessionCacheKey(daemonId, result.source);
               if (g.reg.onSessionPatch) {
                 g.lastBody = undefined;

@@ -1343,3 +1343,16 @@ mistaken for sleep. This remains an estimate based on Treetop interactions, with
 system-wide keyboard/mouse monitoring. Timelapse screenshots retain their separate
 foreground-window gate. The selected day is now plain text instead of a date input;
 selected heatmap cells no longer have a white outline (keyboard focus stays green).
+
+
+### Session summary freshness and retained transcript cursors (2026-12-02)
+
+Summary freshness now honors the daemon stale flag and compares conversation
+message timestamps with the saved source modification time (generation time for
+older summaries), rather than subtracting a full-session count from a bounded
+UI tail. Visible terminal sessions retain the five-minute refresh cadence;
+outdated cached summaries are labeled until regeneration succeeds. Transcript
+polling remains independent. Tail patches retain prior cursor hashes alongside
+retained scrollback so subsequent patches address the same message positions.
+Regression tests cover old summaries with a short recent window and consecutive
+polls after the daemon tail slides. No production restart or build performed.

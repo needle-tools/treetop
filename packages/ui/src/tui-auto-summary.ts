@@ -58,3 +58,19 @@ export function shouldCancelBackgroundSummary(i: {
 }): boolean {
   return !i.enabled && i.backgroundRequestActive;
 }
+
+/** Compare the summary's generation position with conversation timestamps.
+ * Counts cannot establish freshness once a bounded transcript window slides. */
+export function isSessionSummaryOutdated(
+  generatedAt: string | undefined,
+  stale: boolean,
+  messages: readonly { role: string; timestamp?: string }[],
+): boolean {
+  if (stale) return true;
+  const generated = Date.parse(generatedAt ?? "");
+  if (!Number.isFinite(generated)) return true;
+  return messages.some(message =>
+    (message.role === "user" || message.role === "assistant") &&
+    Date.parse(message.timestamp ?? "") > generated,
+  );
+}
