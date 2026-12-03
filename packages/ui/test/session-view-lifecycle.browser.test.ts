@@ -428,6 +428,330 @@ function emitCodexEvents(events: readonly unknown[]): void {
 }
 
 describe("SessionView browser lifecycle", { concurrency: false }, () => {
+  test("anchors a large model catalog to its pill outside a clipped lane", async () => {
+    const page = await openHarness({
+      query: "lanes=horizontal",
+      setup: async (page) => {
+        await page.route("**/api/codex-app/models?**", (route) =>
+          route.fulfill({
+            json: {
+              models: Array.from({ length: 60 }, (_, i) => ({
+                id: `test-model-${i}`,
+                displayName: `Test model ${i}`,
+              })),
+            },
+          }),
+        );
+      },
+    });
+    try {
+      await page.setViewportSize({ width: 900, height: 420 });
+      await page.locator(".lane-viewport").evaluate((el) => {
+        (el as HTMLElement).style.width = "245px";
+      });
+      const trigger = page.getByTitle("codex settings — model & effort", {
+        exact: true,
+      });
+      await trigger.click();
+      const dialog = page.getByRole("dialog", { name: "Codex settings" });
+      await dialog.waitFor({ timeout: 3000 });
+      assert(await dialog.evaluate((el) => el.matches(":modal")));
+      const pill = (await trigger.boundingBox())!;
+      const menu = (await dialog.boundingBox())!;
+      assert(
+        Math.abs(menu.x - pill.x) < 2,
+        "The picker should align with its pill",
+      );
+      assert(
+        menu.y >= pill.y + pill.height && menu.y - (pill.y + pill.height) < 12,
+        "The picker should open just below its pill",
+      );
+      const apply = dialog.getByRole("button", { name: "Apply", exact: true });
+      const lastModel = dialog.getByRole("button", {
+        name: "Test model 59",
+        exact: true,
+      });
+      await lastModel.scrollIntoViewIfNeeded();
+      await lastModel.click();
+      assert(
+        await apply.evaluate((el) => {
+          const r = el.getBoundingClientRect();
+          return (
+            r.left > 245 &&
+            r.bottom <= innerHeight &&
+            el.contains(
+              document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2),
+            )
+          );
+        }),
+        "Apply is clipped or covered by the lane",
+      );
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "hidden", timeout: 3000 });
+      assert.equal(await trigger.getAttribute("aria-expanded"), "false");
+      assert(await trigger.evaluate((el) => document.activeElement === el));
+      assert(!(await trigger.innerText()).includes("test-model-59"));
+
+      await page.locator(".lane-viewport").evaluate((el) => {
+        Object.assign((el as HTMLElement).style, {
+          position: "fixed",
+          left: "735px",
+          top: "358px",
+        });
+      });
+      await trigger.click();
+      await dialog.waitFor({ timeout: 3000 });
+      const lowerPill = (await trigger.boundingBox())!;
+      const upperMenu = (await dialog.boundingBox())!;
+      assert(
+        upperMenu.y >= 0 &&
+          upperMenu.y + upperMenu.height <= lowerPill.y &&
+          lowerPill.y - (upperMenu.y + upperMenu.height) < 12,
+        "The picker should open above a pill near the bottom edge",
+      );
+      assert(
+        Math.abs(
+          upperMenu.x + upperMenu.width - (lowerPill.x + lowerPill.width),
+        ) < 2,
+        "The picker should align its right edge near the right side of the viewport",
+      );
+
+      await page.setViewportSize({ width: 820, height: 420 });
+      await waitForCondition(
+        async () =>
+          dialog.evaluate((el) => {
+            const bounds = el.getBoundingClientRect();
+            return bounds.left >= 7 && bounds.right <= innerWidth - 7;
+          }),
+        "The picker did not stay inside the resized viewport",
+      );
+      await lastModel.click();
+      const option = (await lastModel.boundingBox())!;
+      await page.mouse.move(
+        option.x + option.width / 2,
+        option.y + option.height / 2,
+      );
+      await page.mouse.down();
+      await page.mouse.move(3, 3);
+      await page.mouse.up();
+      assert(
+        await dialog.isVisible(),
+        "Releasing outside the picker should not cancel an inside press",
+      );
+      await page.mouse.click(3, 3);
+      await dialog.waitFor({ state: "hidden", timeout: 3000 });
+      assert(!(await trigger.innerText()).includes("test-model-59"));
+    } finally {
+      await page.close();
+    }
+  }, 30000);
+
+  test("applying settings keeps the composer draft and attachment in the same session", async () => {
+    const nextModel = "gpt-test-replacement";
+    const page = await openHarness({
+      setup: async (page) => {
+        await page.route("**/api/codex-app/models?**", (route) =>
+          route.fulfill({
+            json: {
+              models: [
+                { id: "gpt-6.1", supportedReasoningEfforts: ["low", "high"] },
+                {
+                  id: nextModel,
+                  displayName: "Replacement model",
+                  supportedReasoningEfforts: ["low", "high"],
+                },
+              ],
+            },
+          }),
+        );
+      },
+    });
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    try {
+      await completeLatestTurn(page);
+      const draft = "Keep this unsent draft";
+      const composer = page.locator(".composer-input");
+      await composer.fill(draft);
+      await composer.evaluate((el) => {
+        (el as HTMLElement).dataset.draftProbe = "original";
+        const data = new DataTransfer();
+        data.setData(
+          "application/x-supergit-inline-attachment+json",
+          JSON.stringify({
+            attachment: {
+              kind: "image",
+              path: "/tmp/settings-draft.png",
+              filename: "settings-draft.png",
+            },
+          }),
+        );
+        el.dispatchEvent(
+          new DragEvent("drop", {
+            bubbles: true,
+            cancelable: true,
+            dataTransfer: data,
+          }),
+        );
+      });
+      const attachment = page.getByRole("button", {
+        name: "Open settings-draft.png",
+        exact: true,
+      });
+      await attachment.waitFor({ timeout: 3000 });
+      const settings = page.getByTitle("codex settings — model & effort", {
+        exact: true,
+      });
+      await settings.click();
+      await page
+        .getByRole("button", { name: "Replacement model", exact: true })
+        .click({ timeout: 3000 });
+      await page
+        .getByRole("button", { name: /^high$/i })
+        .click({ timeout: 3000 });
+      await page.getByRole("button", { name: "Apply", exact: true }).click();
+      await waitForCondition(
+        async () => (await settings.innerText()).includes(nextModel),
+        "The new model was not applied",
+      );
+      assert.equal(await composer.inputValue(), draft);
+      assert.equal(await composer.getAttribute("data-draft-probe"), "original");
+      assert(await attachment.isVisible());
+      const request = page.waitForRequest(
+        (req) =>
+          req.method() === "POST" &&
+          new URL(req.url()).pathname === "/api/codex-app/turns",
+        { timeout: 3000 },
+      );
+      await composer.press("Enter");
+      const payload = (await request).postDataJSON();
+      assert.equal(payload.text, draft);
+      assert.equal(payload.model, nextModel);
+      assert.equal(payload.effort, "high");
+      assert.deepEqual(
+        payload.input.filter(
+          (item: { type: string }) => item.type === "localImage",
+        ),
+        [{ type: "localImage", path: "/tmp/settings-draft.png" }],
+      );
+      assert.deepEqual(pageErrors, []);
+    } finally {
+      await page.close();
+    }
+  }, 30000);
+
+  test("applying one setting preserves a model refreshed while the picker is open", async () => {
+    const refreshedModel = "gpt-test-history-refresh";
+    const page = await openHarness({
+      setup: async (page) => {
+        await page.route("**/api/codex-app/models?**", (route) =>
+          route.fulfill({
+            json: {
+              models: [
+                { id: "gpt-6.1", supportedReasoningEfforts: ["low", "high"] },
+                {
+                  id: refreshedModel,
+                  supportedReasoningEfforts: ["low", "high"],
+                },
+              ],
+            },
+          }),
+        );
+      },
+    });
+    try {
+      const settings = page.getByTitle("codex settings — model & effort", {
+        exact: true,
+      });
+      await settings.click();
+      const dialog = page.getByRole("dialog", { name: "Codex settings" });
+      const apply = dialog.getByRole("button", { name: "Apply", exact: true });
+      assert(await apply.isDisabled());
+      await dialog.getByRole("button", { name: /^high$/i }).click();
+      assert(await apply.isEnabled());
+
+      sessionModel = refreshedModel;
+      await completeLatestTurn(page);
+      await waitForCondition(
+        async () => (await settings.innerText()).includes(refreshedModel),
+        "The header did not receive the refreshed model",
+      );
+      await apply.click();
+      const composer = page.locator(".composer-input");
+      await composer.fill("Continue with the refreshed model");
+      const request = page.waitForRequest(
+        (req) =>
+          req.method() === "POST" &&
+          new URL(req.url()).pathname === "/api/codex-app/turns",
+        { timeout: 3000 },
+      );
+      await composer.press("Enter");
+      const payload = (await request).postDataJSON();
+      assert.equal(payload.model, refreshedModel);
+      assert.equal(payload.effort, "high");
+    } finally {
+      sessionModel = "gpt-6.1";
+      await page.close();
+    }
+  }, 30000);
+
+  test("applying terminal settings refreshes the terminal without remounting its session header", async () => {
+    const page = await browser.newPage();
+    const commands: string[][] = [];
+    const nextModel = "gpt-test-terminal";
+    try {
+      await page.route("**/api/terminals", async (route) => {
+        if (route.request().method() !== "POST") return route.continue();
+        commands.push(route.request().postDataJSON().cmd);
+        await route.fulfill({
+          json: { id: `settings-terminal-${commands.length}`, pid: 123 },
+        });
+      });
+      await page.routeWebSocket(
+        "**/api/terminals/settings-terminal-*/io",
+        (socket) => {
+          socket.send(Buffer.from("Terminal ready\r\n"));
+        },
+      );
+      await page.route("**/api/codex-app/models?**", (route) =>
+        route.fulfill({
+          json: {
+            models: [
+              { id: nextModel, displayName: "Terminal replacement model" },
+            ],
+          },
+        }),
+      );
+      await page.goto(
+        `${origin}/test/browser/session-view-lifecycle.html?terminal=spawn&recovery`,
+        { waitUntil: "networkidle" },
+      );
+      const trigger = page.getByTitle("codex settings — model & effort", {
+        exact: true,
+      });
+      await trigger.evaluate((el) => {
+        (el as HTMLElement).dataset.headerProbe = "original";
+      });
+      await waitForCondition(
+        async () => commands.length === 1,
+        "The original terminal did not spawn",
+      );
+      await trigger.click();
+      await page
+        .getByRole("button", { name: "Terminal replacement model", exact: true })
+        .click({ timeout: 3000 });
+      await page.getByRole("button", { name: "Apply", exact: true }).click();
+      await waitForCondition(
+        async () => commands.length === 2,
+        "Applying the model did not refresh the terminal",
+      );
+      assert(commands[1]?.includes(nextModel));
+      assert.equal(await trigger.getAttribute("data-header-probe"), "original");
+    } finally {
+      await page.close();
+    }
+  }, 30000);
+
   test("stalled CLI resume offers an explicit standalone retry and remembers it", async () => {
     const page = await browser.newPage();
     const commands: string[][] = [];

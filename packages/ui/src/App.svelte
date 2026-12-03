@@ -2964,22 +2964,14 @@
     markTransientDiscovery(replacement.source);
   }
 
-  /** Per-source remount counter for agent columns. Bumped whenever the
-   *  user switches model/effort so the `{#key}` wrapping the column tears
-   *  down its TerminalView and spawns a fresh one — which, because the
-   *  session already has a resumeSessionId, comes back as
-   *  `claude --resume <sid> --model <new>` / `codex resume --model <new>`
-   *  and continues the same thread.
-   *  This is the exact lifecycle a page reload of a live TUI already
-   *  uses (unmount closes the WS → daemon grace-reaps the old PTY → the
-   *  remount resumes), so no extra PTY-kill plumbing is needed. */
+  // Reload the terminal renderer when settings change so its resume command
+  // uses the new flags. The surrounding session owns the composer and its draft.
   let agentColGen: Record<string, number> = {};
   // Only an explicit menu action overrides a resumed CLI's remembered model.
   // Consume on spawn; never persist this launch intent across app restarts.
   let codexResumeModels: Record<string, string | undefined> = {};
 
-  /** Persist an agent model/effort choice onto the open-session entry and
-   *  remount the column so the change takes effect immediately. */
+  /** Persist the setting and refresh terminal launch flags for this session. */
   function setAgentSessionFlag(
     wtPath: string,
     source: string,
@@ -12990,145 +12982,195 @@
                                 effectiveSessionForView,
                                 wt.agents ?? [],
                               )}
-                              {#key agentColGen[s.source] ?? 0}
-                                <SessionView
-                                  backgroundSummariesEnabled={$backgroundSessionSummaries ===
-                                    true}
-                                  agent={s.agent as
-                                    | "claude"
-                                    | "codex"
-                                    | "copilot"}
-                                  source={s.source}
-                                  focusComposerSeq={composerFocusSeqBySource[
-                                    s.source
-                                  ] ?? 0}
-                                  resumeSessionId={s.resumeSessionId ??
-                                    agentMeta?.sessionId}
-                                  visualAppStopped={s.visualAppStopped ?? false}
-                                  transcriptSource={effectiveSessionForView.transcriptSource}
-                                  visualAppEnabled={isExplicitVisualSurface({
-                                    ...s,
-                                    resumeSessionId:
-                                      s.resumeSessionId ?? agentMeta?.sessionId,
-                                    transcriptSource:
-                                      s.transcriptSource ?? agentMeta?.source,
-                                  })}
-                                  artifactTrackingEnabled={artifactMapIsOpen(
+                              <SessionView
+                                terminalSettingsGeneration={agentColGen[s.source] ?? 0}
+                                backgroundSummariesEnabled={$backgroundSessionSummaries ===
+                                  true}
+                                agent={s.agent as
+                                  | "claude"
+                                  | "codex"
+                                  | "copilot"}
+                                source={s.source}
+                                focusComposerSeq={composerFocusSeqBySource[
+                                  s.source
+                                ] ?? 0}
+                                resumeSessionId={s.resumeSessionId ??
+                                  agentMeta?.sessionId}
+                                visualAppStopped={s.visualAppStopped ?? false}
+                                transcriptSource={effectiveSessionForView.transcriptSource}
+                                visualAppEnabled={isExplicitVisualSurface({
+                                  ...s,
+                                  resumeSessionId:
+                                    s.resumeSessionId ?? agentMeta?.sessionId,
+                                  transcriptSource:
+                                    s.transcriptSource ?? agentMeta?.source,
+                                })}
+                                artifactTrackingEnabled={artifactMapIsOpen(
+                                  wt.path,
+                                  s.source,
+                                )}
+                                onArtifactItemsChange={(items) =>
+                                  publishArtifactItems(
                                     wt.path,
                                     s.source,
+                                    items,
                                   )}
-                                  onArtifactItemsChange={(items) =>
-                                    publishArtifactItems(
-                                      wt.path,
-                                      s.source,
-                                      items,
-                                    )}
-                                  onOpenArtifactMap={() =>
-                                    openArtifactMap(wt.path, s.source)}
-                                  onOpenContextView={(contextSource) =>
-                                    openContextView(
-                                      wt.path,
-                                      s.source,
-                                      contextSource,
-                                    )}
-                                  wtPath={wt.path}
-                                  daemonId={daemonIdForWorktreePath(
-                                    repos,
+                                onOpenArtifactMap={() =>
+                                  openArtifactMap(wt.path, s.source)}
+                                onOpenContextView={(contextSource) =>
+                                  openContextView(
                                     wt.path,
+                                    s.source,
+                                    contextSource,
                                   )}
-                                  totalMessageCount={agentMeta?.messageCount}
-                                  fileSizeBytes={agentMeta?.fileSizeBytes}
-                                  contextTokens={agentMeta?.contextTokens}
-                                  contextTokensExact={agentMeta?.contextTokensExact}
-                                  contextWindow={agentMeta?.contextWindow}
-                                  model={agentMeta?.model}
-                                  indexedLastMessageIso={agentMeta?.lastMessageTs}
-                                  pricingUsage={agentMeta?.pricingUsage}
-                                  pricingUsageExact={agentMeta?.pricingUsageExact}
-                                  claudeModel={s.claudeModel}
-                                  claudeEffort={s.claudeEffort}
-                                  codexModelOverride={s.codexModel}
-                                  codexResumeModel={codexResumeModels[s.source]}
-                                  codexEffortOverride={s.codexEffort}
-                                  codexServiceTierOverride={s.codexServiceTier}
-                                  codexSandboxOverride={s.codexSandbox}
-                                  codexReviewerOverride={s.codexReviewer}
-                                  onSetCodexReviewer={(reviewer) => setAgentSessionFlag(wt.path, s.source, { codexReviewer: reviewer })}
-                                  codexApprovalOverride={s.codexApproval}
-                                  codexSummaryOverride={s.codexSummary}
-                                  onSetClaudeModel={(m) =>
-                                    setAgentSessionFlag(wt.path, s.source, {
-                                      claudeModel: m,
-                                    })}
-                                  onSetClaudeEffort={(e) =>
-                                    setAgentSessionFlag(wt.path, s.source, {
-                                      claudeEffort: e,
-                                    })}
-                                  onSetCodexModel={(m) =>
-                                    setAgentSessionFlag(wt.path, s.source, {
-                                      codexModel: m,
-                                    })}
-                                  onSetCodexEffort={(e) =>
-                                    setAgentSessionFlag(wt.path, s.source, {
-                                      codexEffort: e,
-                                    })}
-                                  onSetCodexServiceTier={(tier) =>
-                                    setAgentSessionFlag(wt.path, s.source, {
-                                      codexServiceTier: tier,
-                                    })}
-                                  onSetCodexSandbox={(sandbox) =>
-                                    setAgentSessionFlag(wt.path, s.source, {
-                                      codexSandbox: sandbox,
-                                    })}
-                                  onSetCodexApproval={(approval) =>
-                                    setAgentSessionFlag(wt.path, s.source, {
-                                      codexApproval: approval,
-                                    })}
-                                  onSetCodexSummary={(summary) =>
-                                    setAgentSessionFlag(wt.path, s.source, {
-                                      codexSummary: summary,
-                                    })}
-                                  attachTermId={s.attachTermId}
-                                  spawnReady={initialTerminalSnapshotReady && !$backgroundRestorePending}
-                                  dormant={dormantTuiSources.has(s.source) && !openSessionHasLiveTerminal(s, { liveTerminalIds, newTermIds, transientExited })}
-                                  manualTitleOverride={agentMeta?.manualTitle ??
-                                    newSessionTitles[titleSource] ??
-                                    newSessionTitles[s.source]}
-                                  onTerminalStopped={() => {
-                                    const next = setSessionAttachTermId(openSessionsByWt, wt.path, s.source, undefined);
-                                    openSessionsByWt = { ...next, [wt.path]: (next[wt.path] ?? []).map(entry => entry.source === s.source && entry.agent === "codex" ? { ...entry, visualAppStopped: true } : entry) };
-                                  }}
-                                  onSpawn={(id) => {
-                                    codexResumeModels = { ...codexResumeModels, [s.source]: undefined };
-                                    markTerminalLive(id);
-                                    // Keep this session's attachTermId on the
-                                    // live PTY so a remount (model/effort
-                                    // switch) or reopen reattaches to the
-                                    // running TUI instead of a stale id —
-                                    // which would 404 and force a respawn.
-                                    const next = setSessionAttachTermId(
-                                      openSessionsByWt,
-                                      wt.path,
-                                      s.source,
-                                      id,
-                                    );
-                                    if (next !== openSessionsByWt)
-                                      openSessionsByWt = next;
-                                  }}
-                                  initialMode={s.mode === "terminal"
-                                    ? "terminal"
-                                    : "read"}
-                                  initialTranscriptSurface={transcriptSurfaceForSession(
+                                wtPath={wt.path}
+                                daemonId={daemonIdForWorktreePath(
+                                  repos,
+                                  wt.path,
+                                )}
+                                totalMessageCount={agentMeta?.messageCount}
+                                fileSizeBytes={agentMeta?.fileSizeBytes}
+                                contextTokens={agentMeta?.contextTokens}
+                                contextTokensExact={agentMeta?.contextTokensExact}
+                                contextWindow={agentMeta?.contextWindow}
+                                model={agentMeta?.model}
+                                indexedLastMessageIso={agentMeta?.lastMessageTs}
+                                pricingUsage={agentMeta?.pricingUsage}
+                                pricingUsageExact={agentMeta?.pricingUsageExact}
+                                claudeModel={s.claudeModel}
+                                claudeEffort={s.claudeEffort}
+                                codexModelOverride={s.codexModel}
+                                codexResumeModel={codexResumeModels[s.source]}
+                                codexEffortOverride={s.codexEffort}
+                                codexServiceTierOverride={s.codexServiceTier}
+                                codexSandboxOverride={s.codexSandbox}
+                                codexReviewerOverride={s.codexReviewer}
+                                onSetCodexReviewer={(reviewer) => setAgentSessionFlag(wt.path, s.source, { codexReviewer: reviewer })}
+                                codexApprovalOverride={s.codexApproval}
+                                codexSummaryOverride={s.codexSummary}
+                                onSetClaudeModel={(m) =>
+                                  setAgentSessionFlag(wt.path, s.source, {
+                                    claudeModel: m,
+                                  })}
+                                onSetClaudeEffort={(e) =>
+                                  setAgentSessionFlag(wt.path, s.source, {
+                                    claudeEffort: e,
+                                  })}
+                                onSetCodexModel={(m) =>
+                                  setAgentSessionFlag(wt.path, s.source, {
+                                    codexModel: m,
+                                  })}
+                                onSetCodexEffort={(e) =>
+                                  setAgentSessionFlag(wt.path, s.source, {
+                                    codexEffort: e,
+                                  })}
+                                onSetCodexServiceTier={(tier) =>
+                                  setAgentSessionFlag(wt.path, s.source, {
+                                    codexServiceTier: tier,
+                                  })}
+                                onSetCodexSandbox={(sandbox) =>
+                                  setAgentSessionFlag(wt.path, s.source, {
+                                    codexSandbox: sandbox,
+                                  })}
+                                onSetCodexApproval={(approval) =>
+                                  setAgentSessionFlag(wt.path, s.source, {
+                                    codexApproval: approval,
+                                  })}
+                                onSetCodexSummary={(summary) =>
+                                  setAgentSessionFlag(wt.path, s.source, {
+                                    codexSummary: summary,
+                                  })}
+                                attachTermId={s.attachTermId}
+                                spawnReady={initialTerminalSnapshotReady && !$backgroundRestorePending}
+                                dormant={dormantTuiSources.has(s.source) && !openSessionHasLiveTerminal(s, { liveTerminalIds, newTermIds, transientExited })}
+                                manualTitleOverride={agentMeta?.manualTitle ??
+                                  newSessionTitles[titleSource] ??
+                                  newSessionTitles[s.source]}
+                                onTerminalStopped={() => {
+                                  const next = setSessionAttachTermId(openSessionsByWt, wt.path, s.source, undefined);
+                                  openSessionsByWt = { ...next, [wt.path]: (next[wt.path] ?? []).map(entry => entry.source === s.source && entry.agent === "codex" ? { ...entry, visualAppStopped: true } : entry) };
+                                }}
+                                onSpawn={(id) => {
+                                  codexResumeModels = { ...codexResumeModels, [s.source]: undefined };
+                                  markTerminalLive(id);
+                                  // Keep this session's attachTermId on the
+                                  // live PTY so a remount (model/effort
+                                  // switch) or reopen reattaches to the
+                                  // running TUI instead of a stale id —
+                                  // which would 404 and force a respawn.
+                                  const next = setSessionAttachTermId(
+                                    openSessionsByWt,
+                                    wt.path,
+                                    s.source,
+                                    id,
+                                  );
+                                  if (next !== openSessionsByWt)
+                                    openSessionsByWt = next;
+                                }}
+                                initialMode={s.mode === "terminal"
+                                  ? "terminal"
+                                  : "read"}
+                                initialTranscriptSurface={transcriptSurfaceForSession(
+                                  {
+                                    ...s,
+                                    resumeSessionId:
+                                      s.resumeSessionId ??
+                                      agentMeta?.sessionId,
+                                    transcriptSource:
+                                      s.transcriptSource ?? agentMeta?.source,
+                                  },
+                                )}
+                                onTranscriptSurfaceChange={(surface) => {
+                                  rememberSessionSurface(
                                     {
                                       ...s,
                                       resumeSessionId:
                                         s.resumeSessionId ??
                                         agentMeta?.sessionId,
                                       transcriptSource:
-                                        s.transcriptSource ?? agentMeta?.source,
+                                        s.transcriptSource ??
+                                        agentMeta?.source,
                                     },
+                                    surface,
+                                  );
+                                }}
+                                onVisualResume={() => {
+                                  resumeCodexVisualSession(
+                                    wt.path,
+                                    s,
+                                    s.resumeSessionId ?? agentMeta?.sessionId,
+                                    s.transcriptSource ?? agentMeta?.source,
+                                  );
+                                }}
+                                onStopVisualApp={() => stopCodexVisualSession(wt.path, s, s.transcriptSource ?? agentMeta?.source)}
+                                parentTaskContext={s.parentTaskContext}
+                                onOpenSubagent={(subagentId, surface, context) =>
+                                  void openSubagentSession(
+                                    wt.path,
+                                    s.source,
+                                    s.agent,
+                                    subagentId,
+                                    surface,
+                                    context,
                                   )}
-                                  onTranscriptSurfaceChange={(surface) => {
+                                onNavigateBack={s.returnSource
+                                  ? () =>
+                                      scrollNewColIntoView(
+                                        wt.path,
+                                        s.returnSource!,
+                                      )
+                                  : undefined}
+                                onOpenRemotePath={(remoteHost, remotePath) =>
+                                  void openTranscriptRemotePath(
+                                    wt.path,
+                                    remoteHost,
+                                    remotePath,
+                                  )}
+                                onModeChange={(m) => {
+                                  if (m === "terminal") {
+                                    // Explicit resume — the one way a
+                                    // dormant session comes back to life.
+                                    wakeDormantTui(s.source);
                                     rememberSessionSurface(
                                       {
                                         ...s,
@@ -13139,116 +13181,65 @@
                                           s.transcriptSource ??
                                           agentMeta?.source,
                                       },
-                                      surface,
+                                      "terminal",
                                     );
-                                  }}
-                                  onVisualResume={() => {
-                                    resumeCodexVisualSession(
-                                      wt.path,
-                                      s,
-                                      s.resumeSessionId ?? agentMeta?.sessionId,
-                                      s.transcriptSource ?? agentMeta?.source,
-                                    );
-                                  }}
-                                  onStopVisualApp={() => stopCodexVisualSession(wt.path, s, s.transcriptSource ?? agentMeta?.source)}
-                                  parentTaskContext={s.parentTaskContext}
-                                  onOpenSubagent={(subagentId, surface, context) =>
-                                    void openSubagentSession(
-                                      wt.path,
-                                      s.source,
-                                      s.agent,
-                                      subagentId,
-                                      surface,
-                                      context,
-                                    )}
-                                  onNavigateBack={s.returnSource
-                                    ? () =>
-                                        scrollNewColIntoView(
-                                          wt.path,
-                                          s.returnSource!,
-                                        )
-                                    : undefined}
-                                  onOpenRemotePath={(remoteHost, remotePath) =>
-                                    void openTranscriptRemotePath(
-                                      wt.path,
-                                      remoteHost,
-                                      remotePath,
-                                    )}
-                                  onModeChange={(m) => {
-                                    if (m === "terminal") {
-                                      // Explicit resume — the one way a
-                                      // dormant session comes back to life.
-                                      wakeDormantTui(s.source);
-                                      rememberSessionSurface(
-                                        {
-                                          ...s,
-                                          resumeSessionId:
-                                            s.resumeSessionId ??
-                                            agentMeta?.sessionId,
-                                          transcriptSource:
-                                            s.transcriptSource ??
-                                            agentMeta?.source,
-                                        },
-                                        "terminal",
-                                      );
+                                  }
+                                  // Persist so a reload restores the same view —
+                                  // otherwise a user who clicked "Resume in
+                                  // terminal" before refreshing lands back in
+                                  // history view.
+                                  const next = setSessionMode(
+                                    openSessionsByWt,
+                                    wt.path,
+                                    s.source,
+                                    m,
+                                  );
+                                  if (next !== openSessionsByWt)
+                                    openSessionsByWt = next;
+                                }}
+                                onWorkingChange={(w) => {
+                                  const wasWorking =
+                                    !!transientWorking[s.source];
+                                  transientWorking = {
+                                    ...transientWorking,
+                                    [s.source]: w,
+                                  };
+                                  if (wasWorking && !w) {
+                                    const start = workingStartedAt[s.source];
+                                    const worked = start
+                                      ? Date.now() - start
+                                      : 0;
+                                    if (worked >= MIN_WORKING_FOR_PULSE_MS) {
+                                      scheduleFinished(s.source);
                                     }
-                                    // Persist so a reload restores the same view —
-                                    // otherwise a user who clicked "Resume in
-                                    // terminal" before refreshing lands back in
-                                    // history view.
-                                    const next = setSessionMode(
-                                      openSessionsByWt,
-                                      wt.path,
-                                      s.source,
-                                      m,
-                                    );
-                                    if (next !== openSessionsByWt)
-                                      openSessionsByWt = next;
-                                  }}
-                                  onWorkingChange={(w) => {
-                                    const wasWorking =
-                                      !!transientWorking[s.source];
-                                    transientWorking = {
-                                      ...transientWorking,
-                                      [s.source]: w,
-                                    };
-                                    if (wasWorking && !w) {
-                                      const start = workingStartedAt[s.source];
-                                      const worked = start
-                                        ? Date.now() - start
-                                        : 0;
-                                      if (worked >= MIN_WORKING_FOR_PULSE_MS) {
-                                        scheduleFinished(s.source);
-                                      }
-                                      workingStartedAt[s.source] = undefined;
-                                    } else if (w && !wasWorking) {
-                                      workingStartedAt[s.source] = Date.now();
-                                      markTransientDiscovery(s.source);
-                                      clearFinishedFor(s.source);
-                                    }
-                                  }}
-                                  onAwaitingChange={(a) => {
-                                    transientAwaiting = {
-                                      ...transientAwaiting,
-                                      [s.source]: a,
-                                    };
-                                  }}
-                                  starred={starredSessions.has(s.source)}
-                                  onToggleStar={() =>
-                                    toggleStarSession(s.source)}
-                                  onContinueWith={(targetAgent, ollamaModel) =>
-                                    void continueSessionWith(
-                                      wt.path,
-                                      s.transcriptSource ?? s.source,
-                                      targetAgent,
-                                      ollamaModel,
-                                    )}
-                                  onClose={() => closeSessionInWt(wt.path, s)}
-                                  onDragStart={(e) =>
-                                    handleSessionDragStart(e, wt.path, s.source)}
-                                  onTitleChange={() => void load()}
-                                />
-                              {/key}
+                                    workingStartedAt[s.source] = undefined;
+                                  } else if (w && !wasWorking) {
+                                    workingStartedAt[s.source] = Date.now();
+                                    markTransientDiscovery(s.source);
+                                    clearFinishedFor(s.source);
+                                  }
+                                }}
+                                onAwaitingChange={(a) => {
+                                  transientAwaiting = {
+                                    ...transientAwaiting,
+                                    [s.source]: a,
+                                  };
+                                }}
+                                starred={starredSessions.has(s.source)}
+                                onToggleStar={() =>
+                                  toggleStarSession(s.source)}
+                                onContinueWith={(targetAgent, ollamaModel) =>
+                                  void continueSessionWith(
+                                    wt.path,
+                                    s.transcriptSource ?? s.source,
+                                    targetAgent,
+                                    ollamaModel,
+                                  )}
+                                onClose={() => closeSessionInWt(wt.path, s)}
+                                onDragStart={(e) =>
+                                  handleSessionDragStart(e, wt.path, s.source)}
+                                onTitleChange={() => void load()}
+                              />
                             {/if}
                           </div>
                         {/each}

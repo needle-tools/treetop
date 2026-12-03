@@ -12,6 +12,9 @@
   const terminal = new URLSearchParams(location.search).has("terminal");
   const diffProbe = new URLSearchParams(location.search).has("diff-probe");
   const toolPercentProbe = new URLSearchParams(location.search).has("tool-percent-transcript");
+  let settingsGeneration = 0;
+  let selectedModel: string | undefined;
+  let selectedEffort: string | undefined;
   const transcriptNormalizer = createCodexTranscriptNormalizer();
   const toolPercentMessages = [
     { timestamp: "2026-10-14T12:00:00Z", type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "Check the directory" }] } },
@@ -25,7 +28,7 @@
     "@@ -1,2 +1,3 @@", "-short old line", `-${"old_variable\t値 ".repeat(50)}`,
     "+short new line", `+${"new_variable\t値 ".repeat(60)}`, " unchanged context",
   ].join("\n");
-  let attachTermId: string | undefined = terminal ? "test-terminal" : undefined;
+  let attachTermId: string | undefined = terminal && new URLSearchParams(location.search).get("terminal") !== "spawn" ? "test-terminal" : undefined;
   let openedSubagentId = "";
   const lanes = new URLSearchParams(location.search).has("lanes");
   const verticalLanes =
@@ -73,6 +76,12 @@
       visualAppStopped={stopped}
       {attachTermId}
       initialMode={terminal ? "terminal" : "read"}
+      codexModelOverride={selectedModel}
+      codexResumeModel={terminal ? selectedModel : undefined}
+      codexEffortOverride={selectedEffort}
+      terminalSettingsGeneration={settingsGeneration}
+      onSetCodexModel={(model) => { selectedModel = model; settingsGeneration += 1; }}
+      onSetCodexEffort={(effort) => { selectedEffort = effort; settingsGeneration += 1; }}
       onTerminalStopped={() => { attachTermId = undefined; stopped = true; }}
       onWorkingChange={(value) => (working = value)}
       onStopVisualApp={() => (stopped = true)}

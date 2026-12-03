@@ -398,6 +398,7 @@
    *  rendered, but their TerminalView must not spawn `agent resume` before
    *  the parent has had a chance to provide a live attachTermId. */
   export let spawnReady = true;
+  export let terminalSettingsGeneration = 0;
   /** Restored dormant: this session was idle past the restore threshold and
    *  was NOT among the most-recently-active ones kept warm, so it comes back
    *  listed and read-only with no PTY (see `selectDormantTuiSources`).
@@ -1969,7 +1970,7 @@
     return ic ? { ...ic, title: `effort: ${claudeEffort}` } : undefined;
   })();
 
-  /** Pill settings popover — mirrors the menu's model/effort selection. */
+  /** Settings shared by the pill dialog and the session menu. */
   $: agentSettings =
     agent === "claude"
       ? claudeAgentSettings({
@@ -4767,7 +4768,7 @@
     appendComposerAttachments(payload.attachments);
     sendError = "";
     composerAttachmentError = "";
-    void focusComposerSoon();
+    void focusComposerInput();
   }
 
   async function addComposerImageAttachment(
@@ -6663,61 +6664,63 @@
 
   {#if sendError && !showChatComposer}<p class="error" role="alert">{sendError}</p>{/if}
   {#if terminalMounted}
-    <TerminalView
-      bind:outputMenuItems={terminalOutputMenuItems}
-      bind:outputSharingActive={terminalOutputShared}
-      bind:outputSharingEnabled={terminalSharingEnabled}
-      bind:this={terminalInput}
-      cmd={agent === "codex"
-        ? [
-            // codex's `resume` subcommand takes a session id as a
-            // positional arg (per `codex resume --help`: picker by
-            // default, --last for most recent, or pass an id). We
-            // don't pass `--dangerously-bypass-approvals-and-sandbox`
-            // — that's the analog of claude's
-            // `--allow-dangerously-skip-permissions` and we leave
-            // approval policy to the user's codex config.
-            "codex",
-            "resume",
-            ...(codexResumeModel ? ["--model", codexResumeModel] : []),
-            ...codexTerminalConfigFlags(),
-            effectiveSessionId,
-          ]
-        : [
-            "claude",
-            "--resume",
-            effectiveSessionId,
-            // Unlocks the in-TUI option to switch to dangerously-skip-permissions
-            // (without enabling it by default). This is the flag from
-            // `claude --help` whose description is exactly "Enable bypassing all
-            // permission checks as an option, without it being enabled by default".
-            // Without it, the slash-command toggle inside the TUI is unavailable.
-            "--allow-dangerously-skip-permissions",
-            // Model/effort overrides picked from the header menu. Switching
-            // mid-thread is the "restart via resume" UX: the column remounts
-            // (see App's {#key}) so this PTY respawns with the new flag.
-            ...(claudeModel ? ["--model", claudeModel] : []),
-            ...(claudeEffort ? ["--effort", claudeEffort] : []),
-          ]}
-      cwd={effectiveSessionCwd}
-      ownerId={effectiveSessionId}
-      {agent}
-      sessionSource={source}
-      {attachTermId}
-      procName={`supergit-tui-${effectiveSessionId.slice(0, 8)}-${agent}`}
-      {daemonId}
-      onSpawn={(id) => {
-        cliExited = false;
-        terminalId = id;
-        onSpawn(id);
-      }}
-      onAwaitingChange={(a) => {
-        awaitingInput = a;
-        onAwaitingChange(a);
-      }}
-      onWorkingChange={reportTerminalWorking}
-      onExit={handleTerminalExit}
-    />
+    {#key terminalSettingsGeneration}
+      <TerminalView
+        bind:outputMenuItems={terminalOutputMenuItems}
+        bind:outputSharingActive={terminalOutputShared}
+        bind:outputSharingEnabled={terminalSharingEnabled}
+        bind:this={terminalInput}
+        cmd={agent === "codex"
+          ? [
+              // codex's `resume` subcommand takes a session id as a
+              // positional arg (per `codex resume --help`: picker by
+              // default, --last for most recent, or pass an id). We
+              // don't pass `--dangerously-bypass-approvals-and-sandbox`
+              // — that's the analog of claude's
+              // `--allow-dangerously-skip-permissions` and we leave
+              // approval policy to the user's codex config.
+              "codex",
+              "resume",
+              ...(codexResumeModel ? ["--model", codexResumeModel] : []),
+              ...codexTerminalConfigFlags(),
+              effectiveSessionId,
+            ]
+          : [
+              "claude",
+              "--resume",
+              effectiveSessionId,
+              // Unlocks the in-TUI option to switch to dangerously-skip-permissions
+              // (without enabling it by default). This is the flag from
+              // `claude --help` whose description is exactly "Enable bypassing all
+              // permission checks as an option, without it being enabled by default".
+              // Without it, the slash-command toggle inside the TUI is unavailable.
+              "--allow-dangerously-skip-permissions",
+              // Model/effort overrides picked from the header menu. Switching
+              // mid-thread is the "restart via resume" UX: the terminal view
+              // remounts with the new flags while the session stays open.
+              ...(claudeModel ? ["--model", claudeModel] : []),
+              ...(claudeEffort ? ["--effort", claudeEffort] : []),
+            ]}
+        cwd={effectiveSessionCwd}
+        ownerId={effectiveSessionId}
+        {agent}
+        sessionSource={source}
+        {attachTermId}
+        procName={`supergit-tui-${effectiveSessionId.slice(0, 8)}-${agent}`}
+        {daemonId}
+        onSpawn={(id) => {
+          cliExited = false;
+          terminalId = id;
+          onSpawn(id);
+        }}
+        onAwaitingChange={(a) => {
+          awaitingInput = a;
+          onAwaitingChange(a);
+        }}
+        onWorkingChange={reportTerminalWorking}
+        onExit={handleTerminalExit}
+      />
+    {/key}
   {:else if mode === "terminal"}
     <div class="session-body-deferred" aria-hidden="true"></div>
   {:else if mode === "read" && !renderReadBody}

@@ -21,11 +21,9 @@
    * jitter as the agent's first JSONL line lands and the metadata
    * fills in.
    */
-  import { onMount, onDestroy } from "svelte";
   import ManualTitle from "./ManualTitle.svelte";
   import SessionMenu, { type SessionMenuItem } from "./SessionMenu.svelte";
   import SearchIconButton from "./SearchIconButton.svelte";
-  import Popover from "./Popover.svelte";
   import Tooltip from "./Tooltip.svelte";
   import SleepIndicationAnimation from "./SleepIndicationAnimation.svelte";
   import { ICONS } from "./icons";
@@ -57,14 +55,14 @@
   export let agentIcon:
     | { paths: string[]; trackPaths?: string[]; color: string; title?: string }
     | undefined = undefined;
-  /** Settings groups (Model, Effort, …) for this agent's pill popover.
+  /** Settings groups (Model, Effort, …) for this agent's pill dialog.
    *  Non-empty ⇒ the agent pill becomes a clickable trigger that opens a
-   *  settings popover mirroring the burger menu's selection (with current
+   *  settings dialog mirroring the burger menu's selection (with current
    *  state). Empty ⇒ the pill is non-interactive unless a placeholder is
    *  given. */
   export let agentSettings: AgentSettingGroup[] = [];
   /** When set (and `agentSettings` is empty), the pill still opens a
-   *  popover showing this muted message instead of options — used by
+   *  dialog showing this muted message instead of options — used by
    *  agents we don't have settings for yet (e.g. codex). */
   export let settingsPlaceholder: string | undefined = undefined;
   export let source: string;
@@ -243,12 +241,9 @@
     }
   }
 
-  /** Agent-pill settings popover. The pill is a trigger only when there
-   *  are settings to show (claude today; codex later). State lives here —
-   *  the popover is one-per-column, so local state is enough. */
   /** Title-cased agent name for the placeholder sentence ("Files", "Codex"). */
   $: agentTitleCase = agent.charAt(0).toUpperCase() + agent.slice(1);
-  /** What the popover shows when there are no real settings: the caller's
+  /** What the dialog shows when there are no real settings: the caller's
    *  override if any, else a generic "nothing here yet" note — so EVERY
    *  pill is a consistent, clickable affordance, not just the ones we've
    *  built settings for. */
@@ -258,10 +253,10 @@
       : (settingsPlaceholder ?? `No settings for ${agentTitleCase} yet.`);
   $: pillInteractive = agentSettings.length > 0 || !!effectivePlaceholder;
   let settingsOpen = false;
-  let pillAnchorEl: HTMLElement | null = null;
-  /** Staged selections (groupKey → value) while the popover is open. Picks
-   *  are non-destructive — nothing is applied until the user hits Apply,
-   *  so opening the popover and clicking around never restarts a session. */
+  let settingsDialog: HTMLDialogElement;
+  let settingsTrigger: HTMLButtonElement;
+  let settingsBackdropPressed = false;
+  // Store edits only so a background refresh can update untouched settings.
   let staged: Record<string, string> = {};
 
   function currentValue(group: AgentSettingGroup): string | undefined {
@@ -269,19 +264,72 @@
   }
   function openSettings() {
     onSettingsOpen();
-    const next: Record<string, string> = {};
-    for (const g of agentSettings) {
-      const v = currentValue(g);
-      if (v !== undefined) next[g.key] = v;
-    }
-    staged = next;
+    staged = {};
+    settingsBackdropPressed = false;
     settingsOpen = true;
   }
-  function toggleSettings() {
-    if (settingsOpen) settingsOpen = false;
-    else openSettings();
+  function showSettingsDialog(dialog: HTMLDialogElement) {
+    const anchor = settingsTrigger;
+    const margin = 8;
+    const gap = 6;
+
+    function place() {
+      const { clientWidth, clientHeight } = document.documentElement;
+      const rect = anchor.getBoundingClientRect();
+      const width = dialog.offsetWidth;
+      const rightLimit = clientWidth - margin;
+      const alignedLeft =
+        rect.left + width <= rightLimit ? rect.left : rect.right - width;
+      const top = Math.max(margin, rect.bottom + gap);
+      const bottom = Math.min(clientHeight - margin, rect.top - gap);
+      const roomBelow = clientHeight - margin - top;
+      const roomAbove = bottom - margin;
+      const openBelow = roomBelow >= roomAbove;
+
+      dialog.style.left = `${Math.max(margin, Math.min(alignedLeft, rightLimit - width))}px`;
+      dialog.style.top = openBelow ? `${top}px` : "auto";
+      dialog.style.bottom = openBelow ? "auto" : `${clientHeight - bottom}px`;
+      // Available space depends on the pill, so the catalog can load and grow
+      // without changing sides or moving the Apply row outside the viewport.
+      dialog.style.maxHeight = `${Math.min(clientHeight * 0.85, Math.max(roomBelow, roomAbove))}px`;
+    }
+
+    function onScroll(event: Event) {
+      if (event.target instanceof Node && event.target.contains(anchor)) place();
+    }
+
+    anchor.focus({ preventScroll: true });
+    dialog.showModal();
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    return {
+      destroy() {
+        window.removeEventListener("resize", place);
+        window.removeEventListener("scroll", onScroll, true);
+      },
+    };
+  }
+  function closeSettings() {
+    settingsDialog.close();
+    settingsOpen = false;
+  }
+  function isSettingsBackdrop(event: MouseEvent) {
+    if (event.target !== settingsDialog) return false;
+    const { left, right, top, bottom } = settingsDialog.getBoundingClientRect();
+    return (
+      event.clientX < left ||
+      event.clientX >= right ||
+      event.clientY < top ||
+      event.clientY >= bottom
+    );
   }
   function selectOption(group: AgentSettingGroup, value: string) {
+    if (value === currentValue(group)) {
+      const { [group.key]: _, ...remaining } = staged;
+      staged = remaining;
+      return;
+    }
     staged = { ...staged, [group.key]: value };
   }
   $: settingsDirty = agentSettings.some((g) => {
@@ -289,28 +337,12 @@
     return v !== undefined && v !== currentValue(g);
   });
   function applySettings() {
+    closeSettings();
     for (const g of agentSettings) {
       const v = staged[g.key];
       if (v !== undefined && v !== currentValue(g)) g.onPick(v);
     }
-    settingsOpen = false;
   }
-  function onDocClick(e: MouseEvent) {
-    if (!settingsOpen) return;
-    const t = e.target as Node | null;
-    if (pillAnchorEl && t && !pillAnchorEl.contains(t)) settingsOpen = false;
-  }
-  function onDocKey(e: KeyboardEvent) {
-    if (settingsOpen && e.key === "Escape") settingsOpen = false;
-  }
-  onMount(() => {
-    document.addEventListener("click", onDocClick);
-    document.addEventListener("keydown", onDocKey);
-  });
-  onDestroy(() => {
-    document.removeEventListener("click", onDocClick);
-    document.removeEventListener("keydown", onDocKey);
-  });
 
   $: effectiveMenuItems =
     mode === "terminal"
@@ -334,7 +366,7 @@
 
 <header bind:this={headerEl} draggable="true" on:dragstart={onDragStart}>
   <div class="hdr-col col-agent">
-    <span class="agent-pill-anchor" bind:this={pillAnchorEl}>
+    <span class="agent-pill-anchor">
       {#snippet pillBody()}{#if sshConnected}<svg
             class="ssh-conn-icon"
             viewBox="0 0 24 24"
@@ -368,10 +400,11 @@
           class:idle={isAgentSession && !working}
           type="button"
           title={`${agent} settings — model & effort`}
-          aria-haspopup="menu"
+          aria-haspopup="dialog"
           aria-expanded={settingsOpen}
+          bind:this={settingsTrigger}
           draggable="false"
-          on:click|stopPropagation={toggleSettings}
+          on:click|stopPropagation={openSettings}
           on:dragstart|preventDefault|stopPropagation
           >{@render pillBody()}</button
         >
@@ -382,65 +415,6 @@
           class:idle={isAgentSession && !working}
           >{@render pillBody()}</span
         >
-      {/if}
-      {#if settingsOpen}
-        <Popover
-          variant="agents"
-          extraClass="agent-settings-popover"
-          headClass="agent-settings-popover-head"
-        >
-          <svelte:fragment slot="head"><span>{agent} settings</span></svelte:fragment>
-          {#if agentSettings.length > 0}
-            <div class="agent-settings-body">
-              {#each agentSettings as group (group.key)}
-                <div class="agent-settings-group">
-                  <span class="agent-settings-glabel">{group.label}</span>
-                  <div class="agent-settings-opts">
-                    {#each group.options as opt (opt.value)}
-                      {@const active =
-                        (staged[group.key] ?? currentValue(group)) === opt.value}
-                      <button
-                        type="button"
-                        class="agent-settings-opt"
-                        class:selected={active}
-                        on:click={() => selectOption(group, opt.value)}
-                      >
-                        {#if opt.icon}<svg
-                            class="agent-settings-opt-icon"
-                            viewBox="0.5 6 23 12"
-                            style="color:{opt.icon.color}"
-                            aria-hidden="true"
-                            >{#each opt.icon.trackPaths as d}<path
-                                {d}
-                                class="gauge-track"
-                              />{/each}{#each opt.icon.paths as d}<path
-                                {d}
-                              />{/each}</svg
-                          >{/if}
-                        <span class="agent-settings-opt-label">{opt.label}</span>
-                        {#if active}<svg
-                            class="agent-settings-check"
-                            viewBox="0 0 24 24"
-                            aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg
-                          >{/if}
-                      </button>
-                    {/each}
-                  </div>
-                </div>
-              {/each}
-              <div class="agent-settings-foot">
-                <button
-                  type="button"
-                  class="agent-settings-apply"
-                  disabled={!settingsDirty}
-                  on:click={applySettings}
-                >Apply</button>
-              </div>
-            </div>
-          {:else if effectivePlaceholder}
-            <p class="agent-settings-empty muted small">{effectivePlaceholder}</p>
-          {/if}
-        </Popover>
       {/if}
     </span>
     {#if isAgentSession}
@@ -775,6 +749,80 @@
   </div>
 </header>
 
+{#if settingsOpen}
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <dialog
+    class="agent-settings-dialog"
+    aria-label={`${agentTitleCase} settings`}
+    bind:this={settingsDialog}
+    use:showSettingsDialog
+    on:close={() => (settingsOpen = false)}
+    on:pointerdown={(event) => {
+      settingsBackdropPressed = event.button === 0 && isSettingsBackdrop(event);
+    }}
+    on:click={(event) => {
+      if (settingsBackdropPressed && isSettingsBackdrop(event)) closeSettings();
+      settingsBackdropPressed = false;
+    }}
+  >
+    <h2 class="agent-settings-title">{agentTitleCase} settings</h2>
+    <div class="agent-settings-body">
+      {#if agentSettings.length > 0}
+        {#each agentSettings as group (group.key)}
+          <div class="agent-settings-group">
+            <span class="agent-settings-glabel">{group.label}</span>
+            <div class="agent-settings-opts">
+              {#each group.options as opt (opt.value)}
+                {@const active =
+                  (staged[group.key] ?? currentValue(group)) === opt.value}
+                <button
+                  type="button"
+                  class="agent-settings-opt"
+                  class:selected={active}
+                  aria-pressed={active}
+                  on:click={() => selectOption(group, opt.value)}
+                >
+                  {#if opt.icon}<svg
+                      class="agent-settings-opt-icon"
+                      viewBox="0.5 6 23 12"
+                      style="color:{opt.icon.color}"
+                      aria-hidden="true"
+                      >{#each opt.icon.trackPaths as d}<path
+                          {d}
+                          class="gauge-track"
+                        />{/each}{#each opt.icon.paths as d}<path
+                          {d}
+                        />{/each}</svg
+                    >{/if}
+                  <span class="agent-settings-opt-label">{opt.label}</span>
+                  {#if active}<svg
+                      class="agent-settings-check"
+                      viewBox="0 0 24 24"
+                      aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg
+                    >{/if}
+                </button>
+              {/each}
+            </div>
+          </div>
+        {/each}
+      {:else if effectivePlaceholder}
+        <p class="agent-settings-empty muted small">{effectivePlaceholder}</p>
+      {/if}
+    </div>
+    <div class="agent-settings-foot">
+      <button type="button" class="agent-settings-cancel" on:click={closeSettings}>Cancel</button>
+      {#if agentSettings.length > 0}
+        <button
+          type="button"
+          class="agent-settings-apply"
+          disabled={!settingsDirty}
+          on:click={applySettings}
+        >Apply</button>
+      {/if}
+    </div>
+  </dialog>
+{/if}
+
 <style>
   .terminal-sharing-indicator {
     display: inline-flex;
@@ -976,7 +1024,7 @@
     margin: 0;
     line-height: 1.1;
   }
-  /* Interactive (has a settings popover): pointer + a subtle hover lift so
+  /* Interactive (has a settings dialog): pointer + a subtle hover lift so
      it reads as "click me" without an extra glyph. */
   .agent-pill.interactive {
     cursor: pointer;
@@ -990,12 +1038,42 @@
     align-items: center;
     flex-shrink: 0;
   }
-  /* Settings popover body (slot content lives in this component's scope). */
+  .agent-settings-dialog {
+    position: fixed;
+    inset: auto;
+    box-sizing: border-box;
+    margin: 0;
+    width: min(40rem, calc(100vw - 2rem));
+    max-height: 85dvh;
+    padding: 0;
+    background: var(--surface-1);
+    color: var(--text-1);
+    border: 1px solid var(--border-muted);
+    border-radius: var(--radius-md, 8px);
+    box-shadow: 0 12px 32px rgb(0 0 0 / 50%);
+  }
+  .agent-settings-dialog[open] {
+    display: flex;
+    flex-direction: column;
+  }
+  .agent-settings-dialog::backdrop {
+    background: transparent;
+  }
+  .agent-settings-title {
+    margin: 0;
+    padding: 0.8rem 1rem;
+    border-bottom: 1px solid var(--surface-2);
+    font-size: 0.95rem;
+    font-weight: 600;
+  }
   .agent-settings-body {
     display: flex;
     flex-direction: column;
     gap: 0.7rem;
-    min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 0.8rem 1rem;
   }
   .agent-settings-group {
     display: flex;
@@ -1071,11 +1149,23 @@
     stroke-linejoin: round;
   }
   /* Apply footer — changes are staged on click and only committed here,
-     so opening the popover and browsing options never restarts a session. */
+     so opening the dialog and browsing options never restarts a session. */
   .agent-settings-foot {
     display: flex;
     justify-content: flex-end;
-    margin-top: 0.1rem;
+    gap: 0.45rem;
+    padding: 0.65rem 1rem;
+    border-top: 1px solid var(--surface-2);
+  }
+  .agent-settings-cancel {
+    padding: 0.3rem 0.8rem;
+    border: 1px solid var(--border-muted);
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
+    color: inherit;
+    font: inherit;
+    font-size: 0.8rem;
+    cursor: pointer;
   }
   .agent-settings-apply {
     padding: 0.3rem 0.8rem;

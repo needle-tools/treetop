@@ -742,14 +742,6 @@
   max-width: 90vw;
 }
 
-/* Agent-pill settings popover (model / effort). Sized to its content with
-   a sane floor — overrides the wider default agents-popover min-width. */
-.agent-settings-popover {
-  width: min(30rem, calc(100vw - 2rem));
-  min-width: min(18rem, calc(100vw - 2rem));
-  max-width: calc(100vw - 2rem);
-}
-
 /* "Import from sessions" popover — opens off the onboarding/footer CTA
    and lists folders the daemon derived from detected agent cwds. Wider
    than the default actions popover so paths + repo URLs fit on one line.

@@ -1562,6 +1562,15 @@ session. Only submitted fields are disabled during acknowledgment; newly
 arrived questions remain editable. Question forms use the neutral composer shell without nested colored
 frames; inline drafts and composer drafts share the same values.
 
+Session settings open from the model pill in a native modal above the lane
+chrome. The picker uses the available space above or below the pill and
+keeps its Apply row visible. Backdrop dismissal requires a press and click
+outside the dialog. Apply writes only edited settings so live metadata can
+refresh untouched selections. The session view and composer stay mounted,
+and app-server turns read the updated settings when sent.
+A terminal remount uses the new launch flags when it spawns a PTY. When it
+has a live attach ID, it reconnects to that PTY and skips the launch command.
+
 A 2026-09-23 FHIR session exposed the complementary failure after acceptance:
 the live normalizer handled `agentMessage` item snapshots but discarded the
 app-server's canonical `userMessage` snapshots. When the optimistic row was
