@@ -1,8 +1,9 @@
 <script lang="ts">
   import SessionView from "../../src/SessionView.svelte";
+  import NewSessionCol from "../../src/NewSessionCol.svelte";
   import Diff from "../../src/Diff.svelte";
   import { createCodexTranscriptNormalizer } from "@treetop/nicifier";
-  import { codexAppSource } from "../../src/storage";
+  import { cmdForOpenSession, codexAppSource } from "../../src/storage";
   import type { SubagentParentContext } from "../../src/session-source-routing";
 
   let threadId = "lifecycle-thread";
@@ -10,10 +11,12 @@
   let working = false;
   let stopped = false;
   const terminal = new URLSearchParams(location.search).has("terminal");
+  const newTerminal = new URLSearchParams(location.search).get("terminal") === "new";
   const diffProbe = new URLSearchParams(location.search).has("diff-probe");
   const toolPercentProbe = new URLSearchParams(location.search).has("tool-percent-transcript");
   let settingsGeneration = 0;
   let selectedModel: string | undefined;
+  let resumeModel: string | undefined;
   let selectedEffort: string | undefined;
   const transcriptNormalizer = createCodexTranscriptNormalizer();
   const toolPercentMessages = [
@@ -28,7 +31,8 @@
     "@@ -1,2 +1,3 @@", "-short old line", `-${"old_variable\t値 ".repeat(50)}`,
     "+short new line", `+${"new_variable\t値 ".repeat(60)}`, " unchanged context",
   ].join("\n");
-  let attachTermId: string | undefined = terminal && new URLSearchParams(location.search).get("terminal") !== "spawn" ? "test-terminal" : undefined;
+  let attachTermId: string | undefined = terminal && !newTerminal && new URLSearchParams(location.search).get("terminal") !== "spawn" ? "test-terminal" : undefined;
+  let awaitingInput = false;
   let openedSubagentId = "";
   const lanes = new URLSearchParams(location.search).has("lanes");
   const verticalLanes =
@@ -67,29 +71,61 @@
   bind:this={laneViewport}
 >
   <main class="session-lifecycle-stage" data-working={working} data-stopped={stopped}>
-    <SessionView
-      agent="codex"
-      source={codexAppSource(threadId)}
-      resumeSessionId={threadId}
-      wtPath={cwd}
-      visualAppEnabled={true}
-      visualAppStopped={stopped}
-      {attachTermId}
-      initialMode={terminal ? "terminal" : "read"}
-      codexModelOverride={selectedModel}
-      codexResumeModel={terminal ? selectedModel : undefined}
-      codexEffortOverride={selectedEffort}
-      terminalSettingsGeneration={settingsGeneration}
-      onSetCodexModel={(model) => { selectedModel = model; settingsGeneration += 1; }}
-      onSetCodexEffort={(effort) => { selectedEffort = effort; settingsGeneration += 1; }}
-      onTerminalStopped={() => { attachTermId = undefined; stopped = true; }}
-      onWorkingChange={(value) => (working = value)}
-      onStopVisualApp={() => (stopped = true)}
-      onVisualResume={() => (stopped = false)}
-      spawnReady={new URLSearchParams(location.search).has("recovery")}
-      {parentTaskContext}
-      onOpenSubagent={(subagentId, _surface, context) => { openedSubagentId = subagentId; openedSubagentContext = context; }}
-    />
+    {#if newTerminal}
+      {#key settingsGeneration}
+        <NewSessionCol
+          agent="codex"
+          source="__new__:codex:lifecycle"
+          wtPath={cwd}
+          {cwd}
+          procName="test-settings-terminal"
+          ownerId={threadId}
+          resumeSessionId={threadId}
+          cmd={cmdForOpenSession({
+            agent: "codex",
+            resumeSessionId: threadId,
+            codexResumeModel: selectedModel,
+            codexEffort: selectedEffort,
+          }, "sh")}
+          {attachTermId}
+          awaiting={awaitingInput}
+          {working}
+          on:awaitingChange={(event) => { awaitingInput = event.detail.awaiting; }}
+          on:workingChange={(event) => { working = event.detail.working; }}
+          on:spawn={(event) => { attachTermId = event.detail.id; }}
+          on:terminalSettingsStop={(event) => { if (attachTermId === event.detail.id) attachTermId = undefined; }}
+          on:setCodexModel={(event) => { selectedModel = event.detail.model; settingsGeneration += 1; }}
+          on:setCodexEffort={(event) => { selectedEffort = event.detail.effort; settingsGeneration += 1; }}
+        />
+      {/key}
+    {:else}
+      <SessionView
+        agent="codex"
+        source={codexAppSource(threadId)}
+        resumeSessionId={threadId}
+        wtPath={cwd}
+        visualAppEnabled={true}
+        visualAppStopped={stopped}
+        {attachTermId}
+        initialMode={terminal ? "terminal" : "read"}
+        codexModelOverride={selectedModel}
+        model={terminal ? "gpt-6.1" : undefined}
+        codexResumeModel={terminal ? resumeModel : undefined}
+        codexEffortOverride={selectedEffort}
+        terminalSettingsGeneration={settingsGeneration}
+        onSetCodexModel={(model) => { selectedModel = model; resumeModel = model; settingsGeneration += 1; }}
+        onSetCodexEffort={(effort) => { selectedEffort = effort; settingsGeneration += 1; }}
+        onSpawn={(id) => { if (terminal) { attachTermId = id; resumeModel = undefined; } }}
+        onTerminalSettingsStop={(id) => { if (attachTermId === id) attachTermId = undefined; }}
+        onTerminalStopped={() => { attachTermId = undefined; stopped = true; }}
+        onWorkingChange={(value) => (working = value)}
+        onStopVisualApp={() => (stopped = true)}
+        onVisualResume={() => (stopped = false)}
+        spawnReady={new URLSearchParams(location.search).has("recovery")}
+        {parentTaskContext}
+        onOpenSubagent={(subagentId, _surface, context) => { openedSubagentId = subagentId; openedSubagentContext = context; }}
+      />
+    {/if}
     <output data-opened-subagent>{openedSubagentId}</output>
     <output data-opened-subagent-context>{JSON.stringify(openedSubagentContext)}</output>
   </main>

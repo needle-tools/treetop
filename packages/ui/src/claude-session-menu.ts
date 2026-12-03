@@ -474,6 +474,7 @@ export function codexAccessOptions(opts: {
 }
 
 export function codexAgentSettings(opts: {
+  terminal?: boolean;
   models: readonly CodexModelInfo[];
   detectedModel?: string;
   currentModel: string;
@@ -506,11 +507,14 @@ export function codexAgentSettings(opts: {
     currentModelInfo?.supportedReasoningEfforts ??
     defaultModel?.supportedReasoningEfforts;
   const defaultServiceTier =
-    currentModelInfo?.defaultServiceTier ?? defaultModel?.defaultServiceTier ?? "";
+    currentModelInfo?.defaultServiceTier ??
+    defaultModel?.defaultServiceTier ??
+    "";
   const serviceTiers =
     currentModelInfo?.serviceTiers ?? defaultModel?.serviceTiers;
   const additionalSpeedTiers =
-    currentModelInfo?.additionalSpeedTiers ?? defaultModel?.additionalSpeedTiers;
+    currentModelInfo?.additionalSpeedTiers ??
+    defaultModel?.additionalSpeedTiers;
   const modelOptions = uniqueCodexModels({
     models: opts.models,
     detectedModel: opts.detectedModel,
@@ -524,7 +528,8 @@ export function codexAgentSettings(opts: {
         label: codexModelLabel(m),
         selected:
           opts.currentModel === value ||
-          (!opts.currentModel && (m.isDefault || value === opts.detectedModel)),
+          (!opts.currentModel &&
+            (value === opts.detectedModel || (!opts.terminal && m.isDefault === true))),
         title: m.description,
       };
     });
@@ -538,16 +543,20 @@ export function codexAgentSettings(opts: {
           : "Model",
       onPick: opts.onPickModel,
       options: [
-        {
-          value: "",
-          label: defaultModelLabel
-            ? `Default (${defaultModelLabel})`
-            : "Default",
-          selected: !opts.currentModel,
-          title: defaultModelLabel
-            ? `Uses the app-server default model, currently ${defaultModelLabel}`
-            : "Uses the app-server default model",
-        },
+        ...(!opts.terminal
+          ? [
+              {
+                value: "",
+                label: defaultModelLabel
+                  ? `Default (${defaultModelLabel})`
+                  : "Default",
+                selected: !opts.currentModel,
+                title: defaultModelLabel
+                  ? `Uses the app-server default model, currently ${defaultModelLabel}`
+                  : "Uses the app-server default model",
+              },
+            ]
+          : []),
         ...modelOptions,
       ],
     },
@@ -572,43 +581,67 @@ export function codexAgentSettings(opts: {
         additionalSpeedTiers,
       }),
     },
-    {
-      key: "codex-summary",
-      label: "Summary",
-      onPick: opts.onPickSummary,
-      options: CODEX_SUMMARY_LEVELS.map((value) => ({
-        value,
-        label: value,
-        selected: opts.currentSummary === value,
-      })),
-    },
-    {
-      key: "codex-sandbox",
-      label: "Sandbox",
-      onPick: opts.onPickSandbox,
-      options: CODEX_SANDBOX_OPTIONS.map((opt) => ({
-        ...opt,
-        selected: opts.currentSandbox === opt.value,
-      })),
-    },
-    {
-      key: "codex-approval",
-      label: "Approvals",
-      onPick: opts.onPickApproval,
-      options: CODEX_APPROVAL_OPTIONS.map((opt) => ({
-        ...opt,
-        selected: opts.currentApproval === opt.value,
-      })),
-    },
-    ...(opts.onPickReviewer ? [{
-      key: "codex-reviewer",
-      label: "Approval reviewer",
-      onPick: opts.onPickReviewer,
-      options: [
-        { value: "", label: "Default", title: "Use the Codex configuration" },
-        { value: "user", label: "Ask me", title: "Send approval requests to you" },
-        { value: "auto_review", label: "Approve for me", title: "Codex reviews eligible approval requests; sandbox restrictions still apply" },
-      ].map(option => ({ ...option, selected: (opts.currentReviewer ?? "") === option.value })),
-    }] : []),
+    ...(!opts.terminal
+      ? [
+          {
+            key: "codex-summary",
+            label: "Summary",
+            onPick: opts.onPickSummary,
+            options: CODEX_SUMMARY_LEVELS.map((value) => ({
+              value,
+              label: value,
+              selected: opts.currentSummary === value,
+            })),
+          },
+          {
+            key: "codex-sandbox",
+            label: "Sandbox",
+            onPick: opts.onPickSandbox,
+            options: CODEX_SANDBOX_OPTIONS.map((opt) => ({
+              ...opt,
+              selected: opts.currentSandbox === opt.value,
+            })),
+          },
+          {
+            key: "codex-approval",
+            label: "Approvals",
+            onPick: opts.onPickApproval,
+            options: CODEX_APPROVAL_OPTIONS.map((opt) => ({
+              ...opt,
+              selected: opts.currentApproval === opt.value,
+            })),
+          },
+        ]
+      : []),
+    ...(opts.onPickReviewer
+      ? [
+          {
+            key: "codex-reviewer",
+            label: "Approval reviewer",
+            onPick: opts.onPickReviewer,
+            options: [
+              {
+                value: "",
+                label: "Default",
+                title: "Use the Codex configuration",
+              },
+              {
+                value: "user",
+                label: "Ask me",
+                title: "Send approval requests to you",
+              },
+              {
+                value: "auto_review",
+                label: "Approve for me",
+                title:
+                  "Codex reviews eligible approval requests; sandbox restrictions still apply",
+              },
+            ].map((option) => ({
+              ...option,
+              selected: (opts.currentReviewer ?? "") === option.value,
+            })),
+          },
+        ]
+      : []),
   ];
 }

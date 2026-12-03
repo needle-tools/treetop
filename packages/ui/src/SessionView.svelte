@@ -350,6 +350,7 @@
    *  can keep the session's `attachTermId` pointed at the live terminal. */
   export let onSpawn: (id: string) => void = () => {};
   export let onTerminalStopped: () => void = () => {};
+  export let onTerminalSettingsStop: (id: string) => void = () => {};
   /** Whole-file message count for this session, supplied by the parent
    *  from `/api/repos`'s pre-scanned agent metadata. `/api/session`
    *  only ships the trimmed tail (last MAX_CACHED_MESSAGES = 100), so
@@ -1336,6 +1337,28 @@
       void runActualDispose();
     }, DISPOSE_MIN_FEEDBACK_MS);
   }
+  async function prepareTerminalSettings(): Promise<void> {
+    if (working || awaitingInput || disposing) {
+      throw new Error("Wait for the current terminal turn or prompt to finish before changing settings.");
+    }
+    if (!terminalInput) throw new Error("Wait for the terminal to connect before changing settings.");
+    const target = source;
+    const id = await terminalInput.stopForSettings();
+    if (!mounted || mode !== "terminal" || target !== source) {
+      throw new Error("The session changed while stopping the terminal.");
+    }
+    terminalId = null;
+    onTerminalSettingsStop(id);
+  }
+
+  async function applyClaudeMenuSetting(apply: () => void): Promise<void> {
+    try {
+      if (mode === "terminal") await prepareTerminalSettings();
+      apply();
+    } catch (error) {
+      sendError = error instanceof Error ? error.message : String(error);
+    }
+  }
   async function runActualDispose() {
     // Session-end sound — mirrors App's disposeNewSessionColumn so
     // "Stop Session" chimes whether the column is a fresh NewSessionCol
@@ -1727,8 +1750,8 @@
             currentModel: claudeModel,
             detectedModel: model,
             currentEffort: claudeEffort,
-            onPickModel: (m) => onSetClaudeModel(m),
-            onPickEffort: (e) => onSetClaudeEffort(e),
+            onPickModel: (m) => void applyClaudeMenuSetting(() => onSetClaudeModel(m)),
+            onPickEffort: (e) => void applyClaudeMenuSetting(() => onSetClaudeEffort(e)),
           })
         : [];
     const base: SessionMenuItem[] = [
@@ -1986,7 +2009,11 @@
 
   $: codexAgentLabel =
     agent === "codex"
-      ? codexSessionModelLabel({ mode, selectedModel: codexModel, detectedModel: codexDetectedModel })
+      ? codexSessionModelLabel({
+          mode,
+          selectedModel: codexModel,
+          detectedModel: mode === "terminal" ? codexTerminalModel : codexDetectedModel,
+        })
       : undefined;
 
   /** Pin this session as a sticky-link chip on the current
@@ -2821,8 +2848,23 @@
   // its structured timeout response before the browser frees the connection.
   const CODEX_TURN_REQUEST_TIMEOUT_MS = 35_000;
   const codexSavedSettings = readCodexSettings();
+  // The transcript can still show the last turn's model after a successful
+  // explicit resume. Use the launch model until the next model is detected.
+  let codexModelAtLaunch: {
+    id: string;
+    source: string;
+    model: string;
+    recordedModel: string;
+  } | undefined;
   $: codexDetectedModel =
     agent === "codex" ? codexLiveDetectedModel || model || "" : "";
+  $: if (
+    codexModelAtLaunch &&
+    (mode !== "terminal" ||
+      source !== codexModelAtLaunch.source ||
+      (codexDetectedModel && codexDetectedModel !== codexModelAtLaunch.recordedModel))
+  ) codexModelAtLaunch = undefined;
+  $: codexTerminalModel = codexModelAtLaunch?.model ?? codexDetectedModel;
   let codexModel = resolveCodexSessionModel({
     overrideModel: mode === "terminal" ? codexResumeModel : codexModelOverride,
     detectedModel: model,
@@ -2847,13 +2889,14 @@
       codexResumeModel,
       codexModelOverride,
       codexDetectedModel,
+      codexTerminalModel,
       codexSavedSettings.model,
     ]);
     if (key !== codexModelResolutionKey) {
       codexModelResolutionKey = key;
       codexModel = resolveCodexSessionModel({
         overrideModel: mode === "terminal" ? codexResumeModel : codexModelOverride,
-        detectedModel: codexDetectedModel,
+        detectedModel: mode === "terminal" ? codexTerminalModel : codexDetectedModel,
         savedModel: codexSavedSettings.model,
       });
     }
@@ -3166,6 +3209,7 @@
   }
 
   $: codexSettings = codexAgentSettings({
+    terminal: mode === "terminal",
     models: codexModels,
     detectedModel: codexDetectedModel,
     currentModel: codexModel,
@@ -5821,7 +5865,7 @@
   $: stoppedTranscriptSurface =
     mode === "read" && !showChatComposer && !visualTranscriptActive;
   let lastFocusComposerSeq = 0;
-  let terminalInput: { focusInput(): void } | null = null;
+  let terminalInput: { focusInput(): void; stopForSettings(): Promise<string> } | null = null;
   $: if (focusComposerSeq > 0 && focusComposerSeq !== lastFocusComposerSeq) {
     lastFocusComposerSeq = focusComposerSeq;
     void focusComposerInput();
@@ -6378,6 +6422,7 @@
       titleTooltipExtra={summarySnippet || undefined}
       {starred}
       {onToggleStar}
+      prepareSettingsApply={mode === "terminal" ? prepareTerminalSettings : undefined}
       onTitleSaved={(next) => onManualTitleSaved(next)}
       onSettingsOpen={() => {
         if (
@@ -6711,6 +6756,16 @@
         onSpawn={(id) => {
           cliExited = false;
           terminalId = id;
+          if (agent === "codex" && codexResumeModel) {
+            codexModelAtLaunch = {
+              id,
+              source,
+              model: codexResumeModel,
+              recordedModel: codexDetectedModel,
+            };
+          } else if (codexModelAtLaunch?.id !== id) {
+            codexModelAtLaunch = undefined;
+          }
           onSpawn(id);
         }}
         onAwaitingChange={(a) => {

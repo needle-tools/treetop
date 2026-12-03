@@ -393,6 +393,26 @@ describe("codexAgentSettings", () => {
     ]);
   });
 
+  test("offers explicit models and only settings applied by the resumed CLI", () => {
+    const groups = build({
+      terminal: true,
+      detectedModel: "gpt-5.6-luna",
+      onPickReviewer: () => {},
+    });
+    expect(groups.map((group) => group.key)).toEqual([
+      "codex-model",
+      "codex-effort",
+      "codex-service-tier",
+      "codex-reviewer",
+    ]);
+    expect(
+      groups[0]!.options.map((option) => [option.value, option.selected]),
+    ).toEqual([
+      ["gpt-5.6-sol", false],
+      ["gpt-5.6-luna", true],
+    ]);
+  });
+
   test("exposes a separate remembered approval reviewer without changing sandbox or policy", () => {
     let picked = "";
     const groups = build({ currentReviewer: "auto_review", onPickReviewer: value => { picked = value; } });

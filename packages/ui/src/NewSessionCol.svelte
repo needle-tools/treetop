@@ -150,6 +150,7 @@
     setCodexServiceTier: { serviceTier: string };
     setCodexReviewer: { reviewer: string };
     spawn: { id: string };
+    terminalSettingsStop: { id: string };
     awaitingChange: { awaiting: boolean };
     workingChange: { working: boolean };
     exit: { code: number; signal?: string };
@@ -183,6 +184,31 @@
   let disposing = false;
   export let onDispose: (() => Promise<void>) | undefined = undefined;
   let disposeError = "";
+  let terminalInput: { stopForSettings(): Promise<string> } | null = null;
+  export let resumeSessionId: string | undefined = undefined;
+
+  async function prepareTerminalSettings(): Promise<void> {
+    if (working || awaiting || disposing) {
+      throw new Error("Wait for the current terminal turn or prompt to finish before changing settings.");
+    }
+    if (!resumeSessionId) {
+      throw new Error("Use the terminal’s model picker until this conversation can be resumed.");
+    }
+    if (!terminalInput) throw new Error("Wait for the terminal to connect before changing settings.");
+    const id = await terminalInput.stopForSettings();
+    if (!mounted) throw new Error("The session closed while stopping the terminal.");
+    dispatch("terminalSettingsStop", { id });
+  }
+
+  async function applyClaudeMenuSetting(apply: () => void): Promise<void> {
+    disposeError = "";
+    try {
+      await prepareTerminalSettings();
+      apply();
+    } catch (error) {
+      disposeError = error instanceof Error ? error.message : String(error);
+    }
+  }
   let disposeGraceTimer: ReturnType<typeof setTimeout> | null = null;
   function handleEndSession(): void {
     if (disposeGraceTimer !== null) {
@@ -268,8 +294,8 @@
           currentModel: claudeModel,
           detectedModel: model,
           currentEffort: claudeEffort,
-          onPickModel: (m) => dispatch("setModel", { model: m }),
-          onPickEffort: (e) => dispatch("setEffort", { effort: e }),
+          onPickModel: (m) => void applyClaudeMenuSetting(() => dispatch("setModel", { model: m })),
+          onPickEffort: (e) => void applyClaudeMenuSetting(() => dispatch("setEffort", { effort: e })),
         })
       : [];
 
@@ -285,6 +311,7 @@
         })
       : agent === "codex"
         ? codexAgentSettings({
+            terminal: true,
             models: codexModels,
             detectedModel: model,
             currentModel: codexModel ?? "",
@@ -494,6 +521,7 @@
     {onDragStart}
     {starred}
     {onToggleStar}
+    prepareSettingsApply={agent === "claude" || agent === "codex" ? prepareTerminalSettings : undefined}
     onSettingsOpen={() => {
       if (shouldLoadCodexModelCatalog({ agent, cwd })) void loadCodexModels(cwd);
     }}
@@ -523,6 +551,7 @@
   {#if disposeError}<p class="error" role="alert">{disposeError}</p>{/if}
   {#if terminalMounted}
     <TerminalView
+      bind:this={terminalInput}
       bind:outputMenuItems={terminalOutputMenuItems}
       bind:outputSharingActive={terminalOutputShared}
       bind:outputSharingEnabled={terminalSharingEnabled}

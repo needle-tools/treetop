@@ -5,7 +5,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { chromium, webkit, type Browser, type Page } from "playwright-core";
+import { chromium, webkit, type Browser, type Page, type WebSocketRoute } from "playwright-core";
 import { createServer, type Plugin, type ViteDevServer } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 
@@ -695,62 +695,164 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
     }
   }, 30000);
 
-  test("applying terminal settings refreshes the terminal without remounting its session header", async () => {
-    const page = await browser.newPage();
-    const commands: string[][] = [];
-    const nextModel = "gpt-test-terminal";
-    try {
-      await page.route("**/api/terminals", async (route) => {
-        if (route.request().method() !== "POST") return route.continue();
-        commands.push(route.request().postDataJSON().cmd);
-        await route.fulfill({
-          json: { id: `settings-terminal-${commands.length}`, pid: 123 },
+  for (const terminalMode of ["spawn", "new"]) {
+    test(`applying terminal settings replaces the attached process in a ${terminalMode === "spawn" ? "resumed" : "new"} column`, async () => {
+      const page = await browser.newPage();
+      const commands: string[][] = [];
+      const stopped: string[] = [];
+      let originalSocket: WebSocketRoute | undefined;
+      let rejectStop = true;
+      const nextModel = "gpt-test-terminal";
+      try {
+        await page.route("**/api/terminals", async (route) => {
+          if (route.request().method() !== "POST") return route.continue();
+          commands.push(route.request().postDataJSON().cmd);
+          await route.fulfill({
+            json: { id: `settings-terminal-${commands.length}`, pid: 123 },
+          });
         });
-      });
-      await page.routeWebSocket(
-        "**/api/terminals/settings-terminal-*/io",
-        (socket) => {
-          socket.send(Buffer.from("Terminal ready\r\n"));
-        },
-      );
-      await page.route("**/api/codex-app/models?**", (route) =>
-        route.fulfill({
-          json: {
-            models: [
-              { id: nextModel, displayName: "Terminal replacement model" },
-            ],
+        await page.routeWebSocket(
+          "**/api/terminals/settings-terminal-*/io",
+          (socket) => {
+            if (socket.url().endsWith("/settings-terminal-1/io"))
+              originalSocket = socket;
+            socket.send(Buffer.from("Terminal ready\r\n"));
           },
-        }),
-      );
-      await page.goto(
-        `${origin}/test/browser/session-view-lifecycle.html?terminal=spawn&recovery`,
-        { waitUntil: "networkidle" },
-      );
-      const trigger = page.getByTitle("codex settings — model & effort", {
-        exact: true,
-      });
-      await trigger.evaluate((el) => {
-        (el as HTMLElement).dataset.headerProbe = "original";
-      });
-      await waitForCondition(
-        async () => commands.length === 1,
-        "The original terminal did not spawn",
-      );
-      await trigger.click();
-      await page
-        .getByRole("button", { name: "Terminal replacement model", exact: true })
-        .click({ timeout: 3000 });
-      await page.getByRole("button", { name: "Apply", exact: true }).click();
-      await waitForCondition(
-        async () => commands.length === 2,
-        "Applying the model did not refresh the terminal",
-      );
-      assert(commands[1]?.includes(nextModel));
-      assert.equal(await trigger.getAttribute("data-header-probe"), "original");
-    } finally {
-      await page.close();
-    }
-  }, 30000);
+        );
+        await page.route(
+          "**/api/terminals/settings-terminal-1",
+          async (route) => {
+            assert.equal(route.request().method(), "DELETE");
+            stopped.push("settings-terminal-1");
+            await route.fulfill(
+              rejectStop
+                ? { status: 502, json: { error: "Terminal stop rejected" } }
+                : { json: { ok: true } },
+            );
+          },
+        );
+        await page.route("**/api/codex-app/models?**", (route) =>
+          route.fulfill({
+            json: {
+              models: [
+                {
+                  id: "gpt-6.1",
+                  isDefault: true,
+                  supportedReasoningEfforts: ["high"],
+                },
+                {
+                  id: nextModel,
+                  displayName: "Terminal replacement model",
+                  supportedReasoningEfforts: ["high"],
+                },
+              ],
+            },
+          }),
+        );
+        await page.goto(
+          `${origin}/test/browser/session-view-lifecycle.html?terminal=${terminalMode}&recovery`,
+          { waitUntil: "networkidle" },
+        );
+        const trigger = page.getByTitle("codex settings — model & effort", {
+          exact: true,
+        });
+        await trigger.evaluate((el) => {
+          (el as HTMLElement).dataset.headerProbe = "original";
+        });
+        await waitForCondition(
+          async () => commands.length === 1,
+          "The original terminal did not spawn",
+        );
+        await waitForCondition(
+          async () => Boolean(originalSocket),
+          "The original terminal did not connect",
+        );
+        await trigger.click();
+        await page
+          .getByRole("button", {
+            name: "Terminal replacement model",
+            exact: true,
+          })
+          .click({ timeout: 3000 });
+        await page
+          .getByRole("button", { name: "high", exact: true })
+          .click({ timeout: 3000 });
+        const apply = page.getByRole("button", {
+          name: /^(Apply|Restart terminal)$/,
+        });
+        originalSocket!.send(
+          JSON.stringify({ type: "state", awaitingInput: true }),
+        );
+        await page.locator(".session.awaiting-input").waitFor({ timeout: 3000 });
+        await apply.click();
+        await page
+          .getByRole("alert")
+          .filter({ hasText: "Wait for the current terminal turn or prompt" })
+          .waitFor({ timeout: 3000 });
+        assert.deepEqual(stopped, []);
+        originalSocket!.send(
+          JSON.stringify({ type: "state", awaitingInput: false }),
+        );
+        await page
+          .locator(".session.awaiting-input")
+          .waitFor({ state: "hidden", timeout: 3000 });
+        await apply.click();
+        await page
+          .getByRole("alert")
+          .filter({ hasText: "Terminal stop rejected" })
+          .waitFor({ timeout: 5000 });
+        assert.equal(commands.length, 1);
+        assert(!(await trigger.innerText()).includes(nextModel));
+        rejectStop = false;
+        const accepted = page.waitForResponse(
+          (response) =>
+            response.url().endsWith("/api/terminals/settings-terminal-1") &&
+            response.request().method() === "DELETE" &&
+            response.ok(),
+        );
+        await apply.click();
+        await accepted;
+        await page.evaluate(
+          () =>
+            new Promise((resolve) =>
+              requestAnimationFrame(() => requestAnimationFrame(resolve)),
+            ),
+        );
+        assert.equal(
+          commands.length,
+          1,
+          "The replacement started before the old terminal exited",
+        );
+        assert(
+          await page
+            .getByRole("button", { name: "Stopping terminal…" })
+            .isDisabled(),
+        );
+        assert(!(await trigger.innerText()).includes(nextModel));
+        originalSocket!.send(JSON.stringify({ type: "exit", code: 0 }));
+        await waitForCondition(
+          async () => commands.length === 2,
+          "Applying the model did not refresh the terminal",
+        );
+        assert(commands[1]?.includes(nextModel));
+        assert(commands[1]?.includes('model_reasoning_effort="high"'));
+        assert(commands[1]?.includes(threadId));
+        assert.deepEqual(stopped, ["settings-terminal-1", "settings-terminal-1"]);
+        if (terminalMode === "spawn") {
+          assert.equal(
+            await trigger.getAttribute("data-header-probe"),
+            "original",
+          );
+          await waitForCondition(
+            async () => (await trigger.innerText()).includes(nextModel),
+            "The picker still reports the old model after resuming",
+          );
+        }
+      } finally {
+        await page.close();
+      }
+    }, 30000);
+  }
 
   test("stalled CLI resume offers an explicit standalone retry and remembers it", async () => {
     const page = await browser.newPage();

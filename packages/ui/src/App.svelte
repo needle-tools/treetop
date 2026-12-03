@@ -2971,6 +2971,18 @@
   // Consume on spawn; never persist this launch intent across app restarts.
   let codexResumeModels: Record<string, string | undefined> = {};
 
+  function clearSettingsTerminal(wtPath: string, source: string, id: string): void {
+    markTerminalExited(id);
+    const entry = openSessionsByWt[wtPath]?.find((session) => session.source === source);
+    if (entry?.attachTermId === id) {
+      openSessionsByWt = setSessionAttachTermId(openSessionsByWt, wtPath, source, undefined);
+    }
+    if (newTermIds[source] === id) {
+      const { [source]: _, ...remaining } = newTermIds;
+      newTermIds = remaining;
+    }
+  }
+
   /** Persist the setting and refresh terminal launch flags for this session. */
   function setAgentSessionFlag(
     wtPath: string,
@@ -12674,6 +12686,8 @@
                                 <NewSessionCol
                                   agent={s.agent}
                                   source={titleSource}
+                                  resumeSessionId={s.resumeSessionId}
+                                  on:terminalSettingsStop={(e) => clearSettingsTerminal(wt.path, s.source, e.detail.id)}
                                   wtPath={wt.path}
                                   daemonId={daemonIdForWorktreePath(
                                     repos,
@@ -13081,6 +13095,7 @@
                                     codexSummary: summary,
                                   })}
                                 attachTermId={s.attachTermId}
+                                onTerminalSettingsStop={(id) => clearSettingsTerminal(wt.path, s.source, id)}
                                 spawnReady={initialTerminalSnapshotReady && !$backgroundRestorePending}
                                 dormant={dormantTuiSources.has(s.source) && !openSessionHasLiveTerminal(s, { liveTerminalIds, newTermIds, transientExited })}
                                 manualTitleOverride={agentMeta?.manualTitle ??
@@ -13094,10 +13109,8 @@
                                   codexResumeModels = { ...codexResumeModels, [s.source]: undefined };
                                   markTerminalLive(id);
                                   // Keep this session's attachTermId on the
-                                  // live PTY so a remount (model/effort
-                                  // switch) or reopen reattaches to the
-                                  // running TUI instead of a stale id —
-                                  // which would 404 and force a respawn.
+                                  // live PTY so ordinary remounts reattach
+                                  // to the running TUI.
                                   const next = setSessionAttachTermId(
                                     openSessionsByWt,
                                     wt.path,

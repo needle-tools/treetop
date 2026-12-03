@@ -136,6 +136,7 @@
   export let starred: boolean = false;
   export let onToggleStar: () => void = () => {};
   export let onSettingsOpen: () => void = () => {};
+  export let prepareSettingsApply: (() => Promise<void>) | undefined = undefined;
 
   // Callbacks
   export let onTitleSaved: (next: string) => void = () => {};
@@ -256,6 +257,8 @@
   let settingsDialog: HTMLDialogElement;
   let settingsTrigger: HTMLButtonElement;
   let settingsBackdropPressed = false;
+  let settingsApplying = false;
+  let settingsApplyError = "";
   // Store edits only so a background refresh can update untouched settings.
   let staged: Record<string, string> = {};
 
@@ -266,6 +269,7 @@
     onSettingsOpen();
     staged = {};
     settingsBackdropPressed = false;
+    settingsApplyError = "";
     settingsOpen = true;
   }
   function showSettingsDialog(dialog: HTMLDialogElement) {
@@ -311,6 +315,7 @@
     };
   }
   function closeSettings() {
+    if (settingsApplying) return;
     settingsDialog.close();
     settingsOpen = false;
   }
@@ -336,12 +341,28 @@
     const v = staged[g.key];
     return v !== undefined && v !== currentValue(g);
   });
-  function applySettings() {
-    closeSettings();
-    for (const g of agentSettings) {
-      const v = staged[g.key];
-      if (v !== undefined && v !== currentValue(g)) g.onPick(v);
+  async function applySettings() {
+    if (settingsApplying || !settingsDirty) return;
+    const changes = agentSettings.flatMap((group) => {
+      const value = staged[group.key];
+      return value !== undefined && value !== currentValue(group)
+        ? [{ apply: group.onPick, value }]
+        : [];
+    });
+    if (prepareSettingsApply) {
+      settingsApplying = true;
+      settingsApplyError = "";
+      try {
+        await prepareSettingsApply();
+      } catch (error) {
+        settingsApplyError = error instanceof Error ? error.message : String(error);
+        return;
+      } finally {
+        settingsApplying = false;
+      }
     }
+    closeSettings();
+    for (const { apply, value } of changes) apply(value);
   }
 
   $: effectiveMenuItems =
@@ -757,6 +778,10 @@
     bind:this={settingsDialog}
     use:showSettingsDialog
     on:close={() => (settingsOpen = false)}
+    on:cancel={(event) => {
+      event.preventDefault();
+      closeSettings();
+    }}
     on:pointerdown={(event) => {
       settingsBackdropPressed = event.button === 0 && isSettingsBackdrop(event);
     }}
@@ -780,6 +805,7 @@
                   class="agent-settings-opt"
                   class:selected={active}
                   aria-pressed={active}
+                  disabled={settingsApplying}
                   on:click={() => selectOption(group, opt.value)}
                 >
                   {#if opt.icon}<svg
@@ -809,15 +835,20 @@
         <p class="agent-settings-empty muted small">{effectivePlaceholder}</p>
       {/if}
     </div>
+    {#if settingsApplyError}
+      <p class="agent-settings-notice error" role="alert">{settingsApplyError}</p>
+    {:else if prepareSettingsApply}
+      <p class="agent-settings-notice">Send or save any unsent terminal input before restarting.</p>
+    {/if}
     <div class="agent-settings-foot">
-      <button type="button" class="agent-settings-cancel" on:click={closeSettings}>Cancel</button>
+      <button type="button" class="agent-settings-cancel" disabled={settingsApplying} on:click={closeSettings}>Cancel</button>
       {#if agentSettings.length > 0}
         <button
           type="button"
           class="agent-settings-apply"
-          disabled={!settingsDirty}
+          disabled={!settingsDirty || settingsApplying}
           on:click={applySettings}
-        >Apply</button>
+        >{settingsApplying ? "Stopping terminal…" : prepareSettingsApply ? "Restart terminal" : "Apply"}</button>
       {/if}
     </div>
   </dialog>
@@ -1166,6 +1197,15 @@
     font: inherit;
     font-size: 0.8rem;
     cursor: pointer;
+  }
+  .agent-settings-notice {
+    margin: 0;
+    padding: 0.4rem 1rem;
+    color: var(--text-muted);
+    font-size: 0.8rem;
+  }
+  .agent-settings-notice.error {
+    color: var(--status-error, var(--text-1));
   }
   .agent-settings-apply {
     padding: 0.3rem 0.8rem;

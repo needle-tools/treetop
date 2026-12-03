@@ -1568,8 +1568,13 @@ keeps its Apply row visible. Backdrop dismissal requires a press and click
 outside the dialog. Apply writes only edited settings so live metadata can
 refresh untouched selections. The session view and composer stay mounted,
 and app-server turns read the updated settings when sent.
-A terminal remount uses the new launch flags when it spawns a PTY. When it
-has a live attach ID, it reconnects to that PTY and skips the launch command.
+Ordinary terminal remounts reattach to the existing PTY. An explicit CLI
+settings change uses Restart terminal. It keeps existing settings if Stop
+fails, waits for process exit after a successful Stop, then clears the old
+attachment and resumes the same conversation with the edited launch flags.
+The Codex pill uses the explicit launch model until the transcript reports a
+model change. The picker blocks restart during an active turn or pending
+prompt. App-server settings still apply to the next turn without a restart.
 
 A 2026-09-23 FHIR session exposed the complementary failure after acceptance:
 the live normalizer handled `agentMessage` item snapshots but discarded the

@@ -661,6 +661,9 @@
   }
   let phase: "starting" | "live" | "exited" | "error" = "starting";
   let standaloneRetryBusy = false;
+  let stoppingForSettings = false;
+  let settingsStopClose: (() => void) | undefined;
+  let finishSettingsExit: ((error?: Error) => void) | undefined;
   let standaloneResumeSelected = false;
   let standaloneRetryError = "";
   let slowResume = false;
@@ -669,8 +672,44 @@
   $: canRetryStandalone = !standaloneResumeSelected && agent === "codex" && cmd.includes("resume") &&
     !codexResumeCommand(cmd,getDaemonKV(),ownerId ?? "",daemonId).includes("--no-daemon");
 
+  export async function stopForSettings(): Promise<string> {
+    if (stoppingForSettings || standaloneRetryBusy || !terminalId ||
+        (phase !== "live" && phase !== "exited")) {
+      throw new Error("Wait for the terminal to connect before changing settings.");
+    }
+    const id = terminalId;
+    stoppingForSettings = true;
+    try {
+      if (phase !== "exited") await requestTerminalStop(id, daemonId);
+      // Stop acknowledges the signal. Resume only once the old process has
+      // exited so two clients cannot write to the same conversation.
+      if (phase !== "exited") {
+        const unconfirmed = () => new Error("Could not confirm the terminal exited. Check the session before retrying.");
+        if (settingsStopClose) throw unconfirmed();
+        await new Promise<void>((resolve, reject) => {
+          const timeout = setTimeout(() => finishSettingsExit?.(unconfirmed()), 5000);
+          finishSettingsExit = (error) => {
+            clearTimeout(timeout);
+            finishSettingsExit = undefined;
+            if (error) reject(error);
+            else resolve();
+          };
+        });
+      }
+      return id;
+    } catch (error) {
+      stoppingForSettings = false;
+      if (!sharingDestroyed) {
+        if (phase === "exited" && exitInfo) onExit(exitInfo);
+        settingsStopClose?.();
+      }
+      settingsStopClose = undefined;
+      throw error;
+    }
+  }
+
   export async function resumeWithoutSharedServer(): Promise<void> {
-    if (standaloneRetryBusy || !canRetryStandalone || !terminalId) return;
+    if (stoppingForSettings || standaloneRetryBusy || !canRetryStandalone || !terminalId) return;
     standaloneRetryBusy = true;
     standaloneRetryError = "";
     try {
@@ -1274,7 +1313,8 @@
               configError = null;
               configAction = null;
               dismissedConfigFile = null;
-              onExit(exitInfo);
+              if (stoppingForSettings) finishSettingsExit?.();
+              else onExit(exitInfo);
             } else if (obj?.type === "state") {
               onAwaitingChange(obj.awaitingInput === true);
               // `working` rides the daemon state channel too, so hidden and
@@ -1336,7 +1376,7 @@
         logTerminalStartup("ws-error");
         flushTerminalStartupLog("ws-error");
       };
-      ws.onclose = (ev) => {
+      const handleClose = (ev: CloseEvent) => {
         if (standaloneRetryBusy) return;
         logTerminalStartup("ws-close", {
           code: ev.code,
@@ -1404,6 +1444,14 @@
         // is what a failed `--resume` looks like) or "tunnel failed: …".
         error = describeWsClose(ev.code, ev.reason);
         phase = "error";
+      };
+      ws.onclose = (event) => {
+        if (stoppingForSettings) {
+          settingsStopClose = () => handleClose(event);
+          finishSettingsExit?.(new Error("Terminal connection closed before its exit was confirmed."));
+        } else {
+          handleClose(event);
+        }
       };
     } catch (e) {
       requestTimingObserver?.disconnect();
@@ -1878,6 +1926,7 @@
 
   onDestroy(() => {
     sharingDestroyed = true;
+    finishSettingsExit?.(new Error("The terminal view closed while waiting for the process to exit."));
     outputMenuItems = [];
     outputSharingActive = false;
     outputSharingEnabled = false;
