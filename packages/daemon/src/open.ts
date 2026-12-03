@@ -13,7 +13,7 @@
  */
 
 import { access, readdir, stat } from "node:fs/promises";
-import { basename, extname, join, win32 } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, win32 } from "node:path";
 import { homedir } from "node:os";
 
 /** Absolute path to cmd.exe. Bare `"cmd"` fails under Bun.spawn when the
@@ -23,6 +23,48 @@ const CMD_EXE = process.env.COMSPEC ?? "cmd.exe";
 export interface EditorDescriptor {
   name: string; // display name, e.g. "VSCode"
   cmd: string; // logical key the UI sends back to openIn()
+  supportsLocation?: true;
+}
+
+export interface FilePosition {
+  line: number;
+  column?: number;
+}
+
+export function parseFilePosition(
+  line: unknown,
+  column: unknown,
+): FilePosition | undefined {
+  if (typeof line !== "number" || !Number.isSafeInteger(line) || line < 1)
+    return undefined;
+  return typeof column === "number" &&
+    Number.isSafeInteger(column) &&
+    column > 0
+    ? { line, column }
+    : { line };
+}
+
+function pathWithPosition(
+  path: string,
+  { line, column }: FilePosition,
+): string {
+  return column === undefined ? `${path}:${line}` : `${path}:${line}:${column}`;
+}
+
+function codeLocationArgs(path: string, position: FilePosition): string[] {
+  return ["--goto", pathWithPosition(path, position)];
+}
+
+function jetBrainsLocationArgs(
+  path: string,
+  { line, column }: FilePosition,
+): string[] {
+  return [
+    "--line",
+    String(line),
+    ...(column === undefined ? [] : ["--column", String(column)]),
+    path,
+  ];
 }
 
 interface EditorSpec {
@@ -35,35 +77,72 @@ interface EditorSpec {
    *  minimized, Windows' foreground-prevention leaves it minimized
    *  (the taskbar just flashes). Spawn powershell + Win32 to un-min it. */
   winProcess?: string;
+  locationArgs?: (path: string, position: FilePosition) => string[];
+  macLauncher?: string;
+  linuxDesktopId?: string;
 }
 
 const KNOWN_EDITORS: readonly EditorSpec[] = [
-  { name: "Cursor", cmd: "cursor", app: "Cursor", winProcess: "Cursor" },
+  {
+    name: "Cursor",
+    cmd: "cursor",
+    app: "Cursor",
+    winProcess: "Cursor",
+    locationArgs: codeLocationArgs,
+    macLauncher: "Contents/Resources/app/bin/cursor",
+  },
   {
     name: "VSCode",
     cmd: "code",
     app: "Visual Studio Code",
     winProcess: "Code",
+    locationArgs: codeLocationArgs,
+    macLauncher: "Contents/Resources/app/bin/code",
   },
-  { name: "Rider", cmd: "rider", app: "Rider", winProcess: "rider64" },
-  { name: "IntelliJ", cmd: "idea", app: "IntelliJ IDEA", winProcess: "idea64" },
+  {
+    name: "Rider",
+    cmd: "rider",
+    app: "Rider",
+    winProcess: "rider64",
+    locationArgs: jetBrainsLocationArgs,
+    macLauncher: "Contents/MacOS/rider",
+    linuxDesktopId: "jetbrains-rider.desktop",
+  },
+  {
+    name: "IntelliJ",
+    cmd: "idea",
+    app: "IntelliJ IDEA",
+    winProcess: "idea64",
+    locationArgs: jetBrainsLocationArgs,
+    macLauncher: "Contents/MacOS/idea",
+    linuxDesktopId: "jetbrains-idea.desktop",
+  },
   {
     name: "IntelliJ CE",
     cmd: "idea-ce",
     app: "IntelliJ IDEA CE",
     winProcess: "idea64",
+    locationArgs: jetBrainsLocationArgs,
+    macLauncher: "Contents/MacOS/idea",
+    linuxDesktopId: "jetbrains-idea-ce.desktop",
   },
   {
     name: "WebStorm",
     cmd: "webstorm",
     app: "WebStorm",
     winProcess: "webstorm64",
+    locationArgs: jetBrainsLocationArgs,
+    macLauncher: "Contents/MacOS/webstorm",
+    linuxDesktopId: "jetbrains-webstorm.desktop",
   },
   {
     name: "Sublime Text",
     cmd: "subl",
     app: "Sublime Text",
     winProcess: "sublime_text",
+    locationArgs: (path, position) => [pathWithPosition(path, position)],
+    macLauncher: "Contents/SharedSupport/bin/subl",
+    linuxDesktopId: "sublime_text.desktop",
   },
   { name: "Neovim", cmd: "nvim" },
 ];
@@ -85,17 +164,6 @@ export async function findWindowsFork(
     }
   }
   return null;
-}
-
-export function fallbackEditorForFailedFileManagerOpen(args: {
-  platform: NodeJS.Platform;
-  exitCode: number;
-  isRegularFile: boolean;
-}): string | undefined {
-  if (args.platform !== "darwin") return undefined;
-  if (args.exitCode === 0) return undefined;
-  if (!args.isRegularFile) return undefined;
-  return "code";
 }
 
 async function which(cmd: string): Promise<boolean> {
@@ -127,21 +195,157 @@ export async function findWorkspaceFile(dir: string): Promise<string | null> {
   return join(dir, preferred);
 }
 
-async function macAppExists(appName: string): Promise<boolean> {
-  if (process.platform !== "darwin") return false;
-  const candidates = [
+function macAppBundles(appName: string): string[] {
+  return [
     `/Applications/${appName}.app`,
     join(homedir(), "Applications", `${appName}.app`),
   ];
-  for (const c of candidates) {
+}
+
+async function macAppExists(appName: string): Promise<boolean> {
+  if (process.platform !== "darwin") return false;
+  for (const candidate of macAppBundles(appName)) {
     try {
-      await access(c);
+      await access(candidate);
       return true;
     } catch {
-      // not at this path; try next
+      // Try the next installation directory.
     }
   }
   return false;
+}
+
+function findEditorLauncher(spec: EditorSpec): string | null {
+  const cli = Bun.which(spec.cmd);
+  if (cli) return cli;
+  if (process.platform === "win32" && spec.locationArgs && spec.winProcess) {
+    return Bun.which(spec.winProcess);
+  }
+  if (process.platform === "darwin" && spec.app && spec.macLauncher) {
+    for (const bundle of macAppBundles(spec.app)) {
+      const launcher = Bun.which(join(bundle, spec.macLauncher));
+      if (launcher) return launcher;
+    }
+  }
+  return null;
+}
+
+async function queryAssociation(args: string[]): Promise<string> {
+  const proc = Bun.spawn(args, {
+    timeout: 1000,
+    windowsHide: true,
+    stdout: "pipe",
+    stderr: "ignore",
+  });
+  const [output, status] = await Promise.all([
+    new Response(proc.stdout).text(),
+    proc.exited,
+  ]);
+  return status === 0 ? output.trim() : "";
+}
+
+async function windowsAssociatedExecutable(path: string): Promise<string> {
+  const extension = win32.extname(path);
+  if (!extension) return "";
+  const { dlopen, FFIType, ptr } = await import("bun:ffi");
+  const shell = dlopen("shlwapi.dll", {
+    AssocQueryStringW: {
+      args: [
+        FFIType.u32,
+        FFIType.u32,
+        FFIType.ptr,
+        FFIType.ptr,
+        FFIType.ptr,
+        FFIType.ptr,
+      ],
+      returns: FFIType.i32,
+    },
+  });
+  try {
+    const association = Buffer.from(extension + "\0", "utf16le");
+    const executable = Buffer.alloc(32768 * 2);
+    const characters = Uint32Array.of(executable.length / 2);
+    const status = shell.symbols.AssocQueryStringW(
+      0,
+      2 /* ASSOCSTR_EXECUTABLE */,
+      ptr(association),
+      null,
+      ptr(executable),
+      ptr(characters),
+    );
+    return status === 0
+      ? executable.toString("utf16le", 0, (characters[0]! - 1) * 2)
+      : "";
+  } finally {
+    shell.close();
+  }
+}
+
+async function systemEditor(
+  path: string,
+): Promise<{ spec: EditorSpec; launcher: string } | null> {
+  let spec: EditorSpec | undefined;
+  let launcher: string | null = null;
+  if (process.platform === "darwin") {
+    // Ask for the handler for this file, including per-file overrides, and
+    // use that exact bundle if there are multiple editor installations.
+    const app = await queryAssociation([
+      "osascript",
+      "-l",
+      "JavaScript",
+      "-e",
+      `
+      ObjC.import("AppKit");
+      function run(argv) {
+        const app = $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL($.NSURL.fileURLWithPath(argv[0]));
+        return ObjC.unwrap(app.path) || "";
+      }
+    `,
+      "--",
+      path,
+    ]);
+    spec = KNOWN_EDITORS.find(
+      (editor) => editor.app && basename(app) === `${editor.app}.app`,
+    );
+    if (isAbsolute(app) && spec?.macLauncher)
+      launcher = Bun.which(join(app, spec.macLauncher));
+  } else if (process.platform === "linux") {
+    const type = await queryAssociation([
+      "xdg-mime",
+      "query",
+      "filetype",
+      path,
+    ]);
+    if (!type) return null;
+    const desktopId = await queryAssociation([
+      "xdg-mime",
+      "query",
+      "default",
+      type,
+    ]);
+    spec = KNOWN_EDITORS.find(
+      (editor) =>
+        (editor.linuxDesktopId ?? `${editor.cmd}.desktop`) === desktopId,
+    );
+    if (spec) launcher = findEditorLauncher(spec);
+  } else if (process.platform === "win32") {
+    const executable = await windowsAssociatedExecutable(path);
+    spec = KNOWN_EDITORS.find(
+      (editor) =>
+        editor.winProcess &&
+        win32.basename(executable).toLowerCase() ===
+          `${editor.winProcess.toLowerCase()}.exe`,
+    );
+    if (spec && win32.isAbsolute(executable)) {
+      launcher =
+        spec.locationArgs === codeLocationArgs
+          ? (Bun.which(
+              win32.join(win32.dirname(executable), "bin", `${spec.cmd}.cmd`),
+            ) ?? executable)
+          : executable;
+    }
+  }
+  return spec?.locationArgs && launcher ? { spec, launcher } : null;
 }
 
 /** Result cache for detectEditors(). The detection runs 8 `which`
@@ -164,15 +368,21 @@ export async function detectEditors(): Promise<EditorDescriptor[]> {
     return editorCache.value;
   }
   const present = await Promise.all(
-    KNOWN_EDITORS.map(async (e) => {
-      if (await which(e.cmd)) return e;
-      if (e.app && (await macAppExists(e.app))) return e;
+    KNOWN_EDITORS.map(async (spec): Promise<EditorDescriptor | null> => {
+      const { name, cmd, app } = spec;
+      if (findEditorLauncher(spec)) {
+        return spec.locationArgs
+          ? { name, cmd, supportsLocation: true }
+          : { name, cmd };
+      }
+      if ((await which(cmd)) || (app && (await macAppExists(app))))
+        return { name, cmd };
       return null;
     }),
   );
-  const value = present
-    .filter((e): e is EditorSpec => e !== null)
-    .map(({ name, cmd }) => ({ name, cmd }));
+  const value = present.filter(
+    (editor): editor is EditorDescriptor => editor !== null,
+  );
   editorCache = { at: now, value };
   return value;
 }
@@ -199,8 +409,22 @@ export async function detectEditors(): Promise<EditorDescriptor[]> {
  * Returns the same `{ via }` shape `openIn()` uses so the route
  * handler can include it in the response.
  */
-export async function openDefault(path: string): Promise<{ via: string }> {
+export async function openDefault(path: string, position?: FilePosition): Promise<{ via: string }> {
   console.log(`openDefault: path=${path}`);
+  if (position && isAbsolute(path)) {
+    try {
+      if ((await stat(path)).isFile()) {
+        const editor = await systemEditor(path);
+        const args = editor?.spec.locationArgs?.(path, position);
+        if (editor && args) {
+          launchEditor(editor.spec, editor.launcher, args);
+          return { via: editor.spec.cmd };
+        }
+      }
+    } catch (error) {
+      console.warn("Could not open at the file position in the system editor", error);
+    }
+  }
   if (process.platform === "darwin") {
     const proc = Bun.spawn(["open", path], { windowsHide: true, stdout: "pipe", stderr: "pipe" });
     const exit = await proc.exited;
@@ -323,11 +547,14 @@ export function windowsOpenCommand(
   return [CMD_EXE, "/c", "start", "", path];
 }
 
-export function windowsFileManagerLaunch(path: string) {
-  // Explorer is the requested visible app, not a background console helper.
-  // Keep the path as one literal argument and use Explorer's native separators.
+export function windowsFileManagerLaunch(path: string, selectFile = false) {
+  // Explorer is a visible app. Keep the path in one literal argument.
   return {
-    cmd: ["explorer.exe", win32.normalize(path)],
+    cmd: [
+      "explorer.exe",
+      ...(selectFile ? ["/select,"] : []),
+      win32.normalize(path),
+    ],
     windowsHide: false,
     stdout: "ignore" as const,
     stderr: "ignore" as const,
@@ -394,6 +621,17 @@ function restoreWindowsWindow(processName: string): void {
   );
 }
 
+function launchEditor(spec: EditorSpec, cli: string, args: string[]): void {
+  Bun.spawn([cli, ...args], {
+    windowsHide: true,
+    stdout: "ignore",
+    stderr: "ignore",
+    stdin: "ignore",
+  });
+  if (process.platform === "win32" && spec.winProcess)
+    restoreWindowsWindow(spec.winProcess);
+}
+
 export async function openIn(
   path: string,
   app: string,
@@ -402,6 +640,7 @@ export async function openIn(
    *  terminal" affordances to spawn `claude --resume <sid>` / similar
    *  in the user's preferred terminal at the session's cwd. */
   command?: string,
+  position?: FilePosition,
 ): Promise<{ via: string }> {
   // Trace the actual path we received so we can diagnose "VSCode opens
   // the wrong dir" / "Finder opens some git path" reports — almost
@@ -410,6 +649,9 @@ export async function openIn(
   console.log(
     `openIn: app=${app} path=${path}${command ? ` command=${command}` : ""}`,
   );
+  if (position && !CMD_TO_SPEC.has(app)) {
+    throw new Error("Opening at a file location requires an editor");
+  }
   if (app === "fork") {
     if (process.platform === "darwin") {
       const proc = Bun.spawn(["open", "-a", "Fork", path], {
@@ -439,29 +681,17 @@ export async function openIn(
   }
 
   if (app === "files") {
-    // Open the path in the OS file manager (Finder / Explorer / xdg).
+    const info = await stat(path);
     if (process.platform === "darwin") {
-      const st = await stat(path).catch(() => null);
-      const proc = Bun.spawn(
-        macFileManagerOpenCommand({
-          path,
-          isDirectory: !!st?.isDirectory(),
-        }),
-        {
-          windowsHide: true,
-          stdout: "ignore",
-          stderr: "ignore",
-        },
-      );
-      const exitCode = await proc.exited;
-      const fallbackEditor = fallbackEditorForFailedFileManagerOpen({
-        platform: process.platform,
-        exitCode,
-        isRegularFile: !!st?.isFile(),
-      });
-      if (fallbackEditor) {
-        const result = await openIn(path, fallbackEditor);
-        return { via: `${result.via} fallback` };
+      const isDirectory = info.isDirectory();
+      const launch = (args: string[]) => Bun.spawn(args, {
+        windowsHide: true,
+        stdout: "ignore",
+        stderr: "ignore",
+      }).exited;
+      let exitCode = await launch(macFileManagerOpenCommand({ path, isDirectory }));
+      if (exitCode !== 0 && !isDirectory) {
+        exitCode = await launch(["open", dirname(path)]);
       }
       if (exitCode !== 0) throw new Error(`open exited ${exitCode}`);
       return { via: "Finder" };
@@ -470,11 +700,12 @@ export async function openIn(
       if (!(await which("xdg-open"))) {
         throw new Error("xdg-open not available — cannot open file manager");
       }
-      Bun.spawn(["xdg-open", path], { windowsHide: true, stdout: "ignore", stderr: "ignore" });
+      const directory = info.isDirectory() ? path : dirname(path);
+      Bun.spawn(["xdg-open", directory], { windowsHide: true, stdout: "ignore", stderr: "ignore" });
       return { via: "Files" };
     }
     if (process.platform === "win32") {
-      Bun.spawn(windowsFileManagerLaunch(path));
+      Bun.spawn(windowsFileManagerLaunch(path, info.isFile()));
       return { via: "Explorer" };
     }
     throw new Error(
@@ -626,22 +857,21 @@ export async function openIn(
     throw new Error(`unknown app: ${app} (allowed: ${allowed})`);
   }
 
-  // VSCode and Cursor open `.code-workspace` files as full project workspaces;
-  // prefer those when present.
-  const supportsWorkspaceFile = spec.cmd === "code" || spec.cmd === "cursor";
+  const launcher = findEditorLauncher(spec);
+  const positionArgs = position && spec.locationArgs?.(path, position);
+  if (position) {
+    if (!launcher || !positionArgs) throw new Error(`${spec.name} cannot open at a position on this device`);
+    if (!isAbsolute(path) || !(await stat(path)).isFile()) throw new Error("File location requires an existing file");
+  }
+
+  // VSCode and Cursor open .code-workspace files as full projects for folder targets.
+  const supportsWorkspaceFile = !position && (spec.cmd === "code" || spec.cmd === "cursor");
   const target =
     (supportsWorkspaceFile ? await findWorkspaceFile(path) : null) ?? path;
+  const cli = launcher ?? (await which(spec.cmd) ? spec.cmd : null);
 
-  if (await which(spec.cmd)) {
-    Bun.spawn([spec.cmd, target], {
-      windowsHide: true,
-      stdout: "ignore",
-      stderr: "ignore",
-      stdin: "ignore",
-    });
-    if (process.platform === "win32" && spec.winProcess) {
-      restoreWindowsWindow(spec.winProcess);
-    }
+  if (cli) {
+    launchEditor(spec, cli, positionArgs ?? [target]);
     return { via: target === path ? spec.cmd : `${spec.cmd} (workspace file)` };
   }
 

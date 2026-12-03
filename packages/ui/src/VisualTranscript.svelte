@@ -571,7 +571,7 @@
     );
     const html = DOMPurify.sanitize(
       marked.parse(processed, { async: false }) as string,
-      { ADD_ATTR: ["data-supergit-file-href", "data-supergit-file-path"] },
+      { ADD_ATTR: ["data-supergit-file-href", "data-supergit-file-path", "data-supergit-file-range"] },
     );
     markdownCache.set(cacheKey, html);
     if (markdownCache.size > MARKDOWN_CACHE_LIMIT) {
@@ -2294,6 +2294,7 @@
     class="work-preview-path"
     class:remote={!!remoteHost}
     data-supergit-file-path={!remoteHost ? part.path : undefined}
+    data-supergit-file-range={!remoteHost && part.range ? part.range : undefined}
     data-supergit-link-target={remoteHost
       ? `${remoteHost}:${part.path}${part.range}`
       : undefined}

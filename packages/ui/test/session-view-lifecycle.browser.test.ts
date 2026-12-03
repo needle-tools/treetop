@@ -1464,11 +1464,30 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
   test("file-link tooltips, clicks and context actions resolve the same target and owning daemon", async () => {
     const currentPage = await openHarness();
     try {
-      const opened: { endpoint: string; path: string }[] = [];
+      const opened: {
+        endpoint: string;
+        path: string;
+        line?: number;
+        column?: number;
+        app?: string;
+      }[] = [];
+      let editorDiscovery: Promise<void> | undefined;
+      await currentPage.route(
+        "**/api/daemons/remote-probe/editors",
+        async (route) => {
+          await editorDiscovery;
+          await route.fulfill({
+            json: [
+              { name: "Rider", cmd: "rider", supportsLocation: true },
+              { name: "Neovim", cmd: "nvim" },
+            ],
+          });
+        },
+      );
       await currentPage.route("**/api/**", async (route) => {
         const endpoint = new URL(route.request().url()).pathname;
-        if (!endpoint.endsWith("/open-default")) return route.continue();
-        opened.push({ endpoint, path: route.request().postDataJSON().path });
+        if (!/\/open(?:-default)?$/.test(endpoint)) return route.fallback();
+        opened.push({ endpoint, ...route.request().postDataJSON() });
         await route.fulfill({ json: { ok: true } });
       });
       await currentPage.evaluate(async () => {
@@ -1504,7 +1523,16 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
             item: {
               id: "markdown-file-destinations",
               type: "agentMessage",
-              text: "[Relative file](../shared/guide.md#intro)\n\n[Absolute file](/tmp/absolute%20file.md)\n\n[Windows file](C:/repo/source.ts)",
+              text: [
+                "[Relative file](../shared/guide.md#intro)",
+                "[Absolute file](/tmp/absolute%20file.md)",
+                "[Windows file](C:/repo/source.ts:4:2)",
+                "| Config |\n| --- |\n| [Saved setting](/tmp/settings.json:5) |",
+                "[Line and column](config.json:12:3)",
+                "[Line range](file:///tmp/guide.md#L7-L10)",
+                "[Literal colon](report%3A5)",
+                '::code-comment{title="Review" body="Check the example." file="/tmp/review.ts" start=10 end=11}',
+              ].join("\n\n"),
             },
           },
         },
@@ -1513,11 +1541,22 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       await currentPage.locator(".messages").evaluate((el) => {
         (el as HTMLElement).dataset.supergitDaemonId = "remote-probe";
       });
-      for (const [label, target] of [
-        ["Relative file", "/tmp/shared/guide.md"],
-        ["Absolute file", "/tmp/absolute file.md"],
-        ["Windows file", "C:\\repo\\source.ts"],
-      ]) {
+      for (const [label, path, suffix, position] of [
+        ["Relative file", "/tmp/shared/guide.md", "", {}],
+        ["Absolute file", "/tmp/absolute file.md", "", {}],
+        ["Windows file", "C:\\repo\\source.ts", ":4:2", { line: 4, column: 2 }],
+        ["Saved setting", "/tmp/settings.json", ":5", { line: 5 }],
+        [
+          "Line and column",
+          "/tmp/treetop-session-lifecycle/config.json",
+          ":12:3",
+          { line: 12, column: 3 },
+        ],
+        ["Line range", "/tmp/guide.md", "#L7-L10", { line: 7 }],
+        ["Literal colon", "/tmp/treetop-session-lifecycle/report:5", "", {}],
+        ["review.ts:10–11", "/tmp/review.ts", ":10–11", { line: 10 }],
+      ] as const) {
+        const target = path + suffix;
         const link = currentPage.getByText(label!, { exact: true });
         await link.hover();
         assert(
@@ -1532,12 +1571,15 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
         );
         assert.deepEqual(opened.at(-1), {
           endpoint: "/api/daemons/remote-probe/open-default",
-          path: target,
+          path,
+          ...position,
         });
         await link.click({ button: "right" });
         const menu = currentPage.locator(".selection-context-menu");
         assert.equal(
-          await menu.getByRole("menuitem", { name: /^Open in / }).count(),
+          await menu
+            .getByRole("menuitem", { name: "Open in File Manager", exact: true })
+            .count(),
           1,
         );
         await menu
@@ -1556,7 +1598,99 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
           "Context file action did not open its target",
         );
         assert.deepEqual(opened.at(-1), opened.at(-2));
+        await link.click({ button: "right" });
+        await menu
+          .getByRole("menuitem", { name: "Open in File Manager", exact: true })
+          .click();
+        await waitForCondition(
+          async () => opened.length === count + 3,
+          "File manager did not receive a reveal request",
+        );
+        assert.deepEqual(opened.at(-1), {
+          endpoint: "/api/daemons/remote-probe/open",
+          path,
+          app: "files",
+        });
+        if ("line" in position) {
+          await link.click({ button: "right" });
+          const rider = menu.getByRole("menuitem", {
+            name: "Open in Rider",
+            exact: true,
+          });
+          await rider.waitFor({ timeout: 3000 });
+          assert.equal(
+            await menu
+              .getByRole("menuitem", { name: "Open in Neovim", exact: true })
+              .count(),
+            0,
+          );
+          await rider.click();
+          await waitForCondition(
+            async () => opened.length === count + 4,
+            "The selected editor did not open the file",
+          );
+          assert.deepEqual(opened.at(-1), {
+            endpoint: "/api/daemons/remote-probe/open",
+            path,
+            app: "rider",
+            ...position,
+          });
+        }
       }
+      const menu = currentPage.locator(".selection-context-menu");
+      const locationLink = currentPage.locator(
+        'a[data-supergit-file-href="/tmp/settings.json:5"]',
+      );
+      await locationLink.scrollIntoViewIfNeeded();
+      const discovery = Promise.withResolvers<void>();
+      editorDiscovery = discovery.promise;
+      await locationLink.evaluate(
+        (el) =>
+          el.dispatchEvent(
+            new MouseEvent("contextmenu", {
+              bubbles: true,
+              cancelable: true,
+              clientX: innerWidth - 10,
+              clientY: innerHeight - 10,
+            }),
+          ),
+        undefined,
+        { timeout: 3000 },
+      );
+      const openAction = menu.getByRole("menuitem", {
+        name: "Open Link",
+        exact: true,
+      });
+      const initialActionBounds = await openAction.boundingBox({ timeout: 3000 });
+      discovery.resolve();
+      await menu
+        .getByRole("menuitem", { name: "Open in Rider", exact: true })
+        .waitFor({ state: "attached", timeout: 3000 });
+      const updatedActionBounds = await openAction.boundingBox({ timeout: 3000 });
+      assert(initialActionBounds && updatedActionBounds);
+      assert.equal(updatedActionBounds.x, initialActionBounds.x);
+      assert.equal(updatedActionBounds.y, initialActionBounds.y);
+      await currentPage.keyboard.press("Escape");
+      await currentPage.evaluate(async () => {
+        document
+          .querySelector(".messages")
+          ?.removeAttribute("data-supergit-daemon-id");
+        const { setSetting } = await import("/src/settings-registry.ts");
+        setSetting("fileLinks.editor", "rider");
+      });
+      await currentPage.getByText("Saved setting", { exact: true }).click();
+      await waitForCondition(
+        async () =>
+          opened.at(-1)?.endpoint === "/api/open" &&
+          opened.at(-1)?.app === "rider",
+        "The preferred editor did not open the link",
+      );
+      assert.deepEqual(opened.at(-1), {
+        endpoint: "/api/open",
+        path: "/tmp/settings.json",
+        app: "rider",
+        line: 5,
+      });
     } finally {
       await currentPage.close();
     }

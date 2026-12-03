@@ -1821,7 +1821,15 @@ keyboard focus, reveal overflowed actions internally, and leave transcript
 scroll position alone. Link handlers survive a cancelled reload; hot-module
 replacement owns their explicit teardown. Click and context-menu opening share
 HTTP-error fallback behavior while filesystem targets never fall back to browser
-navigation.
+navigation. File links keep line and column references for copying and editor
+navigation. Ordinary opens use the system file association. If its handler
+supports positions, line links jump there on the first click. A preferred
+editor for local file locations overrides that choice, and the context menu
+offers the owning daemon's installed editors with position support. Argument formats live
+with the existing editor definitions. File-manager commands receive the path
+separately. Finder and Explorer can reveal the file, with a containing-folder
+fallback for Finder and a containing-folder open on Linux. Percent-encoded
+filename delimiters and raw tool filenames stay literal.
 
 The October 16 tail of session `01a11346-0734-7570-abbc-ae9c35e979d0`
 reproduced another missing write preview: Python assembled a section replacement

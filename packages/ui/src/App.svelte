@@ -59,7 +59,7 @@
     CommandTermStore,
   } from "./storage";
   import { getDaemonKV } from "./daemon-kv";
-  import { openUrl } from "./open-url";
+  import { FILE_LINK_EDITOR_SETTING, openUrl } from "./open-url";
   import { createResizeCoalescer } from "./terminal-resize";
   import { rememberStripScroll, restoreScrollAfterDelay } from "./scroll-restore";
   import { msSinceScroll, SCROLL_QUIET_MS } from "./scroll-activity";
@@ -478,6 +478,7 @@
   interface EditorDescriptor {
     name: string;
     cmd: string;
+    supportsLocation?: boolean;
   }
 
   let repos: Repo[] = [];
@@ -6743,6 +6744,24 @@
       const res = await fetch(apiUrl("/api/editors"));
       if (!res.ok) return;
       editors = await res.json();
+      registerSettings({
+        id: "file-links",
+        title: "File links",
+        settings: [{
+          key: FILE_LINK_EDITOR_SETTING,
+          label: "Editor for file locations",
+          description: "Open local file links with a line or column in this editor.",
+          type: "enum",
+          default: "",
+          options: [
+            { value: "", label: "System default" },
+            ...editors.filter(editor => editor.supportsLocation).map(editor => ({
+              value: editor.cmd,
+              label: editor.name,
+            })),
+          ],
+        }],
+      });
     } catch {
       // ignore
     }

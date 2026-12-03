@@ -1,11 +1,11 @@
 import { test, expect, describe } from "bun:test";
-import { mkdtemp, writeFile, mkdir } from "node:fs/promises";
+import { mkdtemp, writeFile, mkdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import {
   buildRestoreWindowScript,
   detectEditors,
-  fallbackEditorForFailedFileManagerOpen,
+  editorGotoArgs,
   findWorkspaceFile,
   findWindowsFork,
   isUrlLike,
@@ -15,6 +15,91 @@ import {
   windowsFileManagerLaunch,
   windowsOpensWithNotepad,
 } from "../src/open";
+
+test("file locations use the system-associated editor unless an editor was selected", async () => {
+  if (process.platform === "win32") return;
+  const dir = await tempDir();
+  try {
+    const destination = join(dir, "a b.ts");
+    const capture = join(dir, "argv.txt");
+    await writeFile(destination, "fixture\n");
+    const record = '#!/bin/sh\nprintf "%s\n" "$@" > "$SG_OPEN_CAPTURE"\n';
+    await writeFile(join(dir, "code"), record, { mode: 0o755 });
+    await writeFile(join(dir, "rider"), record, { mode: 0o755 });
+    await writeFile(join(dir, "which"), '#!/bin/sh\ntest -x "$PATH/$1"\n', {
+      mode: 0o755,
+    });
+    const launcher = process.platform === "darwin" ? "open" : "xdg-open";
+    await writeFile(join(dir, launcher), record, { mode: 0o755 });
+    const associatedApp = join(dir, "Rider.app");
+    if (process.platform === "darwin") {
+      await mkdir(join(associatedApp, "Contents/MacOS"), { recursive: true });
+      await writeFile(join(associatedApp, "Contents/MacOS/rider"), record, {
+        mode: 0o755,
+      });
+      await writeFile(
+        join(dir, "osascript"),
+        '#!/bin/sh\nprintf "%s\n" "$SG_OPEN_ASSOCIATION"\n',
+        { mode: 0o755 },
+      );
+    } else {
+      await writeFile(
+        join(dir, "xdg-mime"),
+        '#!/bin/sh\nif [ "$2" = "filetype" ]; then printf "text/plain\n"; else printf "%s\n" "$SG_OPEN_ASSOCIATION"; fi\n',
+        { mode: 0o755 },
+      );
+    }
+    const association =
+      process.platform === "darwin" ? associatedApp : "jetbrains-rider.desktop";
+    const runOpen = async (statement: string, app = association) => {
+      const child = Bun.spawn(
+        [process.execPath, "-e", statement, destination],
+        {
+          cwd: join(import.meta.dir, ".."),
+          env: {
+            ...process.env,
+            PATH: dir,
+            SG_OPEN_CAPTURE: capture,
+            SG_OPEN_ASSOCIATION: app,
+          },
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      expect(await child.exited, await new Response(child.stderr).text()).toBe(
+        0,
+      );
+      return (await readFile(capture, "utf8")).trimEnd().split("\n");
+    };
+    expect(
+      await runOpen(
+        'import { openDefault } from "./src/open"; await openDefault(process.argv[1]);',
+      ),
+    ).toEqual([destination]);
+    const openAtLine =
+      'import { openDefault } from "./src/open"; await openDefault(process.argv[1], { line: 5, column: 3 });';
+    expect(await runOpen(openAtLine)).toEqual([
+      "--line",
+      "5",
+      "--column",
+      "3",
+      destination,
+    ]);
+    expect(await runOpen(openAtLine, "unrecognized")).toEqual([destination]);
+    expect(
+      await runOpen(
+        'import { openIn } from "./src/open"; await openIn(process.argv[1], "rider", undefined, { line: 5, column: 3 });',
+      ),
+    ).toEqual(["--line", "5", "--column", "3", destination]);
+    expect(
+      await runOpen(
+        'import { openIn } from "./src/open"; await openIn(process.argv[1], "code", undefined, { line: 5, column: 3 });',
+      ),
+    ).toEqual(["--goto", `${destination}:5:3`]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 test("Windows file manager launches visibly with native paths and literal arguments", () => {
   const launch = windowsFileManagerLaunch("C:/Users/me/session logs/a & b");
@@ -197,40 +282,48 @@ describe("macFileManagerOpenCommand", () => {
   });
 });
 
-describe("fallbackEditorForFailedFileManagerOpen", () => {
-  test("uses VSCode for regular macOS files when the default opener fails", () => {
-    expect(
-      fallbackEditorForFailedFileManagerOpen({
-        platform: "darwin",
-        exitCode: 1,
-        isRegularFile: true,
-      }),
-    ).toBe("code");
-  });
-
-  test("does not override successful opens, directories, or non-macOS platforms", () => {
-    expect(
-      fallbackEditorForFailedFileManagerOpen({
-        platform: "darwin",
-        exitCode: 0,
-        isRegularFile: true,
-      }),
-    ).toBeUndefined();
-    expect(
-      fallbackEditorForFailedFileManagerOpen({
-        platform: "darwin",
-        exitCode: 1,
-        isRegularFile: false,
-      }),
-    ).toBeUndefined();
-    expect(
-      fallbackEditorForFailedFileManagerOpen({
-        platform: "linux",
-        exitCode: 1,
-        isRegularFile: true,
-      }),
-    ).toBeUndefined();
-  });
+test("file manager opens the parent folder when direct file reveal is unavailable", async () => {
+  expect(windowsFileManagerLaunch("C:/repo/a b.ts", true).cmd).toEqual([
+    "explorer.exe",
+    "/select,",
+    "C:\\repo\\a b.ts",
+  ]);
+  if (process.platform !== "darwin" && process.platform !== "linux") return;
+  const dir = await tempDir();
+  try {
+    const file = join(dir, "a b.ts");
+    const capture = join(dir, "file-manager.txt");
+    await writeFile(file, "");
+    await writeFile(join(dir, "which"), '#!/bin/sh\ntest -x "$PATH/$1"\n', {
+      mode: 0o755,
+    });
+    const opener = process.platform === "darwin" ? "open" : "xdg-open";
+    await writeFile(
+      join(dir, opener),
+      '#!/bin/sh\nprintf "%s\n" "$@" >> "$SG_OPEN_CAPTURE"\nif [ "$1" = "-R" ]; then exit 1; fi\n',
+      { mode: 0o755 },
+    );
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "-e",
+        'import { openIn } from "./src/open"; await openIn(process.argv[1], "files");',
+        file,
+      ],
+      {
+        cwd: join(import.meta.dir, ".."),
+        env: { ...process.env, PATH: dir, SG_OPEN_CAPTURE: capture },
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+    expect(await child.exited, await new Response(child.stderr).text()).toBe(0);
+    expect((await readFile(capture, "utf8")).trimEnd().split("\n")).toEqual(
+      process.platform === "darwin" ? ["-R", file, dir] : [dir],
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 describe("detectEditors caching", () => {

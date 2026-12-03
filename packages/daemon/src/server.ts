@@ -115,7 +115,7 @@ import { diagnoseClaudeSession, repairClaudeSession } from "./session-repair";
 import { getSessionAgentUsage } from "./session-usage";
 import { serveImage } from "./images";
 import { pickFolder, pickFile } from "./picker";
-import { openIn, openDefault, detectEditors } from "./open";
+import { openIn, openDefault, detectEditors, parseFilePosition } from "./open";
 import { EventLog } from "./events";
 import { ErrorLog, type ErrorKind, type ErrorSource } from "./errors";
 import { ShellsLog } from "./shells";
@@ -9216,6 +9216,8 @@ const server = Bun.serve<TermWsData, never>({
           path?: unknown;
           app?: unknown;
           command?: unknown;
+          line?: unknown;
+          column?: unknown;
         } | null;
         if (typeof body?.path !== "string" || typeof body?.app !== "string") {
           return json(
@@ -9225,8 +9227,9 @@ const server = Bun.serve<TermWsData, never>({
         }
         const command =
           typeof body.command === "string" ? body.command : undefined;
+        const position = parseFilePosition(body.line, body.column);
         try {
-          const result = await openIn(body.path, body.app, command);
+          const result = await openIn(body.path, body.app, command, position);
           return json(result);
         } catch (e) {
           return json(
@@ -9529,13 +9532,15 @@ const server = Bun.serve<TermWsData, never>({
       if (url.pathname === "/api/open-default" && req.method === "POST") {
         const body = (await req.json().catch(() => null)) as {
           path?: unknown;
+          line?: unknown;
+          column?: unknown;
         } | null;
         const targetPath = typeof body?.path === "string" ? body.path : null;
         if (!targetPath || targetPath.length === 0) {
           return json({ error: "body.path is required" }, { status: 400 });
         }
         try {
-          const result = await openDefault(targetPath);
+          const result = await openDefault(targetPath, parseFilePosition(body?.line, body?.column));
           return json(result);
         } catch (e) {
           return json(

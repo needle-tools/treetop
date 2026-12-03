@@ -1,6 +1,7 @@
 import { writeClipboard } from "./clipboard-write";
 import { apiUrl } from "./api";
-import { linkDestinationForElement, openUrl } from "./open-url";
+import { linkDestinationForElement, openFileInEditor, openLinkDestination, openUrl } from "./open-url";
+import { pushToast } from "./toast-bus";
 import {
   appendInlineAttachmentRef,
   makeImageAttachmentRef,
@@ -292,7 +293,28 @@ async function postJson(
 }
 
 function revealFile(path: string, daemonId?: string): void {
-  void postJson("/api/open", { path, app: "files" }, daemonId).catch(() => {});
+  void postJson("/api/open", { path, app: "files" }, daemonId).catch((error) => {
+    pushToast({
+      kind: "error",
+      title: "Could not open in file manager",
+      message: error instanceof Error ? error.message : String(error),
+    });
+  });
+}
+
+async function editorsForLocation(
+  daemonId?: string,
+): Promise<{ name: string; cmd: string }[]> {
+  const response = await fetch(apiUrl("/api/editors", daemonId));
+  if (!response.ok) return [];
+  const editors: unknown = await response.json();
+  if (!Array.isArray(editors)) return [];
+  return editors.filter(
+    (editor) =>
+      editor?.supportsLocation === true &&
+      typeof editor.name === "string" &&
+      typeof editor.cmd === "string",
+  );
 }
 
 export interface CreateNoteFromSelectionDetail {
@@ -347,6 +369,25 @@ export function installMarkdownSelectionContextMenu(): () => void {
       focusTarget.focus({ preventScroll: true });
   };
 
+  const appendItem = (container: HTMLDivElement, item: MenuItem) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.setAttribute("role", "menuitem");
+    button.tabIndex = -1;
+    button.textContent = item.label;
+    button.addEventListener("click", () => {
+      item.action();
+      close(true);
+    });
+    container.appendChild(button);
+  };
+
+  const positionMenu = (container: HTMLDivElement, event: MouseEvent) => {
+    const bounds = container.getBoundingClientRect();
+    container.style.left = `${Math.max(8, Math.min(event.clientX, window.innerWidth - bounds.width - 8))}px`;
+    container.style.top = `${Math.max(8, Math.min(event.clientY, window.innerHeight - bounds.height - 8))}px`;
+  };
+
   const show = (
     event: MouseEvent,
     items: MenuItem[],
@@ -368,23 +409,11 @@ export function installMarkdownSelectionContextMenu(): () => void {
     menu.setAttribute("aria-label", "Actions");
     menu.style.left = `${event.clientX}px`;
     menu.style.top = `${event.clientY}px`;
-    for (const item of items) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.setAttribute("role", "menuitem");
-      button.tabIndex = -1;
-      button.textContent = item.label;
-      button.addEventListener("click", () => {
-        item.action();
-        close(true);
-      });
-      menu.appendChild(button);
-    }
+    for (const item of items) appendItem(menu, item);
     document.body.appendChild(menu);
-    const bounds = menu.getBoundingClientRect();
-    menu.style.left = `${Math.max(8, Math.min(event.clientX, window.innerWidth - bounds.width - 8))}px`;
-    menu.style.top = `${Math.max(8, Math.min(event.clientY, window.innerHeight - bounds.height - 8))}px`;
+    positionMenu(menu, event);
     menu.querySelector("button")?.focus({ preventScroll: true });
+    return menu;
   };
 
   const onContextMenu = (event: MouseEvent) => {
@@ -396,8 +425,7 @@ export function installMarkdownSelectionContextMenu(): () => void {
       closestElement(event.target),
       location.href,
     );
-    const filePath = link?.kind === "file" ? link.target : null;
-    const daemonId = link?.daemonId;
+    const file = link?.kind === "file" ? link : null;
     if (!selection && !link) return;
     const noteAnchor = selection
       ? contextNoteAnchor(event, document.getSelection())
@@ -406,9 +434,11 @@ export function installMarkdownSelectionContextMenu(): () => void {
       {
         markdownSelection: !!selection,
         noteAnchor: !!noteAnchor,
-        filePath: !!filePath,
+        filePath: !!file,
         link: !!link,
-        fileManagerName: platformFileManagerName(),
+        fileManagerName: file?.daemonId
+          ? "File Manager"
+          : platformFileManagerName(),
       },
       {
         copyMarkdown: () => {
@@ -416,14 +446,10 @@ export function installMarkdownSelectionContextMenu(): () => void {
         },
         moveToNote: () => {
           if (activeSelection && activeContextEvent && noteAnchor) {
-            moveSelectionToNote(
-              activeContextEvent,
-              activeSelection,
-              noteAnchor,
-            );
+            moveSelectionToNote(activeContextEvent, activeSelection, noteAnchor);
           }
         },
-        openFile: filePath ? () => openUrl(filePath, daemonId) : undefined,
+        openFile: file ? () => openUrl(file.path, file.daemonId) : undefined,
         openLink: link
           ? () => {
               if (
@@ -431,22 +457,46 @@ export function installMarkdownSelectionContextMenu(): () => void {
                 link.element.getAttribute("href")?.startsWith("#")
               )
                 link.element.click();
-              else
-                openUrl(
-                  link.target,
-                  link.kind === "file" ? link.daemonId : undefined,
-                );
+              else openLinkDestination(link);
             }
           : undefined,
         copyLink: link ? () => copyText(link.target) : undefined,
-        openInFileManager: filePath
-          ? () => revealFile(filePath, daemonId)
+        openInFileManager: file
+          ? () => revealFile(file.path, file.daemonId)
           : undefined,
       },
     );
     if (items.length === 0) return;
     event.preventDefault();
-    show(event, items, selection ?? undefined);
+    const currentMenu = show(event, items, selection ?? undefined);
+    if (file?.position) {
+      void editorsForLocation(file.daemonId)
+        .then((editors) => {
+          if (menu !== currentMenu || editors.length === 0) return;
+          // A slow peer must not move existing actions under the pointer.
+          const { left, top } = currentMenu.getBoundingClientRect();
+          currentMenu.style.maxWidth = `${window.innerWidth - left - 8}px`;
+          currentMenu.style.maxHeight = `${window.innerHeight - top - 8}px`;
+          for (const editor of editors) {
+            appendItem(currentMenu, {
+              label: `Open in ${editor.name}`,
+              action: () => {
+                void openFileInEditor(file, editor.cmd).catch((error) => {
+                  pushToast({
+                    kind: "error",
+                    title: `Could not open in ${editor.name}`,
+                    message:
+                      error instanceof Error ? error.message : String(error),
+                  });
+                });
+              },
+            });
+          }
+        })
+        .catch((error) =>
+          console.warn("Could not load editors for this file location", error),
+        );
+    }
   };
   const onCopy = (event: ClipboardEvent) => {
     if (event.defaultPrevented || isEditableTarget(event.target)) return;
