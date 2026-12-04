@@ -17,7 +17,6 @@ import {
   visualToolPreviewText,
   visualToolRemoteHostLabel,
   visualArtifactPathKind,
-  visualToolReadResultPreview,
   visualToolExecutionLayers,
   visualFileEditWithCapturedRead,
   type VisualCapturedFileRead,
@@ -263,17 +262,24 @@ function toolUseBlock(
   );
 }
 
-function toolUseBlocks(entry: VisualWorkDisplayEntryLike): MessageBlock[] {
+// Reuse the projected blocks so command analysis caches can key on identity.
+const projectedToolInvocations = new WeakMap<MessageBlock, readonly MessageBlock[]>();
+
+function toolUseBlocks(entry: VisualWorkDisplayEntryLike): readonly MessageBlock[] {
   const block = toolUseBlock(entry);
   if (!block) return [];
   if (!block.toolInvocations?.length) return [block];
-  return block.toolInvocations.map((invocation) => ({
+  const cached = projectedToolInvocations.get(block);
+  if (cached) return cached;
+  const invocations = block.toolInvocations.map((invocation): MessageBlock => ({
     type: "tool_use",
     toolName: invocation.toolName,
     toolInput: invocation.toolInput,
     observedFileEdits: invocation.observedFileEdits,
     toolUseId: block.toolUseId,
   }));
+  projectedToolInvocations.set(block, invocations);
+  return invocations;
 }
 
 function toolResultBlock(
@@ -621,6 +627,18 @@ function isAgentResponseEntry(entry: VisualWorkDisplayEntryLike): boolean {
   );
 }
 
+// Projections replace a result block when new output arrives. Clock ticks
+// and unrelated deltas can reuse its parsed metadata without reading stdout.
+const toolResultWallTimes = new WeakMap<MessageBlock, number>();
+
+function resultWallTimeMs(result: MessageBlock): number {
+  const cached = toolResultWallTimes.get(result);
+  if (cached !== undefined) return cached;
+  const ms = (cleanVisualToolResultText(result.text).wallTimeSeconds ?? 0) * 1000;
+  toolResultWallTimes.set(result, ms);
+  return ms;
+}
+
 function toolTimingInterval(
   item: VisualWorkItemLike,
   entry: VisualWorkDisplayEntryLike,
@@ -634,7 +652,7 @@ function toolTimingInterval(
   const resultMs = isoMs(resultEntry?.message.timestamp);
   const wallMs =
     result?.type === "tool_result"
-      ? (cleanVisualToolResultText(result.text).wallTimeSeconds ?? 0) * 1000
+      ? resultWallTimeMs(result)
       : undefined;
 
   if (resultMs !== undefined && wallMs !== undefined) {
@@ -817,11 +835,9 @@ function preferredArtifactAction(
 }
 
 function mergeArtifactDiff(
-  a: string | undefined,
-  b: string | undefined,
+  left: string | undefined,
+  right: string | undefined,
 ): string | undefined {
-  const left = a?.trim();
-  const right = b?.trim();
   if (!left) return right || undefined;
   if (!right || left === right) return left;
   return `${left}\n${right}`;
@@ -831,7 +847,11 @@ function mergeArtifact(
   current: VisualWorkArtifact,
   next: VisualWorkArtifact,
 ): VisualWorkArtifact {
-  const currentDiff = current.diff?.trim();
+  // A merged value is already trimmed. Calling trim again on each growing
+  // preview can flatten the full concatenated string for every captured read.
+  const alreadyMerged = (current.changes?.length ?? 0) > 1;
+  const currentDiff = alreadyMerged ? current.diff : current.diff?.trim();
+  const currentPreview = alreadyMerged ? current.preview : current.preview?.trim();
   const nextDiff = next.diff?.trim();
   const newDiff = !!nextDiff && nextDiff !== currentDiff;
   return {
@@ -856,8 +876,8 @@ function mergeArtifact(
           : newDiff
             ? current.deletions + next.deletions
             : Math.max(current.deletions, next.deletions),
-    diff: mergeArtifactDiff(current.diff, next.diff),
-    preview: mergeArtifactDiff(current.preview, next.preview),
+    diff: mergeArtifactDiff(currentDiff, nextDiff),
+    preview: mergeArtifactDiff(currentPreview, next.preview?.trim()),
     previewTitle: next.previewTitle ?? current.previewTitle,
     diffKind: next.diffKind ?? current.diffKind,
     fileAction: next.fileAction ?? current.fileAction,
@@ -994,14 +1014,22 @@ function artifactsForEntry(
         !editedPaths.has(part.path)),
     );
     let capturedRead = false;
-    if (toolBlocks.length === 1 && pathParts.length === 1 && pathParts[0]?.kind === "path") {
-      const read = visualToolReadResultPreview(toolBlock, resultBlock);
+    if (
+      readPreview && /^Read (?!logs\b)/i.test(readPreview.title) &&
+      toolBlocks.length === 1 && pathParts.length === 1 && pathParts[0]?.kind === "path"
+    ) {
       const part = pathParts[0];
       const key = capturedFileKey(toolBlock, part.path);
-      const result = resultBlock ? cleanVisualToolResultText(resultBlock.text, true) : undefined;
-      if (read && /^Read (?!logs\b)/i.test(read.title) && key && (result?.exitCode === undefined || result.exitCode === 0)) {
-        capturedReads.set(key, { body: result?.body ?? read.body, startLine: Number(part.range.match(/^:(\d+)/)?.[1] ?? 1), availableAfter: toolResultEntry(entry)?.messageIndex ?? entry.entry.messageIndex });
-        capturedRead = true;
+      if (key && resultBlock) {
+        const result = cleanVisualToolResultText(resultBlock.text, true);
+        if (result.exitCode === undefined || result.exitCode === 0) {
+          capturedReads.set(key, {
+            body: result.body,
+            startLine: Number(part.range.match(/^:(\d+)/)?.[1] ?? 1),
+            availableAfter: toolResultEntry(entry)?.messageIndex ?? entry.entry.messageIndex,
+          });
+          capturedRead = true;
+        }
       }
     }
     // Unknown intervening commands may mutate the file (including git operations).
@@ -1081,7 +1109,7 @@ function artifactsForEntry(
     }
   }
   const mediaBlocks = new Map<string, { media: VisualMediaBlock; tool: MessageBlock | undefined }>();
-  for (const toolBlock of toolUseBlocks(entry)) {
+  for (const toolBlock of toolBlocks) {
     for (const media of visualToolMediaBlocks(toolBlock, resultBlock)) {
       mediaBlocks.set(mediaArtifactIdentity(media), { media, tool: toolBlock });
     }
@@ -1119,18 +1147,24 @@ function imageArtifactPath(path: string): boolean {
   return /\.(?:avif|bmp|gif|jpe?g|png|svg|webp)$/i.test(path);
 }
 
+const producedPathsByResult = new WeakMap<MessageBlock, readonly string[]>();
+
 function producedArtifactPaths(
   resultBlock: MessageBlock | undefined,
-): string[] {
+): readonly string[] {
   if (!resultBlock || resultBlock.type !== "tool_result") return [];
+  const cached = producedPathsByResult.get(resultBlock);
+  if (cached) return cached;
   const body = cleanVisualToolResultText(resultBlock.text).body;
-  const paths: string[] = [];
+  const paths = new Set<string>();
   for (const line of body.split(/\r?\n/)) {
     const match = line.match(/^\s*(?:Saved|Exported|Wrote|Written)\s+(.+?)\s*$/i);
     const path = match?.[1]?.replace(/^['"]|['"]$/g, "").trim();
-    if (path && looksLikeArtifactPath(path, basename(path))) paths.push(path);
+    if (path && looksLikeArtifactPath(path, basename(path))) paths.add(path);
   }
-  return [...new Set(paths)];
+  const uniquePaths = [...paths];
+  producedPathsByResult.set(resultBlock, uniquePaths);
+  return uniquePaths;
 }
 
 function allocateCapturedContent(

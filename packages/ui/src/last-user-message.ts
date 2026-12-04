@@ -1,9 +1,9 @@
 import {
-  cleanVisualToolResultText,
-  visualObservedProcessOutput,
+  isVisualObservedProcessOutput,
   visualPathPreviewTargets,
   visualSnapshotUidLabelsFromToolResult,
   visualToolIsTestCommand,
+  visualToolResultProcessSessionId,
   type ContextCompactionDetails,
   type VisualObservedProcessOutput,
   type VisualToolPreviewContext,
@@ -1225,8 +1225,7 @@ export function visualObservedProcessOwnerToolUseBlock<
       firstToolResultBlock(displayEntry.pairedResult) ??
       firstToolResultBlock(displayEntry.entry);
     if (!resultBlock) continue;
-    const result = cleanVisualToolResultText(resultBlock.text);
-    if (result.processSessionId !== sessionId) continue;
+    if (visualToolResultProcessSessionId(resultBlock) !== sessionId) continue;
     const toolUseBlock =
       firstToolUseBlock(displayEntry.entry) ??
       firstToolUseBlock(displayEntry.pairedToolUse);
@@ -1240,7 +1239,7 @@ function isObservedProcessOutputPair(
   toolUseEntry: VisualWorkEntry | undefined,
   resultEntry: VisualWorkEntry | undefined,
 ): boolean {
-  return !!visualObservedProcessOutput(
+  return isVisualObservedProcessOutput(
     firstToolUseBlock(toolUseEntry),
     firstToolResultBlock(resultEntry),
   );
@@ -1307,6 +1306,9 @@ function isRedundantSubagentNotification(
   return isSameSubagentCompletion(resultMeta, notificationMeta);
 }
 
+// Preserve block identity when a rebuilt projection fills in the tool name.
+const namedToolResultBlocks = new WeakMap<MessageBlock, MessageBlock>();
+
 function withToolResultName<B extends MessageBlock, M extends Message<B>>(
   entry: VisualWorkEntry<B, M>,
   toolName: string | undefined,
@@ -1319,11 +1321,14 @@ function withToolResultName<B extends MessageBlock, M extends Message<B>>(
   ) {
     return entry;
   }
-  const blocks = entry.blocks.map((block) =>
-    block.type === "tool_result" && !block.toolName
-      ? ({ ...block, toolName } as B)
-      : block,
-  );
+  const blocks = entry.blocks.map((block) => {
+    if (block.type !== "tool_result" || block.toolName) return block;
+    const cached = namedToolResultBlocks.get(block);
+    if (cached?.toolName === toolName) return cached as B;
+    const named = { ...block, toolName };
+    namedToolResultBlocks.set(block, named);
+    return named;
+  });
   return {
     ...entry,
     blocks,

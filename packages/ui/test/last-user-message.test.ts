@@ -3464,6 +3464,59 @@ describe("cleanVisualToolResultText", () => {
     });
   });
 
+  it("keeps unchanged process log output classified across rebuilt work entries", () => {
+    let outputReads = 0;
+    const tool = { type: "tool_use" as const, toolName: "write_stdin", toolUseId: "poll" };
+    const output = `Chunk ID: poll\nWall time: 1 seconds\nProcess running with session ID 12\nOutput:\n${"progress\n".repeat(3000)}`;
+    const result = {
+      type: "tool_result" as const,
+      toolName: "write_stdin",
+      toolUseId: "poll",
+      get text() {
+        outputReads += 1;
+        return output;
+      },
+    };
+    const entries = [
+      { message: { role: "assistant", blocks: [tool] }, blocks: [tool], messageIndex: 0 },
+      { message: { role: "tool", blocks: [result] }, blocks: [result], messageIndex: 1 },
+    ];
+    const before = buildVisualWorkDisplayEntries(entries);
+    expect(before).toHaveLength(1);
+    expect(before[0]?.entry.blocks[0]).toBe(result);
+    const reads = outputReads;
+    const after = buildVisualWorkDisplayEntries([...entries]);
+    expect(after[0]?.entry.blocks[0]).toBe(result);
+    expect(outputReads).toBe(reads);
+
+    const empty = { ...result, text: "Chunk ID: poll\nWall time: 1 seconds\nProcess running with session ID 12\nOutput: \n" };
+    const next = buildVisualWorkDisplayEntries([
+      entries[0]!,
+      { message: { role: "tool", blocks: [empty] }, blocks: [empty], messageIndex: 1 },
+    ]);
+    expect(next[0]?.entry.blocks[0]).toBe(tool);
+  });
+
+  it("shares captured output accounting between file preview and artifact summary", () => {
+    let outputReads = 0;
+    const tool = { type: "tool_use" as const, toolName: "exec_command", toolInput: { cmd: "cat /tmp/example.txt" } };
+    const source = `Chunk ID: sample\nWall time: 2 seconds\nProcess exited with code 0\nOriginal token count: 6\nOutput:\nalpha\nbeta`;
+    const result = {
+      type: "tool_result" as const,
+      get text() {
+        outputReads += 1;
+        return source;
+      },
+    };
+    const file = visualToolReadResultPreview(tool, result);
+    expect(file).toMatchObject({ body: "alpha\nbeta", lineCount: 2, tokenCount: 6 });
+    const reads = outputReads;
+    expect(visualToolArtifactContentPreview(tool, result)).toEqual(file);
+    expect(outputReads).toBe(reads);
+    expect(visualToolArtifactContentPreview(tool, { ...result, text: "gamma" }))
+      .toMatchObject({ body: "gamma", lineCount: 1 });
+  });
+
   it("renders empty successful Codex command chunks as a quiet completion", () => {
     expect(
       cleanVisualToolResultText(
@@ -8016,6 +8069,16 @@ describe("buildVisualWorkDisplayEntries", () => {
   });
 
   it("uses running process log reads to show live test counters", () => {
+    let outputReads = 0;
+    const output = {
+      type: "tool_result",
+      toolName: "exec_command",
+      toolUseId: "test-call",
+      get text() {
+        outputReads += 1;
+        return "Chunk ID: run\nWall time: 52.0000 seconds\nProcess running with session ID 55249\nOriginal token count: 1\nOutput:\nstarting\n";
+      },
+    };
     const testToolUse = {
       message: {
         role: "assistant",
@@ -8039,23 +8102,8 @@ describe("buildVisualWorkDisplayEntries", () => {
       messageIndex: 1,
     };
     const runningResult = {
-      message: {
-        role: "tool",
-        blocks: [
-          {
-            type: "tool_result",
-            toolUseId: "test-call",
-            text: "Chunk ID: run\nWall time: 52.0000 seconds\nProcess running with session ID 55249\nOriginal token count: 1\nOutput:\nstarting\n",
-          },
-        ],
-      },
-      blocks: [
-        {
-          type: "tool_result",
-          toolUseId: "test-call",
-          text: "Chunk ID: run\nWall time: 52.0000 seconds\nProcess running with session ID 55249\nOriginal token count: 1\nOutput:\nstarting\n",
-        },
-      ],
+      message: { role: "tool", blocks: [output] },
+      blocks: [output],
       messageIndex: 2,
     };
     const pollUse = {
@@ -8114,6 +8162,9 @@ describe("buildVisualWorkDisplayEntries", () => {
     const owner = visualObservedProcessOwnerToolUseBlock(entries, observed);
 
     expect(owner).toBe(testToolUse.blocks[0]);
+    const firstOutputReads = outputReads;
+    expect(visualObservedProcessOwnerToolUseBlock([...entries], observed)).toBe(owner);
+    expect(outputReads).toBe(firstOutputReads);
     expect(visualToolTestResultBadges(owner, pollResult.blocks[0])).toEqual([
       { label: "⚠1", tone: "warning", title: "1 warning" },
       {
@@ -9076,6 +9127,30 @@ describe("visualWorkOverview", () => {
     ]);
   });
 
+  it("keeps accumulated read previews and their individual captures in order", () => {
+    const messages = ["first", "first", "second", "third"].flatMap((text, index) => {
+      const toolUseId = `read-${index}`;
+      return [
+        { role: "assistant", blocks: [{ type: "tool_use", toolName: "exec_command", toolUseId,
+          toolInput: { cmd: "cat example.txt" } }] },
+        { role: "tool", blocks: [{ type: "tool_result", toolUseId, text }] },
+      ];
+    });
+    const entries = messages.map((message, messageIndex) => ({
+      message,
+      blocks: message.blocks,
+      messageIndex,
+    }));
+    const item = { kind: "work" as const, open: true, entries };
+    const overview = visualWorkOverview(item, buildVisibleVisualWorkDisplayEntries(item));
+    expect(overview.artifacts).toMatchObject([{
+      path: "example.txt",
+      preview: "first\nsecond\nthird",
+      contentLineCount: 4,
+      changes: ["first", "first", "second", "third"].map((preview) => ({ preview })),
+    }]);
+  });
+
   it("keeps paths mentioned by non-read commands as references, not reads", () => {
     const entries = buildVisualWorkDisplayEntries([
       {
@@ -9729,6 +9804,135 @@ describe("visualWorkOverview", () => {
     expect(slow.tokens.total).toBe(60);
     expect(visualWorkOverview(item, accounted, { model: "gpt-6-astra" }).cost).not.toBe(slow.cost);
   });
+
+  it("reuses command analysis when an unrelated response updates the work overview", () => {
+    let wrappedReads = 0;
+    const calls = {
+      type: "tool_use" as const,
+      toolName: "exec_command",
+      toolInvocations: [{
+        toolName: "exec_command",
+        get toolInput() {
+          wrappedReads += 1;
+          return { cmd: "cat example.txt" };
+        },
+      }],
+    };
+    const standalone = {
+      type: "tool_use" as const,
+      toolName: "exec_command",
+      toolInput: { cmd: "cp original.txt copied.txt" },
+    };
+    const messages = [
+      { role: "assistant", blocks: [calls] },
+      { role: "assistant", blocks: [standalone] },
+      msg("assistant", "Continuing"),
+    ];
+    const entries = messages.map((message, messageIndex) => ({
+      message,
+      blocks: message.blocks,
+      messageIndex,
+    }));
+    const item = { kind: "work" as const, open: true, entries: entries.slice(0, 2) };
+    const first = visualWorkOverview(item, buildVisibleVisualWorkDisplayEntries(item));
+    expect(wrappedReads).toBe(1);
+    const updated = { ...item, entries };
+    const next = visualWorkOverview(updated, buildVisibleVisualWorkDisplayEntries(updated));
+    expect(next.categories.map(({ category }) => category)).toContain("read");
+    expect(next.artifacts.map(({ path }) => path)).toContain("copied.txt");
+    expect(next.artifacts).toEqual(first.artifacts);
+    expect(next.responseCount).toBe(1);
+    expect(wrappedReads).toBe(1);
+    expect(visualFileEditSummaryForBlock(standalone)).toBe(visualFileEditSummaryForBlock(standalone));
+    expect(visualFileEditSummaryForBlock({ ...standalone, toolInput: { cmd: "pwd" } })).toBeUndefined();
+  });
+
+  for (const toolName of [undefined, "exec_command"]) {
+    it(`reuses completed command output on later updates (${toolName ?? "inferred tool name"})`, () => {
+      let outputReads = 0;
+      const output = `Exit code: 0\nWall time: 1 second\nOutput:\n${"completed check\n".repeat(8000)}Saved /tmp/probe.json`;
+      const tool = {
+        type: "tool_use" as const,
+        toolName: "exec_command",
+        toolUseId: "checks",
+        toolInput: { cmd: "npm test" },
+      };
+      const result = {
+        type: "tool_result" as const,
+        toolUseId: "checks",
+        toolName,
+        get text() {
+          outputReads += 1;
+          return output;
+        },
+      };
+      const messages = [
+        { role: "assistant", timestamp: "2026-10-14T10:00:00Z", blocks: [tool] },
+        { role: "tool", timestamp: "2026-10-14T10:00:01Z", blocks: [result] },
+      ];
+      const entries = messages.map((message, messageIndex) => ({
+        message,
+        blocks: message.blocks,
+        messageIndex,
+      }));
+      const item = { kind: "work" as const, open: true, entries };
+      const display = buildVisibleVisualWorkDisplayEntries(item);
+      const first = visualWorkOverview(item, display, {
+        now: "2026-10-14T10:00:02Z",
+      });
+      expect(
+        first.artifacts.some((artifact) => artifact.path === "/tmp/probe.json"),
+      ).toBe(true);
+      expect(first.time.toolWaitMs).toBe(1000);
+      const initialReads = outputReads;
+      const later = visualWorkOverview(item, display, {
+        now: "2026-10-14T10:00:04Z",
+      });
+      expect(later.time.elapsedMs).toBe(4000);
+      expect(later.time.toolWaitPercent).toBe(25);
+      const response = {
+        ...msg("assistant", "Checks passed"),
+        timestamp: "2026-10-14T10:00:04Z",
+      };
+      const updated = {
+        ...item,
+        entries: [
+          ...entries,
+          { message: response, blocks: response.blocks, messageIndex: 2 },
+        ],
+      };
+      const current = visualWorkOverview(
+        updated,
+        buildVisibleVisualWorkDisplayEntries(updated),
+        { now: "2026-10-14T10:00:04Z" },
+      );
+      expect(current.responseCount).toBe(1);
+      expect(current.artifacts).toEqual(first.artifacts);
+      expect(outputReads).toBe(initialReads);
+
+      const replacement = {
+        ...result,
+        text: "Exit code: 0\nWall time: 2 seconds\nOutput:\nSaved /tmp/new.json",
+      };
+      const nextResult = { ...messages[1]!, blocks: [replacement] };
+      const revised = {
+        ...item,
+        entries: [
+          entries[0]!,
+          { message: nextResult, blocks: nextResult.blocks, messageIndex: 1 },
+        ],
+      };
+      const refreshed = visualWorkOverview(
+        revised,
+        buildVisibleVisualWorkDisplayEntries(revised),
+        { now: "2026-10-14T10:00:04Z" },
+      );
+      expect(refreshed.time.toolWaitMs).toBe(2000);
+      expect(refreshed.artifacts.map((artifact) => artifact.path)).toEqual([
+        "/tmp/new.json",
+      ]);
+    });
+  }
 
   it("keeps git refspecs in the artifact map without treating them as files", () => {
     const ref = "refs/heads/materialx/nodegraph-implementations:refs/remotes/needle/materialx/nodegraph-implementations";

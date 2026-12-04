@@ -518,6 +518,11 @@ export interface VisualToolContentPreview {
   tokenCount?: number;
 }
 
+const capturedToolResultContent = new WeakMap<
+  MessageBlock,
+  Omit<VisualToolContentPreview, "title"> | null
+>();
+
 function visualToolFileContentResultPreview(
   toolUseBlock: MessageBlock | undefined,
   toolResultBlock: MessageBlock | undefined,
@@ -530,18 +535,22 @@ function visualToolFileContentResultPreview(
   if (!acceptedIcons.has(icon ?? "") && !acceptedTitle.test(title)) {
     return undefined;
   }
-  const result = cleanVisualToolResultText(toolResultBlock.text);
-  const body = result.body.trim();
-  return body
-    ? {
-        title: title || "File content",
-        body,
-        lineCount: body.split(/\r?\n/).length,
-        ...(result.originalTokenCount === undefined
-          ? {}
-          : { tokenCount: result.originalTokenCount }),
-      }
-    : undefined;
+  let content = capturedToolResultContent.get(toolResultBlock);
+  if (content === undefined) {
+    const result = cleanVisualToolResultText(toolResultBlock.text);
+    const body = result.body;
+    content = body
+      ? {
+          body,
+          lineCount: body.split(/\r?\n/).length,
+          ...(result.originalTokenCount === undefined
+            ? {}
+            : { tokenCount: result.originalTokenCount }),
+        }
+      : null;
+    capturedToolResultContent.set(toolResultBlock, content);
+  }
+  return content ? { title: title || "File content", ...content } : undefined;
 }
 
 /** Content returned by a read-like tool call, stripped of transport metadata.
@@ -581,6 +590,37 @@ export interface VisualObservedProcessOutput {
   preview: string;
   processSessionId?: number;
   wallTimeSeconds?: number;
+}
+
+const toolResultProcesses = new WeakMap<MessageBlock, {
+  sessionId: number | undefined;
+  hasRunningOutput: boolean;
+}>();
+
+function toolResultProcess(block: MessageBlock) {
+  const cached = toolResultProcesses.get(block);
+  if (cached) return cached;
+  const result = cleanVisualToolResultText(block.text);
+  const process = {
+    sessionId: result.processSessionId,
+    hasRunningOutput: result.processRunning === true && result.body !== "",
+  };
+  toolResultProcesses.set(block, process);
+  return process;
+}
+
+export function visualToolResultProcessSessionId(block: MessageBlock): number | undefined {
+  return toolResultProcess(block).sessionId;
+}
+
+/** Pairing only needs to know whether a poll has output worth displaying. */
+export function isVisualObservedProcessOutput(
+  toolUseBlock: MessageBlock | undefined,
+  resultBlock: MessageBlock | undefined,
+): boolean {
+  if ((toolUseBlock?.toolName ?? "").toLowerCase() !== "write_stdin") return false;
+  if (resultBlock?.type !== "tool_result") return false;
+  return toolResultProcess(resultBlock).hasRunningOutput;
 }
 
 export function visualObservedProcessOutput(
@@ -9172,10 +9212,7 @@ function combinedShellEditSummary(block: MessageBlock): VisualFileEditSummary | 
   return files.length > 0 ? summarizeFileEdits(files) : undefined;
 }
 
-export function visualFileEditSummaryForBlock(
-  block: MessageBlock | undefined,
-): VisualFileEditSummary | undefined {
-  if (!block || block.type !== "tool_use") return undefined;
+function computeVisualFileEditSummary(block: MessageBlock): VisualFileEditSummary | undefined {
   if (block.observedFileEdits?.length) {
     return summarizeFileEdits([...block.observedFileEdits]);
   }
@@ -9219,4 +9256,17 @@ export function visualFileEditSummaryForBlock(
   }
 
   return combinedShellEditSummary(block);
+}
+
+const visualFileEditSummaries = new WeakMap<MessageBlock, VisualFileEditSummary | null>();
+
+export function visualFileEditSummaryForBlock(
+  block: MessageBlock | undefined,
+): VisualFileEditSummary | undefined {
+  if (!block || block.type !== "tool_use") return undefined;
+  const cached = visualFileEditSummaries.get(block);
+  if (cached !== undefined) return cached ?? undefined;
+  const summary = computeVisualFileEditSummary(block);
+  visualFileEditSummaries.set(block, summary ?? null);
+  return summary;
 }

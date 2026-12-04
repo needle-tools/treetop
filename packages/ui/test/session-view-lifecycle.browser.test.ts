@@ -2366,7 +2366,7 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
     }
   }, 30000);
 
-  test("keeps an expanded tool row mounted when its first result arrives", async () => {
+  test("keeps a read row open and its preview fresh from streamed output to completion", async () => {
     const currentPage = await openHarness();
     try {
       const command = {
@@ -2401,6 +2401,30 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       assert(await row.evaluate((el) => (el as HTMLDetailsElement).open));
       const original = await row.elementHandle();
       assert(original);
+      const path = row.locator(".work-tool-preview .work-preview-path");
+      const preview = currentPage.locator(".visual-preview-diff-tooltip");
+      const composer = currentPage.locator("textarea.composer-input");
+      await composer.fill("Continue checking");
+      const emitOutput = (delta: string) => emitCodexEvents([
+        {
+          kind: "notification",
+          method: "item/commandExecution/outputDelta",
+          threadId,
+          turnId: latestTurnId,
+          receivedAt: new Date().toISOString(),
+          params: { itemId: command.id, delta },
+        },
+      ]);
+
+      emitOutput("STREAMED_READ_PREFIX\n");
+      await path.hover();
+      await preview.getByText("STREAMED_READ_PREFIX", { exact: true }).waitFor();
+      emitOutput("STREAMED_READ_SUFFIX\n");
+      await preview.getByText("STREAMED_READ_SUFFIX", { exact: true }).waitFor();
+      assert(await composer.evaluate((el) => el === document.activeElement));
+      await composer.press("End");
+      await currentPage.keyboard.type(" the result");
+
       emitCodexEvents([
         event("item/completed", {
           ...command,
@@ -2409,9 +2433,13 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
           durationMs: 1000,
         }),
       ]);
-      await currentPage
-        .getByText("RESULT_FOR_EXPANDED_ROW", { exact: true })
-        .waitFor({ state: "attached", timeout: 5000 });
+      await preview.getByText("RESULT_FOR_EXPANDED_ROW", { exact: true }).waitFor();
+      assert.equal(await preview.getByText("STREAMED_READ_PREFIX", { exact: true }).count(), 0);
+      assert.equal(await preview.getByText("STREAMED_READ_SUFFIX", { exact: true }).count(), 0);
+      await row.getByText("RESULT_FOR_EXPANDED_ROW", { exact: true }).first()
+        .waitFor({ state: "attached" });
+      assert.equal(await composer.inputValue(), "Continue checking the result");
+      assert(await composer.evaluate((el) => el === document.activeElement));
       assert(
         await original.evaluate((el) => el.isConnected),
         "The tool result replaced the open row",

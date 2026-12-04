@@ -3056,6 +3056,23 @@ Live read-only diagnostics showed 230-380 KB queued in needle-cloud/needle-web-e
 
 Typing fix validation follow-up: the persistent browser regression now passes with real xterm and a 1.5-second deadline for a typed echo to reach onRender behind 400 transport packets at simulated low FPS. All 72 queue/hold/focus/reconnect/mount unit checks pass. The existing source-fixture mount test required CRLF normalization on Windows; its assertions were not changed. User requested installer build and installation after validation.
 
+### Transcript work summaries reuse completed result metadata
+
+Live deltas rebuild the active work projection and its clock refreshes time
+estimates. Preserve the normalized result block when pairing an unnamed result
+with its tool. Cache the extracted wall time and artifact paths by result block
+so updating the transcript does not scan completed stdout again. A new result
+snapshot invalidates both values. The cache keeps neither a second copy of the
+output nor a reference that extends the lifetime of the result.
+
+Nested tool calls now keep the same projected block identities during summary
+updates. The existing command preview and media caches can reuse their work,
+and file-edit inference is cached on the same immutable snapshots. Process
+pairing and log ownership reuse small result metadata, while read and search
+previews share output accounting. Artifact merges skip trimming already
+normalized accumulated previews, which previously copied progressively larger
+strings when several commands read the same file.
+
 ### macOS startup after broker PID reuse
 
 Broker discovery on macOS now checks the recorded PID's executable and
