@@ -1971,6 +1971,12 @@ wheel, pointer, selection, or other reader action cancel it. The controller
 test reproduces growth between corrections, and the real SessionView browser
 test delivers ordinary assistant rows through consecutive live event frames.
 
+Manual scrolling now resumes follow at the real transcript bottom even when
+live-work alignment would target a different position. Returning to the end of
+a bounded live-work body also restores follow when the outer viewport is at its
+tail, even if the outer viewport did not move. A reader's downward scroll can
+resume follow while a layout-only change preserves a reader pause.
+
 ### 2026-10-16 — round accounting includes child runs
 
 Round headlines previously displayed only the parent's usage. Shared nicifier

@@ -3226,7 +3226,7 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
     await currentPage.close();
   }, 30_000);
 
-  test("the follow handle reaches the exact bottom and keeps following streamed output", async () => {
+  test("native scrolling and the follow handle resume following at the exact bottom", async () => {
     const currentPage = await openHarness();
     await currentPage
       .locator(".session-lifecycle-stage")
@@ -3299,27 +3299,44 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
     assert((await liveBody.evaluate(
         (element) => element.scrollHeight - element.clientHeight,
       )) > 0);
-    await messages.evaluate((element) => {
+    const scrollAway = () => messages.evaluate((element) => {
       element.dispatchEvent(
         new WheelEvent("wheel", { bubbles: true, deltaY: -100 }),
       );
       element.scrollTop = element.scrollHeight - element.clientHeight - 40;
       element.dispatchEvent(new Event("scroll", { bubbles: true }));
     });
-    assert(!(await followHandle.getAttribute("class")).includes("active"));
-    await followHandle.click();
-    await currentPage.waitForTimeout(150);
-    const tailDistance = () =>
-      messages.evaluate(
+    const tailDistance = (scrollport = messages) =>
+      scrollport.evaluate(
         (element) =>
           element.scrollHeight - element.clientHeight - element.scrollTop,
       );
+    const follows = async () =>
+      (await followHandle.getAttribute("aria-label")) === "Following latest transcript messages";
+    await scrollAway();
+    assert.equal(await follows(), false);
+    await followHandle.click();
+    await waitForCondition(follows, "The follow handle did not resume following");
     assert((await tailDistance()) <= 1);
-    assert((await followHandle.getAttribute("class")).includes("active"));
-    assert((await liveBody.evaluate(
-        (element) =>
-          element.scrollHeight - element.clientHeight - element.scrollTop,
-      )) <= 1);
+    assert((await tailDistance(liveBody)) <= 1);
+
+    await liveBody.hover({ position: { x: 8, y: 20 } });
+    await currentPage.mouse.wheel(0, -80);
+    await waitForCondition(async () => await tailDistance(liveBody) > 20,
+      "Native upward scrolling did not leave the live-work tail");
+    assert.equal(await follows(), false);
+    assert((await tailDistance()) <= 1, "The live-work wheel moved the outer transcript");
+    await currentPage.mouse.wheel(0, 80);
+    await waitForCondition(async () => await tailDistance(liveBody) <= 1 && await follows(),
+      "Returning to the live-work tail did not resume following");
+
+    await scrollAway();
+    assert.equal(await follows(), false);
+    await messages.hover({ position: { x: 4, y: 4 } });
+    await currentPage.mouse.wheel(0, 200);
+    await waitForCondition(async () => await tailDistance() <= 1,
+      "Native downward scrolling did not reach the bottom of the transcript");
+    await waitForCondition(follows, "Manual scrolling reached the bottom but did not resume following");
 
     emitCodexEvents([
       {
@@ -4847,33 +4864,37 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
     "preserves a paused reader through completion layout",
     async () => {
       const currentPage = await openHarness();
-      const messages = currentPage.locator(".messages");
-      await messages.evaluate((element) => {
-        element.scrollTop = element.scrollHeight;
-      });
-      await messages.evaluate((element) => {
-        element.dispatchEvent(
-          new WheelEvent("wheel", { bubbles: true, deltaY: -700 }),
-        );
-        element.scrollTop -= 700;
-        element.dispatchEvent(new Event("scroll", { bubbles: true }));
-      });
+      try {
+        const messages = currentPage.locator(".messages");
+        await messages.evaluate((element) => {
+          element.scrollTop = element.scrollHeight;
+        });
+        await messages.evaluate((element) => {
+          element.dispatchEvent(
+            new WheelEvent("wheel", { bubbles: true, deltaY: -700 }),
+          );
+          element.scrollTop -= 700;
+          element.dispatchEvent(new Event("scroll", { bubbles: true }));
+        });
 
-      const before = await messages.evaluate((element) => ({
-        top: element.scrollTop,
-        max: element.scrollHeight - element.clientHeight,
-      }));
-      assert(before.top < before.max - 100);
+        const before = await messages.evaluate((element) => ({
+          top: element.scrollTop,
+          max: element.scrollHeight - element.clientHeight,
+        }));
+        assert(before.top < before.max - 100);
 
-      await completeLatestTurn(currentPage);
-      await currentPage.waitForTimeout(80);
+        await completeLatestTurn(currentPage);
+        await currentPage.waitForTimeout(80);
 
-      const after = await messages.evaluate((element) => ({
-        top: element.scrollTop,
-        max: element.scrollHeight - element.clientHeight,
-      }));
-      assert(after.top < after.max - 100);
-      assert(Math.abs(after.top - before.top) < 80);
+        const after = await messages.evaluate((element) => ({
+          top: element.scrollTop,
+          max: element.scrollHeight - element.clientHeight,
+        }));
+        assert(after.top < after.max - 100);
+        assert(Math.abs(after.top - before.top) < 80);
+      } finally {
+        await currentPage.close();
+      }
     },
     30_000,
   );

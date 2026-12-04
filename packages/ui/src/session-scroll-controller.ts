@@ -1,4 +1,5 @@
 import {
+  isAtVisualScrollEnd,
   isNearVisualScrollEnd,
   isVisualTailFollowActive,
   replacementVisualScrollTop,
@@ -348,15 +349,21 @@ export class SessionScrollController {
     this.syncActive();
   }
 
-  updateIntent(): void {
+  private updateIntent(): void {
     if (!this.el) return;
+    // The automatic live-work alignment can sit above the physical end.
+    // A reader reaching the real bottom chooses to follow that bottom.
+    if (isAtVisualScrollEnd(this.el)) {
+      this.followExactEnd = true;
+      this.setPaused(false);
+      return;
+    }
     const liveWorkDelta = this.followExactEnd
       ? undefined
       : this.liveWorkDelta(this.el);
     this.setPaused(
-      liveWorkDelta !== undefined
-        ? Math.abs(liveWorkDelta) > VISUAL_TAIL_FOLLOW_RESUME_PX
-        : shouldPauseVisualTailAfterUserScroll({ metrics: metrics(this.el) }),
+      liveWorkDelta === undefined ||
+        Math.abs(liveWorkDelta) > VISUAL_TAIL_FOLLOW_RESUME_PX,
     );
   }
 
@@ -397,7 +404,11 @@ export class SessionScrollController {
       this.options.requestOlder?.();
       return;
     }
-    if (this.cursorSettled && event.deltaY > 0 && this.paused) this.updateIntent();
+    if (
+      event.deltaY > 0 && this.paused && this.el &&
+      (this.cursorSettled ||
+        (isAtVisualScrollEnd(this.el) && this.liveWorkBodiesAreFollowing(this.el)))
+    ) this.updateIntent();
     // Let the transcript's native scroller own the first gesture too. Its
     // scroll event updates pause state and requests older history. Redirecting
     // this gesture to an outer window made the same SessionView behave
@@ -437,6 +448,10 @@ export class SessionScrollController {
 
   onScroll(): void {
     const scrollMoved = !!this.el && this.el.scrollTop !== this.observedScrollTop;
+    const outerGeometryChanged = !!this.el && (
+      this.el.scrollHeight !== this.observedScrollHeight ||
+      this.el.clientHeight !== this.observedClientHeight
+    );
     // A tail update can replace a tall live-work row with a short completed
     // summary before adding the next turn. The browser clamps scrollTop and
     // emits a normal scroll event for that layout change. It is not reader
@@ -452,8 +467,7 @@ export class SessionScrollController {
     const nestedLayoutChanged =
       !!this.el && !this.paused && !readerInput && !this.rowLayoutPending &&
       this.el.scrollTop !== this.observedScrollTop &&
-      this.el.scrollHeight === this.observedScrollHeight &&
-      this.el.clientHeight === this.observedClientHeight &&
+      !outerGeometryChanged &&
       this.liveWorkBodies(this.el).some(({ body, key }) => {
         if (this.pausedLiveWorkBodyKeys.has(key)) return false;
         const previous = this.observedLiveWorkBodies.get(body);
@@ -466,8 +480,7 @@ export class SessionScrollController {
       !!this.el &&
       !this.rowLayoutPending &&
       !nestedLayoutChanged &&
-      this.el.scrollHeight === this.observedScrollHeight &&
-      this.el.clientHeight === this.observedClientHeight &&
+      !outerGeometryChanged &&
       this.el.scrollTop < this.observedScrollTop;
     // Wheel intent arrives before native scrolling. A render in between can
     // capture a paused anchor at the old position; retire that correction when
@@ -490,11 +503,7 @@ export class SessionScrollController {
     if (!this.paused && !readerInput) {
       const el = this.el;
       const layoutChanged =
-        !!el && (
-          this.rowLayoutPending || nestedLayoutChanged ||
-          el.scrollHeight !== this.observedScrollHeight ||
-          el.clientHeight !== this.observedClientHeight
-        );
+        !!el && (this.rowLayoutPending || nestedLayoutChanged || outerGeometryChanged);
       if (el) {
         this.observedScrollHeight = el.scrollHeight;
         this.observedClientHeight = el.clientHeight;
@@ -527,7 +536,10 @@ export class SessionScrollController {
       // before the browser dispatches scroll; that no-movement event must not
       // cancel the next alignment frame while the live header is unaligned.
       if (this.el.scrollTop < this.observedScrollTop) this.setPaused(true);
-      else if (this.el.scrollTop > this.observedScrollTop) {
+      else if (
+        this.el.scrollTop > this.observedScrollTop &&
+        (readerInput || (!this.rowLayoutPending && !outerGeometryChanged))
+      ) {
         this.updateIntent();
       }
       this.observedScrollHeight = this.el.scrollHeight;
@@ -549,16 +561,16 @@ export class SessionScrollController {
     const wheelMovement =
       this.wheelFrame && previous &&
       Math.sign(current.scrollTop - previous.scrollTop) === this.wheelFrame.direction;
+    const readerInput = this.pointerScrollIntent || this.keyboardFrame || wheelMovement;
+    const bodyLayoutChanged = previous &&
+      (current.scrollHeight !== previous.scrollHeight ||
+        current.clientHeight !== previous.clientHeight);
     if (
       this.el &&
-      previous &&
+      bodyLayoutChanged &&
       !this.paused &&
       !this.pausedLiveWorkBodyKeys.has(workKey) &&
-      !this.pointerScrollIntent &&
-      !this.keyboardFrame &&
-      !wheelMovement &&
-      (current.scrollHeight !== previous.scrollHeight ||
-        current.clientHeight !== previous.clientHeight)
+      !readerInput
     ) {
       // Native anchoring can move a bounded live body when streamed work
       // changes its layout. As with the outer viewport, that scroll is not
@@ -572,7 +584,19 @@ export class SessionScrollController {
     });
     if (paused) this.pausedLiveWorkBodyKeys.add(workKey);
     else this.pausedLiveWorkBodyKeys.delete(workKey);
-    this.syncActive();
+    // Wheel-up inside live work can pause both scrollports. Returning to the
+    // end of that body can resume the outer transcript without moving it.
+    if (
+      this.el && this.paused && !paused && previous &&
+      current.scrollTop > previous.scrollTop &&
+      (!bodyLayoutChanged || readerInput) &&
+      this.liveWorkBodies(this.el).some((liveWork) => liveWork.body === body)
+    ) {
+      this.updateIntent();
+      if (!this.paused) this.saveMemory();
+    } else {
+      this.syncActive();
+    }
     return paused;
   }
 

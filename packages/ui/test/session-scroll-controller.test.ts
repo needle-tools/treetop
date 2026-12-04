@@ -927,6 +927,98 @@ describe("session scroll controller", () => {
     expect(workBody.scrollTop).toBe(workBody.scrollHeight);
   });
 
+  test("scrolling to the outer bottom resumes following even past live-work alignment", () => {
+    const scheduler = new ManualScheduler();
+    const { scroller, workBody } = fakeLiveWorkScroller();
+    const controller = createSessionScrollController({ scheduler });
+    controller.setElement(scroller);
+    controller.updateTail("live-output:1");
+    scheduler.flush();
+    workBody.scrollTop = workBody.scrollHeight - workBody.clientHeight;
+    controller.onLiveWorkBodyScroll("work:live", workBody);
+
+    controller.onWheel({ deltaX: 0, deltaY: -80 } as WheelEvent);
+    scroller.scrollTop = 1_420;
+    controller.onScroll();
+    expect(controller.isPaused).toBe(true);
+
+    controller.onWheel({ deltaX: 0, deltaY: 200 } as WheelEvent);
+    scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight;
+    controller.onScroll();
+    expect(controller.isActive).toBe(true);
+
+    scroller.scrollHeight += 300;
+    controller.updateTail("live-output:2");
+    scheduler.flush();
+    expect(scroller.scrollTop).toBe(scroller.scrollHeight);
+  });
+
+  test("a wheel gesture in live work can resume without moving the outer transcript", () => {
+    const scheduler = new ManualScheduler();
+    const { scroller, workBody } = fakeLiveWorkScroller();
+    const controller = createSessionScrollController({ scheduler });
+    controller.setElement(scroller);
+    scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight;
+    controller.recordProgrammaticScroll();
+    workBody.scrollTop = workBody.scrollHeight - workBody.clientHeight;
+    controller.onLiveWorkBodyScroll("work:live", workBody);
+
+    controller.onWheel({ deltaX: 0, deltaY: -100 } as WheelEvent);
+    workBody.scrollTop -= 100;
+    controller.onLiveWorkBodyScroll("work:live", workBody);
+    expect(controller.isPaused).toBe(true);
+    expect(controller.isActive).toBe(false);
+
+    controller.onWheel({ deltaX: 0, deltaY: 100 } as WheelEvent);
+    workBody.scrollTop += 100;
+    controller.onLiveWorkBodyScroll("work:live", workBody);
+    expect(controller.isActive).toBe(true);
+    expect(scroller.scrollTop).toBe(1_500);
+  });
+
+  test("a downward wheel at the already-clamped bottom restores a paused transcript", () => {
+    const scheduler = new ManualScheduler();
+    const scroller = fakeScroller(() => 220);
+    scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight;
+    const controller = createSessionScrollController({ scheduler });
+    controller.setElement(scroller);
+    controller.setPaused(true);
+
+    controller.onWheel({ deltaX: 0, deltaY: 80 } as WheelEvent);
+    expect(controller.isActive).toBe(true);
+  });
+
+  test("nested scroll restores follow only if the outer viewport is at the live tail", () => {
+    const scheduler = new ManualScheduler();
+    const { scroller, workBody } = fakeLiveWorkScroller();
+    scroller.scrollTop = 500;
+    const controller = createSessionScrollController({ scheduler });
+    controller.setElement(scroller);
+    controller.setPaused(true);
+    workBody.scrollTop = 400;
+    controller.onLiveWorkBodyScroll("work:live", workBody);
+
+    controller.onWheel({ deltaX: 0, deltaY: 1_200 } as WheelEvent);
+    workBody.scrollTop = workBody.scrollHeight - workBody.clientHeight;
+    controller.onLiveWorkBodyScroll("work:live", workBody);
+    expect(controller.isPaused).toBe(true);
+    expect(scroller.scrollTop).toBe(500);
+  });
+
+  test("layout moving a paused viewport to the bottom does not resume following", () => {
+    const scheduler = new ManualScheduler();
+    const scroller = fakeScroller(() => 220);
+    const controller = createSessionScrollController({ scheduler });
+    controller.setElement(scroller);
+    controller.setPaused(true);
+
+    scroller.scrollHeight += 300;
+    scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight;
+    controller.onScroll();
+    expect(controller.isPaused).toBe(true);
+    expect(controller.isActive).toBe(false);
+  });
+
   test("remembers live-work follow intent while the lane is offscreen", () => {
     const scheduler = new ManualScheduler();
     const first = fakeLiveWorkScroller();
