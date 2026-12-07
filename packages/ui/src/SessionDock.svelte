@@ -1,4 +1,5 @@
 <script module lang="ts">
+  import type { TerminalProgramStatus } from "../../daemon/src/terminals/types";
   /** Minimal shape this component needs per session. The host computes
    *  these from its open-sessions / agents / repos state and hands them
    *  over already merged. Keeps the component dumb. */
@@ -41,6 +42,7 @@
     totalTokensPartial?: boolean;
     working: boolean;
     awaiting: boolean;
+    programStatus?: TerminalProgramStatus;
     /** True once the column has no live PTY transport. The row stays in
      *  the dock (hover + click still work) and dims slightly, but it keeps
      *  the same geometry as live rows; Visual vs Terminal is display style,
@@ -78,6 +80,7 @@
 </script>
 
 <script lang="ts">
+  import { terminalProgramStatusLabel } from "./display-helpers";
   /**
    * Persistent bottom strip of dots, one per currently-open session.
    * Acts as a "where did I leave off?" launcher across the dashboard.
@@ -717,7 +720,9 @@
           : e.lastUserMessage;
       lines.push(`\n${cap}`);
     }
-    if (e.awaiting) lines.push("\n⏳ waiting for your input");
+    if (e.programStatus) {
+      lines.push([terminalProgramStatusLabel(e.programStatus), e.programStatus.title, e.programStatus.msg].filter(Boolean).join(" · "));
+    } else if (e.awaiting) lines.push("\n⏳ waiting for your input");
     else if (e.working) lines.push("\n● working");
     return lines.join("\n");
   }
@@ -965,6 +970,9 @@
             {#if sessionNameFor(e)}
               <span class="dock-label-title">{sessionNameFor(e)}</span>
             {/if}
+            {#if e.programStatus}
+              <span class="dock-label-time" title={e.programStatus.msg ?? e.programStatus.title}>{terminalProgramStatusLabel(e.programStatus)}</span>
+            {/if}
             {#if e.ioDebugLabel}
               <span
                 class="dock-io-debug-label io-debug-chip"
@@ -1194,6 +1202,9 @@
             <span class="dock-label-repo">{e.repoName}</span>
             {#if sessionNameFor(e)}
               <span class="dock-label-title">{sessionNameFor(e)}</span>
+            {/if}
+            {#if e.programStatus}
+              <span class="dock-label-time" title={e.programStatus.msg ?? e.programStatus.title}>{terminalProgramStatusLabel(e.programStatus)}</span>
             {/if}
             {#if e.ioDebugLabel}
               <span

@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startTerminalBroker, replayBrokerTerminals } from "../src/terminal-broker";
 import { BrokerBackend, TerminalReplayBuffer } from "../src/terminals/broker-backend";
+import type { TerminalProgramStatus } from "../src/terminals/types";
 import { connectPersistentBroker } from "../src/terminals/broker-runtime";
 import { UpdateHandoff } from "../../../src/electrobun/update-handoff";
 
@@ -314,7 +315,7 @@ test("broker survives daemon disconnection and reattaches the same PTY without d
       cmd: [
         "node",
         "-e",
-        "console.log('BROKER_READY'); setInterval(()=>{},1000)",
+        "process.stdout.write('\\x1b]7501;state=blocked:app=sample-tool:kind=question\\x07'); console.log('BROKER_READY'); setInterval(()=>{},1000)",
       ],
       cwd: workspace,
       ownerId: "kept-session",
@@ -334,6 +335,7 @@ test("broker survives daemon disconnection and reattaches the same PTY without d
     const attached = second.get(terminal.id)!;
     expect(attached.pid).toBe(originalPid);
     expect(attached.isAlive()).toBe(true);
+    let restoredStatus: TerminalProgramStatus | null | undefined;
     const text = await new Promise<string>((resolve) => {
       let output = "";
       attached.subscribe({
@@ -341,10 +343,12 @@ test("broker survives daemon disconnection and reattaches the same PTY without d
           output += new TextDecoder().decode(bytes);
           if (output.includes("BROKER_READY")) resolve(output);
         },
+        onState: (state) => { restoredStatus = state.programStatus; },
         onExit() {},
       });
     });
     expect(text).toContain("BROKER_READY");
+    expect(restoredStatus).toEqual({ id: "", state: "blocked", kind: "question", app: "sample-tool" });
     const unauthorized = await fetch(broker.url + "/status");
     expect(unauthorized.status).toBe(401);
   } finally {

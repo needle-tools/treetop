@@ -227,6 +227,20 @@ describe("createTerminalHold", () => {
     expect(seenWorking).toEqual([]);
   });
 
+  test("an offscreen hold receives explicit program status and clear independently of terminal output", () => {
+    const socket = new FakeSocket();
+    const seen: unknown[] = [];
+    const hold = createTerminalHold({ connect: () => socket, onProgramStatus: (status) => seen.push(status) });
+    hold.sync("term-1");
+    socket.open();
+    const status = { id: "build", state: "blocked", kind: "question", msg: "Which build?" };
+    socket.message(JSON.stringify({ type: "state", programStatus: status, awaitingInput: true }));
+    socket.message(JSON.stringify({ type: "state", awaitingInput: false }));
+    socket.message(JSON.stringify({ type: "state", programStatus: null, working: false }));
+    expect(seen).toEqual([status, null]);
+    hold.close();
+  });
+
   test("output / non-JSON / unrelated frames are ignored without throwing", () => {
     const seen: boolean[] = [];
     const { hold, sockets } = harness(undefined, (a) => seen.push(a));

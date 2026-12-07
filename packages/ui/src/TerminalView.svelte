@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { TerminalProgramStatus } from "../../daemon/src/terminals/types";
   import { apiUrl, apiWsUrl, terminalOutputReference, bindTerminalSessionOwner, attachTerminalStopChannel, terminalRequestTiming, attachTerminalInputProbe } from "./api";
   import { onMount, onDestroy } from "svelte";
   import type { SessionMenuItem } from "./SessionMenu.svelte";
@@ -188,6 +189,7 @@
    *  no extra latency. Parent uses it to flip the agent pill between
    *  the working/idle border styles. */
   export let onWorkingChange: (working: boolean) => void = () => {};
+  export let onProgramStatusChange: (status: TerminalProgramStatus | null) => void = () => {};
   /** A PTY that hasn't emitted a byte in this many ms is treated as
    *  "idle" (waiting for input or done with the current turn). Short
    *  enough that "done" feels responsive, long enough that a typical
@@ -831,6 +833,8 @@
   // parent's reactive state.
   let lastActivityTs = 0;
   let currentWorking = false;
+  let programStatus: TerminalProgramStatus | null = null;
+  let hasProgramStatusChannel = false;
   let workingTicker: ReturnType<typeof setInterval> | null = null;
   /** Many TUIs (Claude, Codex) opt into focus-reporting (xterm sends
    *  `\e[I` / `\e[O` on focus/blur) and redraw their status bar in
@@ -846,9 +850,11 @@
     onWorkingChange(next);
   }
   function noteActivity() {
-    if (Date.now() < suppressActivityUntilTs) return;
+    if (programStatus || Date.now() < suppressActivityUntilTs) return;
     lastActivityTs = Date.now();
-    setCurrentWorking(true);
+    // A daemon with OSC 7501 can distinguish actual output from the raw
+    // status bytes it still forwards. Those bytes cannot re-arm this flag.
+    if (!hasProgramStatusChannel) setCurrentWorking(true);
   }
 
   /** Drop a socket's event handlers before closing it deliberately. Otherwise
@@ -1226,6 +1232,7 @@
       });
       flushTerminalStartupLog("ws-create");
       ws = new WebSocket(url);
+      let receivedTerminalState = false;
       detachStopChannel = attachTerminalStopChannel(ws,id,daemonId);
       inputProbe = attachTerminalInputProbe(ws, sample => {
         lastInputProbe={...sample,at:performance.now()};
@@ -1316,6 +1323,12 @@
               if (stoppingForSettings) finishSettingsExit?.();
               else onExit(exitInfo);
             } else if (obj?.type === "state") {
+              if (!receivedTerminalState || obj.programStatus !== undefined) {
+                hasProgramStatusChannel = obj.programStatus !== undefined;
+                programStatus = obj.programStatus ?? null;
+                onProgramStatusChange(programStatus);
+                receivedTerminalState = true;
+              }
               onAwaitingChange(obj.awaitingInput === true);
               // `working` rides the daemon state channel too, so hidden and
               // newly reattached terminals get the current activity snapshot.
@@ -1890,7 +1903,7 @@
         slowResumeWatch.reset();
         slowResume = false;
       }
-      if (currentWorking && Date.now() - lastActivityTs > WORKING_IDLE_MS) {
+      if (!programStatus && currentWorking && Date.now() - lastActivityTs > WORKING_IDLE_MS) {
         setCurrentWorking(false);
       }
     }, 500);

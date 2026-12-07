@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { TerminalProgramStatus } from "../../daemon/src/terminals/types";
   /**
    * Transient new-session column: the bordered card shown in the
    * sessions strip while a brand-new agent (Claude / Codex) or a plain
@@ -153,6 +154,7 @@
     terminalSettingsStop: { id: string };
     awaitingChange: { awaiting: boolean };
     workingChange: { working: boolean };
+    programStatusChange: TerminalProgramStatus | null;
     exit: { code: number; signal?: string };
     titleSave: { title: string };
     titleEditingChange: { editing: boolean };
@@ -161,14 +163,22 @@
   }>();
 
   let cliExited = false;
+  let programStatus: TerminalProgramStatus | null = null;
+  let outputWorking = false;
+  let reportedWorking: boolean | undefined;
   $: cliWorking =
     !cliExited && isCodexCliWorking($codexCliStates, source, ownerId, daemonId);
-  function reportTerminalWorking(outputWorking: boolean): void {
-    dispatch("workingChange", {
-      working: resolveTerminalWorking(agent, outputWorking, cliWorking),
-    });
+  function reportProgramStatus(status: TerminalProgramStatus | null): void {
+    programStatus = status;
+    dispatch("programStatusChange", status);
   }
-  $: if (agent === "codex") reportTerminalWorking(cliWorking);
+  $: {
+    const next = !cliExited && resolveTerminalWorking(agent, outputWorking, cliWorking, awaiting, programStatus);
+    if (next !== reportedWorking) {
+      reportedWorking = next;
+      dispatch("workingChange", { working: next });
+    }
+  }
 
   /** Mirrors the Stop Session UX from SessionView's resume-in-terminal
    *  mode (commit 290cef3): clicking End Session enters a 1-second
@@ -383,7 +393,8 @@
     // while off-screen — see SessionView's hold for the rationale.
     heartbeatMs: 25_000,
     onAwaiting: (awaiting) => dispatch("awaitingChange", { awaiting }),
-    onWorking: reportTerminalWorking,
+    onWorking: (value) => { outputWorking = value; },
+    onProgramStatus: reportProgramStatus,
     onExit: (info) => {
       cliExited = true;
       dispatch("exit", info);
@@ -507,6 +518,7 @@
     canResume={false}
     canEnd
     awaitingInput={awaiting}
+    {programStatus}
     working={working && !awaiting}
     {totalMessageCount}
     {fileSizeBytes}
@@ -572,7 +584,8 @@
       }}
       onAwaitingChange={(next) =>
         dispatch("awaitingChange", { awaiting: next })}
-      onWorkingChange={reportTerminalWorking}
+      onWorkingChange={(value) => { outputWorking = value; }}
+      onProgramStatusChange={reportProgramStatus}
       onSshChange={(ssh) => {
         sshSession = ssh;
         if (ssh?.cwd) dispatch("sshCwd", { cwd: ssh.cwd });

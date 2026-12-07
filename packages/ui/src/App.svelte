@@ -157,6 +157,7 @@
   import { installUiContextPublisher, UI_CONTEXT_WINDOW_ID, applyUiAction } from "./ui-context-publisher";
   import { MCP_VOICE_SETTINGS, VoiceMessagePlayer } from "./voice-message-player";
   import type { UiContextSnapshot, UiActionCommand } from "../../daemon/src/ui-context";
+  import type { TerminalProgramStatus } from "../../daemon/src/terminals/types";
   import { installSessionWindowFocus } from "./session-window-focus";
   import EmojiPicker from "./EmojiPicker.svelte";
   import AnchorPicker from "./AnchorPicker.svelte";
@@ -1099,6 +1100,15 @@
    *  by NewSessionCol's on:workingChange (which TerminalView raises on
    *  PTY frames). Drives the rotating-gradient border on the agent pill. */
   let transientWorking: Record<string, boolean> = {};
+  let terminalProgramStatuses: Record<string, TerminalProgramStatus> = {};
+  function updateTerminalProgramStatus(source: string, status: TerminalProgramStatus | null): void {
+    if (status) terminalProgramStatuses = { ...terminalProgramStatuses, [source]: status };
+    else if (terminalProgramStatuses[source]) {
+      const next = { ...terminalProgramStatuses };
+      delete next[source];
+      terminalProgramStatuses = next;
+    }
+  }
   let liveTerminalIds: ReadonlySet<string> = new Set();
   let initialTerminalSnapshotReady = false;
   $: if (initialTerminalSnapshotReady && !$backgroundRestorePending) ensureBackgroundTuiSpawn();
@@ -1156,6 +1166,7 @@
       stampedSource,
       realSource,
     );
+    terminalProgramStatuses = moveSessionStateKey(terminalProgramStatuses, stampedSource, realSource);
     transientAwaiting = moveSessionStateKey(
       transientAwaiting,
       stampedSource,
@@ -1345,6 +1356,7 @@
               : x,
           ),
         };
+        terminalProgramStatuses = moveSessionStateKey(terminalProgramStatuses, s.source, transcriptSource);
         void migrateSessionTitleOnServer(s.source, transcriptSource);
         dismissShellSource(`__attached__:shell:${termId}`);
       } else {
@@ -1372,6 +1384,7 @@
                 : x,
             ),
           };
+          terminalProgramStatuses = moveSessionStateKey(terminalProgramStatuses, s.source, match.source);
           // Move the user's manual title from the synthetic source to
           // the real JSONL path so SessionView's header (which reads
           // titles[realPath] via /api/repos) keeps showing it.
@@ -3204,6 +3217,7 @@
               s.source,
               match.source,
             );
+            terminalProgramStatuses = moveSessionStateKey(terminalProgramStatuses, s.source, match.source);
             transientAwaiting = moveSessionStateKey(
               transientAwaiting,
               s.source,
@@ -3867,6 +3881,7 @@
     } catch (error) { done(error); }
   }
   function closeSessionInWt(wtPath: string, s: OpenSession): void {
+    updateTerminalProgramStatus(s.source, null);
     // X-ing a column with a live PTY (resolveTermId returns a termId
     // for `__new__:` and `__attached__:` sources) feels like
     // "stopping" the session to the user — play the stop sound. The
@@ -7614,6 +7629,7 @@
       resumeSessionId?: string;
       working: boolean;
       awaiting: boolean;
+      programStatus?: TerminalProgramStatus;
       /** True once this column has no live PTY transport. The side dock
        *  dims these rows without changing marker size. */
       exited: boolean;
@@ -7712,6 +7728,10 @@
           const meta = realMeta ?? bySource.get(s.source);
           const titleSource = resolveTitleSource(s, known);
           const terminalIoStats = $terminalIoStatsByKey[s.source];
+          const reportedProgramStatus = terminalProgramStatuses[s.source];
+          const programStatus = isLiveTui || (!transientWorking[s.source] && !transientAwaiting[s.source] &&
+            (reportedProgramStatus?.state === "done" || reportedProgramStatus?.state === "error"))
+            ? reportedProgramStatus : undefined;
           const ioStats =
             $showTerminalIoDebug === true ? terminalIoStats : undefined;
           out.push({
@@ -7745,13 +7765,10 @@
               meta?.source && !meta.source.startsWith("__")
                 ? meta.source
                 : undefined,
-            // Shells emit output continuously (log tails, dev-server
-            // streams, REPLs) — none of that is "thinking", so we
-            // never surface a working/awaiting state for them in the
-            // dock. Its live-PTY state is conveyed by the rotating square
-            // (vs. the round agent dot).
+            // Only explicit program reports supply semantic states for shells.
+            programStatus,
             working:
-              s.agent === "shell" ? false : isLiveTui
+              programStatus ? programStatus.state === "working" : s.agent === "shell" ? false : isLiveTui
                 ? resolveTerminalWorking(
                     s.agent,
                     !!transientWorking[s.source],
@@ -7760,13 +7777,14 @@
                   )
                 : !!transientWorking[s.source],
             awaiting:
-              s.agent === "shell" ? false : !!transientAwaiting[s.source],
+              programStatus ? programStatus.state === "blocked" : s.agent !== "shell" && !!transientAwaiting[s.source],
             // Inactive covers sessions with neither a live terminal
             // transport nor live visual/API activity. A visual
             // app-server turn can be active without a PTY, so don't
             // dim/filter it merely because it is displayed as chat.
             exited: !hasDockActivity,
             terminalActive:
+              !programStatus &&
               s.agent !== "codex" &&
               isLiveTui &&
               isTerminalRecentlyActive(terminalIoStats, Date.now()),
@@ -12861,6 +12879,7 @@
                                         s.source,
                                         attachedSource,
                                       );
+                                      terminalProgramStatuses = moveSessionStateKey(terminalProgramStatuses, s.source, attachedSource);
                                       transientAwaiting = moveSessionStateKey(
                                         transientAwaiting,
                                         s.source,
@@ -12894,6 +12913,7 @@
                                       [s.source]: e.detail.awaiting,
                                     };
                                   }}
+                                  on:programStatusChange={(e) => updateTerminalProgramStatus(s.source, e.detail)}
                                   on:workingChange={(e) => {
                                     const wasWorking =
                                       !!transientWorking[s.source];
@@ -12929,6 +12949,7 @@
                                         event.detail,
                                       )
                                     ) {
+                                      updateTerminalProgramStatus(s.source, null);
                                       forgetCommandTerm(
                                         command.linkId,
                                         command.entry,
@@ -13257,6 +13278,7 @@
                                     [s.source]: a,
                                   };
                                 }}
+                                onProgramStatusChange={(status) => updateTerminalProgramStatus(s.source, status)}
                                 starred={starredSessions.has(s.source)}
                                 onToggleStar={() =>
                                   toggleStarSession(s.source)}

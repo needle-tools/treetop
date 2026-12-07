@@ -18,6 +18,7 @@ import type {
   TerminalRecord,
   TerminalSize,
   TerminalSubscriber,
+  TerminalState,
   ExitInfo,
 } from "./types";
 import { isZshCmd, makeZshZdotdir, cleanupZdotdir } from "./shell-init";
@@ -28,12 +29,15 @@ import {
   themeFromRepoColor,
 } from "./sgr-remap";
 import { DecPrivateModeTracker } from "../dec-private-modes";
+import { PROGRAM_STATUS_QUERY_REPLY, ProgramStatusTracker } from "./program-status";
 
 const REPLAY_CAP = TERMINAL_REPLAY_CAP_BYTES;
 // A PTY is "working" while it has emitted a byte within this window. Matches
 // the UI's old client-side threshold so the working→idle edge feels the same
 // now that it's computed daemon-side and broadcast on the onState channel.
 const WORKING_IDLE_MS = 1500;
+const DETECTION_TAIL_BYTES = 4096;
+const PROGRAM_STATUS_REPLY_BASE64 = Buffer.from(PROGRAM_STATUS_QUERY_REPLY).toString("base64");
 
 interface InternalTerm {
   interruptionTracker?: CodexInterruptionTracker;
@@ -57,11 +61,13 @@ interface InternalTerm {
   subs: Set<TerminalSubscriber>;
   spawnedAck?: { resolve: (pid: number) => void; reject: (e: Error) => void };
   awaitingInput: boolean;
+  awaitingInputBytes: number;
   configError: { file: string } | null;
     /** True while the PTY is actively emitting output (within WORKING_IDLE_MS).
      *  Broadcast on the onState channel so the dock reflects activity even when
      *  terminal bytes are not painted by the browser. */
   working: boolean;
+  program: ProgramStatusTracker;
   /** Timer that lowers `working` after WORKING_IDLE_MS of output silence. */
   workingIdleTimer?: ReturnType<typeof setTimeout>;
   /** When this PTY runs an agent TUI whose user-message box we recolour
@@ -150,7 +156,7 @@ export class CodexInterruptionTracker {
 }
 
 function getTailText(buffer: Uint8Array[], bufferBytes: number): string {
-  const tailBytes = Math.min(4096, bufferBytes);
+  const tailBytes = Math.min(DETECTION_TAIL_BYTES, bufferBytes);
   if (tailBytes === 0) return "";
   const tail = new Uint8Array(tailBytes);
   let offset = 0;
@@ -441,6 +447,14 @@ export class NodePtyBackend implements PtyBackend {
         // in the replay buffer or reaches any client, so the rewrite is
         // applied exactly once and identically for every subscriber.
         if (t.remap) buf = t.remap.transform(buf);
+        const previousStatus = t.program.status;
+        // Reply before forwarding the chunk: a renderer may answer the DA1
+        // query that follows the probe in these same bytes. This is terminal
+        // input, so it must not advance the user's input revision.
+        const ordinaryOutput = t.program.observe(buf, () => this.send({
+          op: "write", id: t.id, dataB64: PROGRAM_STATUS_REPLY_BASE64,
+        }));
+        const programStatus = t.program.status;
         // Remember DEC private-mode toggles (bracketed paste, etc.) so a
         // reattaching client can have them re-asserted after the scrollback
         // replay — the enable is usually older than the replayed tail.
@@ -453,22 +467,35 @@ export class NodePtyBackend implements PtyBackend {
         }
         t.lastOutputAt = new Date().toISOString();
         this.appendBuffer(t, buf);
-        for (const s of t.subs) s.onData(buf);
-        // "Working" = produced output recently. Raise the flag on every
-        // chunk; a timer lowers it after WORKING_IDLE_MS of silence. Both
-        // edges go out on the onState channel (below) so the dock tracks
-        // hidden agent activity without waiting for the browser column to
-        // become visible again.
-        const workingFlipped = !t.working;
-        t.working = true;
-        if (t.workingIdleTimer) clearTimeout(t.workingIdleTimer);
-        t.workingIdleTimer = setTimeout(() => {
-          t.working = false;
-          this.notifyState(t);
-        }, WORKING_IDLE_MS);
-        // Recompute awaiting-input state after each output chunk. If
-        // the flag flips, notify subscribers so the UI can outline.
-        const nextAwaiting = detectAwaitingInput(t.buffer, t.bufferBytes);
+        // Only infer activity from output when no program report applies.
+        // A report clearing the last record does not itself imply work.
+        const fallbackStart = t.program.fallbackStart;
+        const keepFallbackState = !programStatus && !previousStatus && fallbackStart === 0;
+        const refreshActivity = !programStatus && ordinaryOutput;
+        const working = refreshActivity || (keepFallbackState && t.working);
+        const workingFlipped = t.working !== working;
+        t.working = working;
+        if (refreshActivity || !working) {
+          if (t.workingIdleTimer) clearTimeout(t.workingIdleTimer);
+          t.workingIdleTimer = refreshActivity
+            ? setTimeout(() => {
+              t.workingIdleTimer = undefined;
+              t.working = false;
+              this.notifyState(t);
+            }, WORKING_IDLE_MS)
+            : undefined;
+        }
+        // The fallback must not see an old prompt from a program that was
+        // reporting its own state before a clear or shell handoff.
+        t.awaitingInputBytes = programStatus
+          ? 0
+          : Math.min(
+              DETECTION_TAIL_BYTES,
+              (keepFallbackState ? t.awaitingInputBytes : 0) + buf.byteLength - fallbackStart,
+            );
+        const nextAwaiting = refreshActivity
+          ? detectAwaitingInput(t.buffer, t.awaitingInputBytes)
+          : keepFallbackState && t.awaitingInput;
         // Sticky so the pill doesn't flicker off when the modal repaints
         // and scrolls the matched text out of the scanned tail.
         const nextConfigErr = nextStickyConfigError(
@@ -481,7 +508,10 @@ export class NodePtyBackend implements PtyBackend {
         const awaitingFlipped = nextAwaiting !== t.awaitingInput;
         t.awaitingInput = nextAwaiting;
         t.configError = nextConfigErr;
-        if (awaitingFlipped || configFlipped || workingFlipped)
+        const statusChanged = programStatus !== previousStatus;
+        if (statusChanged) this.notifyState(t);
+        for (const s of t.subs) s.onData(buf);
+        if (!statusChanged && (awaitingFlipped || configFlipped || workingFlipped))
           this.notifyState(t);
         return;
       }
@@ -496,6 +526,10 @@ export class NodePtyBackend implements PtyBackend {
           t.workingIdleTimer = undefined;
         }
         t.working = false;
+        if (t.program.status) {
+          t.program.clearTransient();
+          this.notifyState(t);
+        }
         for (const s of t.subs)
           s.onExit({ code: t.exitCode!, signal: t.exitSignal });
         if (t.zdotdir) {
@@ -524,12 +558,18 @@ export class NodePtyBackend implements PtyBackend {
    *  built, so the live-flip path, the working-idle timer, and the
    *  subscribe-time snapshot can't drift. */
   private notifyState(t: InternalTerm) {
-    for (const s of t.subs)
-      s.onState?.({
-        awaitingInput: t.awaitingInput,
-        configError: t.configError,
-        working: t.working,
-      });
+    const state = this.terminalState(t);
+    for (const s of t.subs) s.onState?.(state);
+  }
+
+  private terminalState(t: InternalTerm): TerminalState {
+    const programStatus = t.program.status;
+    return {
+      awaitingInput: programStatus ? programStatus.state === "blocked" : t.awaitingInput,
+      working: programStatus ? programStatus.state === "working" : t.working,
+      configError: t.configError,
+      programStatus,
+    };
   }
 
   private appendBuffer(t: InternalTerm, chunk: Uint8Array) {
@@ -572,8 +612,10 @@ export class NodePtyBackend implements PtyBackend {
       bufferBytes: 0,
       subs: new Set(),
       awaitingInput: false,
+      awaitingInputBytes: 0,
       configError: null,
       working: false,
+      program: new ProgramStatusTracker(),
       decModes: new DecPrivateModeTracker(),
     };
     // Claude paints its user-message box with truecolour SGR the xterm
@@ -746,11 +788,7 @@ export class NodePtyBackend implements PtyBackend {
         // reload, or several broken TUIs each mounting after the error
         // already streamed (the live `data` flip only reaches whoever was
         // already subscribed).
-        sub.onState?.({
-          awaitingInput: t.awaitingInput,
-          configError: t.configError,
-          working: t.working,
-        });
+        sub.onState?.(this.terminalState(t));
         if (t.exitedAt)
           sub.onExit({ code: t.exitCode ?? 0, signal: t.exitSignal });
         return () => {

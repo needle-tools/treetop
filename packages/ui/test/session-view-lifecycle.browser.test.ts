@@ -2964,6 +2964,125 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
     30_000,
   );
 
+  for (const surface of ["attached", "new"]) {
+    test(`shows explicit program status in a ${surface} terminal without relying on output activity`, async () => {
+      const page = await browser.newPage();
+      let terminalSocket: WebSocketRoute | undefined;
+      try {
+        await page.route("**/api/terminals", async (route) => {
+          if (route.request().method() !== "POST") return route.continue();
+          await route.fulfill({ json: { id: "program-status-terminal", pid: 123 } });
+        });
+        await page.routeWebSocket("**/api/terminals/*/io", (socket) => {
+          terminalSocket = socket;
+          socket.send(Buffer.from("Ready\r\n"));
+        });
+        await page.goto(`${origin}/test/browser/session-view-lifecycle.html?terminal=${surface}&recovery`, { waitUntil: "networkidle" });
+        await waitForCondition(async () => !!terminalSocket, "The terminal did not connect");
+        const status = (state: string, fields: Record<string, unknown> = {}) =>
+          terminalSocket!.send(JSON.stringify({ type: "state", awaitingInput: state === "blocked", working: state === "working",
+            programStatus: { id: "build", app: "sample-tool", state, ...fields } }));
+        const chip = page.locator(".terminal-program-status");
+        const stage = page.locator(".session-lifecycle-stage");
+
+        status("working", { progress: 42 });
+        await waitForCondition(async () => await stage.getAttribute("data-working") === "true", "The protocol working state did not reach the status bubble");
+        await chip.getByText("Working · 42%", { exact: true }).waitFor();
+        status("blocked", { kind: "question", msg: "Which build?" });
+        await chip.getByText("Answer needed", { exact: true }).waitFor();
+        assert.equal(await chip.getAttribute("title"), "Which build?");
+        assert.equal(await stage.getAttribute("data-working"), "false");
+
+        status("idle");
+        await chip.getByText("Idle", { exact: true }).waitFor();
+        terminalSocket!.send(Buffer.from("Unrelated repaint\r\n"));
+        await page.locator(".xterm").waitFor();
+        assert.equal(await stage.getAttribute("data-working"), "false");
+        status("done");
+        await chip.getByText("Done", { exact: true }).waitFor();
+        status("error");
+        await chip.getByText("Failed", { exact: true }).waitFor();
+        terminalSocket!.send(JSON.stringify({ type: "state", programStatus: null, working: false, awaitingInput: false }));
+        await chip.waitFor({ state: "detached" });
+      } finally {
+        await page.close();
+      }
+    }, 30_000);
+  }
+
+  test("clearing program status in a shell leaves activity on the daemon's state channel", async () => {
+    const page = await browser.newPage();
+    let terminalSocket: WebSocketRoute | undefined;
+    try {
+      await page.route("**/api/terminals", async (route) => {
+        if (route.request().method() !== "POST") return route.continue();
+        await route.fulfill({ json: { id: "program-status-shell", pid: 123 } });
+      });
+      await page.routeWebSocket("**/api/terminals/program-status-shell/io", (socket) => {
+        terminalSocket = socket;
+        socket.send(JSON.stringify({ type: "state", programStatus: { id: "", state: "idle" }, working: false, awaitingInput: false }));
+      });
+      await page.goto(`${origin}/test/browser/session-view-lifecycle.html?terminal=new-shell&recovery`, { waitUntil: "networkidle" });
+      const chip = page.locator(".terminal-program-status", { hasText: "Idle" });
+      const stage = page.locator(".session-lifecycle-stage");
+      await chip.waitFor();
+      await stage.evaluate((el) => {
+        el.setAttribute("data-working-observed", "false");
+        new MutationObserver(() => {
+          if (el.getAttribute("data-working") === "true") el.setAttribute("data-working-observed", "true");
+        }).observe(el, { attributes: true, attributeFilter: ["data-working"] });
+      });
+      terminalSocket!.send(JSON.stringify({ type: "state", programStatus: null, working: false, awaitingInput: false }));
+      terminalSocket!.send(Buffer.from("\x1b]7501;state=clear\x07"));
+      await chip.waitFor({ state: "detached" });
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.equal(await stage.getAttribute("data-working-observed"), "false");
+      terminalSocket!.send(Buffer.from("Visible output\r\n"));
+      terminalSocket!.send(JSON.stringify({ type: "state", programStatus: null, working: true, awaitingInput: false }));
+      await waitForCondition(async () => await stage.getAttribute("data-working") === "true", "The shell stopped using daemon activity after a clear");
+    } finally {
+      await page.close();
+    }
+  }, 30_000);
+
+  test("an offscreen shell receives program status before mounting a renderer", async () => {
+    const page = await browser.newPage();
+    let holdSocket: WebSocketRoute | undefined;
+    const sendStatus = (socket: WebSocketRoute) => socket.send(JSON.stringify({
+      type: "state", programStatus: { id: "", state: "blocked", kind: "auth" },
+      working: false, awaitingInput: true,
+    }));
+    try {
+      await page.routeWebSocket("**/api/terminals/test-terminal/io", (socket) => {
+        if (holdSocket) {
+          sendStatus(socket);
+          return;
+        }
+        socket.onMessage(message => {
+          if (typeof message !== "string") return;
+          const value = JSON.parse(message);
+          if (value.type !== "visibility") return;
+          assert.deepEqual(value, { type: "visibility", visible: false, drain: true });
+          holdSocket = socket;
+          holdSocket.send(JSON.stringify({ type: "state", programStatus: { id: "", state: "working" }, working: true, awaitingInput: false }));
+        });
+      });
+      await page.goto(`${origin}/test/browser/session-view-lifecycle.html?terminal=new-shell&offscreen-terminal&recovery`, { waitUntil: "networkidle" });
+      const stage = page.locator(".session-lifecycle-stage");
+      await waitForCondition(async () => await stage.getAttribute("data-working") === "true", "The offscreen terminal did not publish its working state");
+      assert.equal(await page.locator(".xterm").count(), 0);
+      sendStatus(holdSocket!);
+      const chip = page.getByText("Sign-in needed", { exact: true });
+      await chip.waitFor({ state: "attached" });
+      assert.equal(await stage.getAttribute("data-working"), "false");
+      await stage.evaluate(el => { el.style.transform = ""; });
+      await page.locator(".xterm").waitFor();
+      await chip.waitFor();
+    } finally {
+      await page.close();
+    }
+  }, 30_000);
+
   test("a terminal shown visually stays attached; failed Stop preserves it and successful Stop clears it", async () => {
     terminalStopCalls = 0;
     terminalStopStatus = 502;

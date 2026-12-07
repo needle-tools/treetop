@@ -1,5 +1,6 @@
 import { apiUrl } from "./api";
 import { writable } from "svelte/store";
+import type { TerminalProgramStatus } from "../../daemon/src/terminals/types";
 
 export interface CodexCliState {
   source: string;
@@ -35,7 +36,9 @@ export function resolveTerminalWorking(
   outputWorking: boolean,
   cliWorking: boolean,
   awaitingInput = false,
+  programStatus?: TerminalProgramStatus | null,
 ): boolean {
+  if (programStatus) return programStatus.state === "working";
   return !awaitingInput && (agent === "codex" ? cliWorking : outputWorking);
 }
 import {

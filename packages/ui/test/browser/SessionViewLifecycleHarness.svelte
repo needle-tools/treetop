@@ -11,7 +11,9 @@
   let working = false;
   let stopped = false;
   const terminal = new URLSearchParams(location.search).has("terminal");
-  const newTerminal = new URLSearchParams(location.search).get("terminal") === "new";
+  const shellTerminal = new URLSearchParams(location.search).get("terminal") === "new-shell";
+  const offscreenTerminal = new URLSearchParams(location.search).has("offscreen-terminal");
+  const newTerminal = shellTerminal || new URLSearchParams(location.search).get("terminal") === "new";
   const diffProbe = new URLSearchParams(location.search).has("diff-probe");
   const toolPercentProbe = new URLSearchParams(location.search).has("tool-percent-transcript");
   let settingsGeneration = 0;
@@ -31,7 +33,7 @@
     "@@ -1,2 +1,3 @@", "-short old line", `-${"old_variable\t値 ".repeat(50)}`,
     "+short new line", `+${"new_variable\t値 ".repeat(60)}`, " unchanged context",
   ].join("\n");
-  let attachTermId: string | undefined = terminal && !newTerminal && new URLSearchParams(location.search).get("terminal") !== "spawn" ? "test-terminal" : undefined;
+  let attachTermId: string | undefined = offscreenTerminal || (terminal && !newTerminal && new URLSearchParams(location.search).get("terminal") !== "spawn") ? "test-terminal" : undefined;
   let awaitingInput = false;
   let openedSubagentId = "";
   const lanes = new URLSearchParams(location.search).has("lanes");
@@ -70,18 +72,18 @@
   class:vertical-lanes={verticalLanes}
   bind:this={laneViewport}
 >
-  <main class="session-lifecycle-stage" data-working={working} data-stopped={stopped}>
+  <main class="session-lifecycle-stage" data-working={working} data-stopped={stopped} style:transform={offscreenTerminal ? "translateX(3000px)" : undefined}>
     {#if newTerminal}
       {#key settingsGeneration}
         <NewSessionCol
-          agent="codex"
+          agent={shellTerminal ? "shell" : "codex"}
           source="__new__:codex:lifecycle"
           wtPath={cwd}
           {cwd}
           procName="test-settings-terminal"
           ownerId={threadId}
           resumeSessionId={threadId}
-          cmd={cmdForOpenSession({
+          cmd={shellTerminal ? ["sh"] : cmdForOpenSession({
             agent: "codex",
             resumeSessionId: threadId,
             codexResumeModel: selectedModel,

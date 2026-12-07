@@ -78,6 +78,9 @@ test("CLI state survives I/O animation and silence and is isolated by daemon/ses
   expect(resolveTerminalWorking("claude", true, false)).toBe(true);
   expect(resolveTerminalWorking("codex", true, true, true)).toBe(false);
   expect(resolveTerminalWorking("codex", false, true, false)).toBe(true);
+  expect(resolveTerminalWorking("codex", true, true, false, { id: "", state: "idle" })).toBe(false);
+  expect(resolveTerminalWorking("codex", false, false, false, { id: "", state: "working" })).toBe(true);
+  expect(resolveTerminalWorking("shell", false, false, false, { id: "task", state: "working" })).toBe(true);
   replaceCodexCliStates([]);
   expect(isCodexCliWorking(get(codexCliStates), "a.jsonl")).toBe(false);
 });

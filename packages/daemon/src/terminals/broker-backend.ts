@@ -5,6 +5,7 @@ import type {
   TerminalHandle,
   TerminalRecord,
   TerminalSubscriber,
+  TerminalState,
   ExitInfo,
 } from "./types";
 import { DecPrivateModeTracker } from "../dec-private-modes";
@@ -49,7 +50,7 @@ interface CachedTerminal {
   record: TerminalRecord;
   buffer: TerminalReplayBuffer;
   modes: DecPrivateModeTracker;
-  state: any;
+  state: TerminalState;
   revision: number;
   env?: Record<string, string | null>;
   subscribers: Set<TerminalSubscriber>;

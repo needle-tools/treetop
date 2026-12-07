@@ -61,22 +61,31 @@ export interface SpawnOptions {
   userBoxColor?: string;
 }
 
+export interface TerminalProgramStatus {
+  id: string;
+  state: "idle" | "working" | "blocked" | "done" | "error";
+  app?: string;
+  kind?: "permission" | "question" | "auth";
+  progress?: number;
+  title?: string;
+  msg?: string;
+}
+
+export interface TerminalState {
+  awaitingInput: boolean;
+  configError?: { file: string } | null;
+  working?: boolean;
+  /** Current OSC 7501 summary. Null means use the terminal's existing fallback. */
+  programStatus?: TerminalProgramStatus | null;
+}
+
 export interface TerminalSubscriber {
   onData(chunk: Uint8Array): void;
   onExit(info: { code: number; signal?: string }): void;
   /** Daemon-detected state changes (e.g. agent paused on a "press
    *  enter to continue" / permission prompt). Optional so existing
    *  subscribers don't need to implement it. */
-  onState?(state: {
-    awaitingInput: boolean;
-    configError?: { file: string } | null;
-    /** True while the PTY is actively producing output (it emitted a byte
-     *  within the last WORKING_IDLE_MS). Rides the same control channel as
-     *  `awaitingInput`; when no browser socket can drain output, helper-side
-     *  pause can delay fresh working-state edges until the terminal is
-     *  drainable again. */
-    working?: boolean;
-  }): void;
+  onState?(state: TerminalState): void;
 }
 
 export interface TerminalHandle {

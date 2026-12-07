@@ -1,3 +1,5 @@
+import type { TerminalProgramStatus } from "../../daemon/src/terminals/types";
+
 /**
  * Offscreen "terminal hold" socket.
  *
@@ -74,6 +76,7 @@ export interface TerminalHoldDeps {
    *  see node-pty-backend.ts). Fired only when the frame carries `working`,
    *  so an awaiting-only edge frame doesn't spuriously clear the spinner. */
   onWorking?: (working: boolean) => void;
+  onProgramStatus?: (status: TerminalProgramStatus | null) => void;
   /** Surfaced when the daemon reports that the held PTY has exited. An exited
    *  terminal is final: release the intended id so the close that follows
    *  cannot start an attach/replay reconnect loop. */
@@ -200,6 +203,7 @@ export function createTerminalHold(deps: TerminalHoldDeps): TerminalHold {
           type?: unknown;
           awaitingInput?: unknown;
           working?: unknown;
+          programStatus?: TerminalProgramStatus | null;
           code?: unknown;
           signal?: unknown;
         };
@@ -216,6 +220,7 @@ export function createTerminalHold(deps: TerminalHoldDeps): TerminalHold {
           return;
         }
         if (parsed?.type !== "state") return;
+        if (parsed.programStatus !== undefined) deps.onProgramStatus?.(parsed.programStatus);
         if (typeof parsed.awaitingInput === "boolean") {
           deps.onAwaiting?.(parsed.awaitingInput);
         }

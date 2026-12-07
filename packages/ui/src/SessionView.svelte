@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { TerminalProgramStatus } from "../../daemon/src/terminals/types";
   import ChevronIcon from "./ChevronIcon.svelte";
   import { createSessionInputController, registerSessionInput } from "./mcp-session-input";
   import { apiUrl, withRequestDeadline, requestTerminalStop } from "./api";
@@ -345,6 +346,7 @@
      shape as NewSessionCol's on:workingChange / on:awaitingChange. */
   export let onWorkingChange: (working: boolean) => void = () => {};
   export let onAwaitingChange: (awaiting: boolean) => void = () => {};
+  export let onProgramStatusChange: (status: TerminalProgramStatus | null) => void = () => {};
   /** Bubble the daemon terminal id up to App when this column spawns (or
    *  re-spawns, e.g. after a stale-attach fallback) a PTY, so the parent
    *  can keep the session's `attachTermId` pointed at the live terminal. */
@@ -1123,7 +1125,8 @@
       awaitingInput = awaiting;
       onAwaitingChange(awaiting);
     },
-    onWorking: reportTerminalWorking,
+    onWorking: (value) => { terminalOutputWorking = value; },
+    onProgramStatus: reportProgramStatus,
     onExit: () => handleTerminalExit(),
   });
 
@@ -1301,14 +1304,18 @@
    *  uses JSONL turn lifecycle for Codex and recent PTY output otherwise.
    *  Drives the rotating-gradient border on the agent pill. */
   let working = false;
+  let terminalOutputWorking = false;
+  let programStatus: TerminalProgramStatus | null = null;
   let cliExited = false;
   $: cliWorking =
     !cliExited &&
     isCodexCliWorking($codexCliStates, source, effectiveSessionId, daemonId);
-  $: if (agent === "codex" && mode === "terminal") working = codexVisibleWorking(cliWorking, awaitingInput);
-  function reportTerminalWorking(outputWorking: boolean): void {
-    working = resolveTerminalWorking(agent, outputWorking, cliWorking, awaitingInput);
-    onWorkingChange(working);
+  $: if (mode === "terminal") working = !cliExited && resolveTerminalWorking(
+    agent, terminalOutputWorking, cliWorking, awaitingInput, programStatus,
+  );
+  function reportProgramStatus(status: TerminalProgramStatus | null): void {
+    programStatus = status;
+    onProgramStatusChange(status);
   }
 
   /** Minimum visible "Stopping…" feedback window. The fetch itself is
@@ -6399,6 +6406,7 @@
       showEndInRead={codexVisualAppCanStop || (!!attachTermId && !cliExited)}
       {disposing}
       {awaitingInput}
+      programStatus={mode === "terminal" ? programStatus : null}
       working={mode === "terminal"
         ? working && !awaitingInput
         : codexVisualAppSurface && codexWorking}
@@ -6772,7 +6780,8 @@
           awaitingInput = a;
           onAwaitingChange(a);
         }}
-        onWorkingChange={reportTerminalWorking}
+        onWorkingChange={(value) => { terminalOutputWorking = value; }}
+        onProgramStatusChange={reportProgramStatus}
         onExit={handleTerminalExit}
       />
     {/key}

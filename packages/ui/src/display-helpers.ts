@@ -8,6 +8,22 @@
  */
 
 import type { AgentSession } from "./sessionSearch";
+import type { TerminalProgramStatus } from "../../daemon/src/terminals/types";
+
+export function terminalProgramStatusLabel(status: TerminalProgramStatus): string {
+  switch (status.state) {
+    case "idle": return "Idle";
+    case "done": return "Done";
+    case "error": return "Failed";
+    case "working": return status.progress === undefined ? "Working" : `Working · ${status.progress}%`;
+    case "blocked": {
+      const label = status.kind === "permission" ? "Approval needed"
+        : status.kind === "question" ? "Answer needed"
+        : status.kind === "auth" ? "Sign-in needed" : "Needs input";
+      return status.progress === undefined ? label : `${label} · ${status.progress}%`;
+    }
+  }
+}
 
 // ---------------------------------------------------------------------------
 // sortBranches  (was App.svelte ~line 1140)

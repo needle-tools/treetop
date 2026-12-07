@@ -465,6 +465,24 @@ Still-open follow-up:
   always lands inside the grace window — making this fix even more
   impactful than the resume path it falls back to.
 
+## Terminal program status (OSC 7501)
+
+The PTY broker observes OSC 7501 on the live output stream and answers the
+capability probe before forwarding terminal output. Raw output and scrollback
+retain their byte order. Replay carries the current status snapshot and does
+not process old probes or reports a second time. Status replies do not count
+as user input.
+
+Each terminal keeps bounded hierarchical records with replacement, inherited
+app identifiers, subtree clear, and prompt, reset, and exit lifetimes. The
+session header and dock consume the same status from either the renderer or
+its hold socket. Explicit reports take precedence over inferred activity;
+terminals with no current report use the broker's existing activity and
+prompt detection. When a report is cleared, only output after the clear can
+restart that detection, including when a single PTY read spans the clear.
+The offscreen terminal browser test exercises status updates on the hold
+socket and their handoff to a newly mounted renderer.
+
 ## Codex CLI working state (2026-09-10)
 
 Codex idle animations continuously emit PTY bytes, so byte-silence timers

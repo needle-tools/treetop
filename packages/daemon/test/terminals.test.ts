@@ -30,6 +30,8 @@ import {
   resolveWindowsExecutable,
 } from "../src/procs";
 import { sendTerminalSessionMessage } from "../src/session-tools";
+import { ProgramStatusTracker } from "../src/terminals/program-status";
+import type { TerminalState } from "../src/terminals/types";
 import {
   mkdtemp,
   writeFile,
@@ -43,6 +45,149 @@ import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 
 const isWin = process.platform === "win32";
+
+const oscStatus = (body: string, end = "\x1b\\") => `\x1b]7501;${body}${end}`;
+const text64 = (text: string) => Buffer.from(text).toString("base64");
+
+describe("OSC 7501 program status", () => {
+  test("parses split reports and queries without interpreting payloads of other control strings", () => {
+    const tracker = new ProgramStatusTracker();
+    let queries = 0;
+    const emit = (text: string) => tracker.observe(Buffer.from(text), () => queries++);
+    const reports = oscStatus("?") + oscStatus("state=working:progress=0:app=sample-tool", "\x07");
+    for (const byte of reports) emit(byte);
+    expect(queries).toBe(1);
+    expect(tracker.status).toEqual({ id: "", state: "working", progress: 0, app: "sample-tool" });
+    emit(`\x1bPtmux;${oscStatus("state=blocked").replaceAll("\x1b", "\x1b\x1b")}\x1b\\`);
+    emit("\x1b]999;state=blocked\x07\x1b]7501;state=error\x18\x07");
+    expect(tracker.status?.state).toBe("working");
+  });
+
+  test("replaces records, inherits app names, and preserves completed work through prompts and exit", () => {
+    const tracker = new ProgramStatusTracker();
+    const emit = (body: string) => tracker.observe(Buffer.from(oscStatus(body)), () => {});
+    emit("state=working:app=sample-tool");
+    emit(`state=blocked:id=build/test:kind=question:msg=${text64("Which build?")}`);
+    expect(tracker.status).toEqual({ id: "build/test", state: "blocked", kind: "question", msg: "Which build?", app: "sample-tool" });
+    emit("state=done:id=build/test");
+    expect(tracker.status?.state).toBe("working");
+    tracker.observe(Buffer.from("\x1b]133;A\x07"), () => {});
+    expect(tracker.status).toEqual({ id: "build/test", state: "done" });
+    emit("state=blocked:id=other");
+    tracker.clearTransient();
+    expect(tracker.status?.id).toBe("build/test");
+    emit("state=clear:id=build");
+    expect(tracker.status).toBeNull();
+    emit("state=error");
+    tracker.observe(Buffer.from("\x1b[!p"), () => {});
+    expect(tracker.status?.state).toBe("error");
+    tracker.observe(Buffer.from("\x1bc"), () => {});
+    expect(tracker.status).toBeNull();
+    emit("state=idle:app=sample-tool");
+    tracker.observe(Buffer.from("\x1b]133;A\x07"), () => {});
+    expect(tracker.status).toBeNull();
+  });
+
+  test("rejects malformed or oversized reports atomically and bounds retained records", () => {
+    const tracker = new ProgramStatusTracker();
+    const emit = (body: string) => tracker.observe(Buffer.from(oscStatus(body)), () => {});
+    emit("state=working:app=example");
+    const status = tracker.status;
+    for (const body of [
+      "state=idle:id=", "state=idle:id=some//thing", "state=idle:msg=YQ=", "state=idle:msg=YR==",
+      `state=idle:msg=${text64("one\ntwo")}`, `state=idle:msg=${text64("x".repeat(2049))}`,
+      `state=idle:${"a".repeat(17)}=x`, `state=idle:unknown=${"x".repeat(4096)}`,
+    ]) {
+      emit(body);
+      expect(tracker.status).toBe(status);
+    }
+    emit(`state=error:id=old:title=${text64("\u202eFailure").replace(/=+$/, "")}`);
+    for (let i = 0; i < 255; i += 1) emit(`state=idle:id=task/${i}`);
+    expect(tracker.status).toEqual({ id: "old", state: "error", title: "Failure" });
+    emit("state=idle:id=last");
+    expect(tracker.status?.state).toBe("idle");
+  });
+});
+
+test("the live PTY handles OSC 7501 once and reattachment receives its current status", async () => {
+  const backend = new NodePtyBackend();
+  try {
+    const child = `
+      process.stdin.setRawMode(true);
+      const report = (body) => process.stdout.write('\\x1b]7501;' + body + '\\x1b\\\\');
+      report('?');
+      let received = '';
+      let replies = 0;
+      process.stdin.on('data', chunk => {
+        received += chunk;
+        if (/\\x1b\\]7501;\\?:states=idle,working,done,blocked,error:kinds=permission,question,auth\\x1b\\\\$/.test(received)) {
+          replies += 1;
+          report(replies === 1 ? 'state=blocked:app=sample-tool:kind=question' : 'state=error');
+        }
+        if (chunk.toString() === 'x') {
+          report('state=working:app=sample-tool');
+          process.stdout.write('Press enter to continue\\n');
+        }
+        if (chunk.toString() === 'c') process.stdout.write('Last reported output\\x1b]7501;state=clear\\x07');
+        if (chunk.toString() === 'm') process.stdout.write('Press enter to continue\\n\\x1b]7501;state=clear\\x07Normal output after clear');
+        if (chunk.toString() === 'r') process.stdout.write('\\x1b]7501;state=idle\\x07\\x1b]7501;state=clear\\x07');
+        if (chunk.toString() === 'z') { report('state=done:app=sample-tool'); process.exit(0); }
+      });
+    `;
+    const handle = await backend.spawn({ cmd: [process.execPath, "-e", child], cwd: tmpdir(), size: { cols: 80, rows: 24 } });
+    const states: TerminalState[] = [];
+    const stop = handle.subscribe({ onData() {}, onExit() {}, onState: (state) => states.push(state) });
+    const waitForStatus = async (value: string) => {
+      const start = Date.now();
+      while (states.at(-1)?.programStatus?.state !== value && Date.now() - start < 3000) {
+        await Bun.sleep(20);
+      }
+      expect(states.at(-1)?.programStatus?.state).toBe(value);
+    };
+    await waitForStatus("blocked");
+    expect(handle.inputRevision?.()).toBe(0);
+    expect(states.at(-1)).toMatchObject({ working: false, awaitingInput: true });
+    stop();
+    handle.subscribe({ onData() {}, onExit() {}, onState: (state) => states.push(state) });
+    expect(states.at(-1)?.programStatus?.state).toBe("blocked");
+    expect(handle.inputRevision?.()).toBe(0);
+    let output = "";
+    const decoder = new TextDecoder();
+    handle.subscribe({ onData: (bytes) => { output += decoder.decode(bytes, { stream: true }); }, onExit() {} });
+    const waitForClear = async () => {
+      const start = Date.now();
+      while (states.at(-1)?.programStatus !== null && Date.now() - start < 3000) await Bun.sleep(20);
+      expect(states.at(-1)?.programStatus).toBeNull();
+    };
+    handle.write("x");
+    expect(states.at(-1)?.awaitingInput).toBe(true);
+    await waitForStatus("working");
+    await Bun.sleep(1650);
+    expect(states.at(-1)?.working).toBe(true);
+    handle.write("c");
+    await waitForClear();
+    expect(states.at(-1)?.working).toBe(false);
+    handle.write("x");
+    await waitForStatus("working");
+    handle.write("m");
+    await waitForClear();
+    expect(states.at(-1)?.working).toBe(true);
+    expect(states.at(-1)?.awaitingInput).toBe(false);
+    expect(output).toContain(oscStatus("state=clear", "\x07") + "Normal output after clear");
+    handle.write("r");
+    const reset = oscStatus("state=idle", "\x07") + oscStatus("state=clear", "\x07");
+    const deadline = Date.now() + 500;
+    while (!output.includes(reset) && Date.now() < deadline) await Bun.sleep(20);
+    expect(output).toContain(reset);
+    expect(states.at(-1)).toMatchObject({ programStatus: null, working: false });
+    handle.write("z");
+    await waitForStatus("done");
+    expect(states.at(-1)?.working).toBe(false);
+    expect(states.some((state) => state.programStatus?.state === "error")).toBe(false);
+  } finally {
+    await backend.shutdown();
+  }
+}, 12_000);
 
 test("promoted Codex terminal ownership routes messages to the existing PTY", async () => {
   const backend = new NodePtyBackend();

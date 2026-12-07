@@ -10,6 +10,7 @@
 </script>
 
 <script lang="ts">
+  import type { TerminalProgramStatus } from "../../daemon/src/terminals/types";
   /**
    * The shared per-session column header. Same 4-column grid for every
    * variant — brand-new TUI, resumed Claude/Codex session in TUI mode,
@@ -28,7 +29,7 @@
   import SleepIndicationAnimation from "./SleepIndicationAnimation.svelte";
   import { ICONS } from "./icons";
   import { contextChip, formatSessionTokens, formatSessionTranscriptStats } from "./context-tokens";
-  import { formatSessionActivity } from "./display-helpers";
+  import { formatSessionActivity, terminalProgramStatusLabel } from "./display-helpers";
   import type { AgentSettingGroup } from "./claude-session-menu";
   import type { SessionTokenCost } from "@treetop/nicifier";
 
@@ -84,6 +85,7 @@
   export let showEndInRead: boolean = false;
   export let disposing: boolean = false;
   export let awaitingInput: boolean = false;
+  export let programStatus: TerminalProgramStatus | null = null;
   /** Whether the PTY is currently emitting output. True ⇒ a rotating
    *  conic-gradient ring sweeps the agent pill in the agent's colour.
    *  False ⇒ a solid border in the agent's colour smoothly pulses
@@ -682,7 +684,15 @@
       </button>
     {/if}
     {#if mode === "terminal"}
-      {#if awaitingInput}
+      {#if programStatus}
+        <span
+          class="terminal-program-status small"
+          class:awaiting-pill={programStatus.state === "blocked"}
+          class:error={programStatus.state === "error"}
+          class:muted={programStatus.state !== "blocked" && programStatus.state !== "error"}
+          title={[programStatus.title, programStatus.msg].filter(Boolean).join(" · ") || undefined}
+        >{terminalProgramStatusLabel(programStatus)}</span>
+      {:else if awaitingInput}
         <span
           class="awaiting-pill"
           title="The agent is paused on a prompt — focus the terminal and respond."
@@ -1681,6 +1691,12 @@
     font-weight: 600;
     align-self: center;
     white-space: nowrap;
+  }
+  .terminal-program-status {
+    white-space: nowrap;
+  }
+  .terminal-program-status.error {
+    color: var(--status-danger, #ef4444);
   }
   .inflight-pill {
     display: inline-flex;
