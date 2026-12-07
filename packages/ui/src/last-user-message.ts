@@ -1263,6 +1263,15 @@ function shouldCollapseToolResultPair(
   adjacent: boolean,
 ): boolean {
   if (isObservedProcessOutputPair(toolUseEntry, resultEntry)) return false;
+  // Partial output updates its own tool call. An adjacent command result has
+  // no intervening activity that needs a separate completion row for context.
+  if (
+    pairedByToolUseId &&
+    (firstToolResultBlock(resultEntry)?.streaming ||
+      (adjacent && firstToolUseName(toolUseEntry) === "exec_command"))
+  ) {
+    return true;
+  }
   if (!pairedByToolUseId && !adjacent) return false;
   const startMs = visualEntryTimestampMs(toolUseEntry);
   const resultMs = visualEntryTimestampMs(resultEntry);

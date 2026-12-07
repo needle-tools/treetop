@@ -1356,6 +1356,11 @@ browser check is now about 56ms at step 3000 versus 24ms at step 5. A second
 check on a 165MB transcript measured 59ms at step 10000 versus 19ms at step 5;
 the remaining difference includes roughly 25ms of browser layout.
 
+Command rows identify the package runner separately from the language of a
+script. Package manager names in test previews agree with the runner badge.
+A package script owns its arguments, so they do not count as a runtime or
+source preview. Separately invoked code in the same shell chain still does.
+
 Older-history paging now starts within 2.5 viewports of the top (with a 600px
 minimum lead) and shows a geometry-preserving loading skeleton while a backing
 request is outstanding. The single shared session scroll controller publishes
@@ -1491,6 +1496,11 @@ drop the events. The browser accepts both the batched envelope and the legacy
 single-event envelope, then applies the existing visual-delta compactor. A
 30,000-event boundary test verifies exact reconstructed text, exact event
 ordering across transport batches, and fewer than ten visual deliveries.
+
+Streamed tool output stays attached to its command by tool-use ID regardless
+of delivery time. An adjacent matching command completion updates the same
+row, so an open read preview can transition from partial to final output. A
+delayed completion still has a timeline entry when other activity intervenes.
 
 Queued user rows exposed one more offscreen reconciliation ordering bug. Their
 optimistic send-time anchor could precede a prior turn's final reply when that

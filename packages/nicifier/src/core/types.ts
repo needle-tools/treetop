@@ -138,6 +138,8 @@ export type VisualCommandSummary =
         | "Bun"
         | "Vitest"
         | "npm"
+        | "pnpm"
+        | "yarn"
         | "Node"
         | "Pytest"
         | "Playwright"

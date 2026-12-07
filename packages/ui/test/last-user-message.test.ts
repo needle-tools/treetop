@@ -7395,6 +7395,107 @@ describe("visual tool payload display helpers", () => {
     ]);
   });
 
+  it("identifies package script runners inside shell and environment setup", () => {
+    const block = (cmd: string) => ({
+      type: "tool_use",
+      toolName: "exec_command",
+      toolInput: { cmd },
+    });
+    const npm = block(
+      `/bin/zsh -lc 'stage="$PWD/staging"; cd "$stage"; CI=1 npm run test:package > package.log 2>&1 || { tail -100 package.log; exit 1; }'`,
+    );
+    expect(visualToolExecutionLayers(npm)).toEqual([
+      { kind: "shell", label: "Zsh" },
+      { kind: "package-manager", label: "npm" },
+    ]);
+    expect(visualToolInlineScriptLanguageLabel(npm)).toBe("");
+    expect(
+      visualToolExecutionLayers(block(
+        `/bin/zsh -lc 'cd project; npm run task -- node input.js && echo done'`,
+      )),
+    ).toEqual([
+      { kind: "shell", label: "Zsh" },
+      { kind: "package-manager", label: "npm" },
+    ]);
+    for (const [command, label] of [
+      ["npx vitest run", "npx"],
+      ["/usr/local/bin/pnpm run check", "pnpm"],
+      ["yarn test", "yarn"],
+      ["bun run check", "bun"],
+      ["bunx playwright test", "bunx"],
+      ["npm run task -- node input.js", "npm"],
+    ] as const) {
+      expect(visualToolExecutionLayers(block(command))).toEqual([
+        { kind: "package-manager", label },
+      ]);
+    }
+    expect(
+      visualToolExecutionLayers(block("echo 'npm run test:package'")),
+    ).toEqual([]);
+    expect(
+      visualToolExecutionLayers(block("npm test && python tools/check.py")),
+    ).toEqual([{ kind: "runtime", label: "Python" }]);
+    expect(
+      visualToolExecutionLayers(block(
+        `/bin/zsh -lc 'npm test && python tools/check.py'`,
+      )),
+    ).toEqual([
+      { kind: "shell", label: "Zsh" },
+      { kind: "runtime", label: "Python" },
+    ]);
+    for (const command of ["bun scripts/check.js", "bun run ./scripts/check.js"]) {
+      expect(visualToolExecutionLayers(block(command))).toEqual([
+        { kind: "runtime", label: "JavaScript" },
+      ]);
+    }
+  });
+
+  it("names the package manager in test previews, including scoped npm invocations", () => {
+    for (const [command, label] of [
+      ["pnpm run test:package", "Run pnpm tests test:package"],
+      ["yarn test", "Run yarn tests"],
+      ["npm --prefix project run test:package", "Run npm tests test:package"],
+    ] as const) {
+      expect(nicifyCommand(command).text).toBe(label);
+    }
+  });
+
+  it("keeps package-script arguments out of the command preview and language badges", () => {
+    const block = (cmd: string) => ({
+      type: "tool_use",
+      toolName: "exec_command",
+      toolInput: { cmd },
+    });
+    for (const command of [
+      "npm run task -- node input.js",
+      "npm --prefix project run task -- node -e hello",
+      `/bin/zsh -lc 'cd project; npm run task -- python scripts/check.py'`,
+      `cd project && npm run task -- node -e hello`,
+    ]) {
+      expect(visualToolPreviewText(block(command))).toContain("npm run task");
+      expect(visualToolInlineScript(block(command))).toBeUndefined();
+      expect(visualToolInlineScriptLanguageLabel(block(command))).toBe("");
+    }
+    const mixed = block("npm run task -- node -e hello && python -c 'print(42)'");
+    expect(visualToolInlineScript(mixed)?.code).toBe("print(42)");
+    expect(visualToolInlineScriptLanguageLabel(mixed)).toBe("Python");
+    expect(visualToolInlineScriptLanguageLabel(block("npx node scripts/check.js"))).toBe("JavaScript");
+    const bun = block("bun run task -- node -e hello");
+    expect(visualToolInlineScript(bun)).toBeUndefined();
+    expect(visualToolInlineScriptLanguageLabel(bun)).toBe("");
+    expect(visualToolInlineScriptLanguageLabel(block("bun run ./scripts/check.js"))).toBe("JavaScript");
+  });
+
+  it("shows the executable for runtime commands without an explicit source language", () => {
+    for (const [cmd, label] of [["node --test", "Node"], ["bun test", "Bun"]] as const) {
+      expect(visualToolExecutionLayers({
+        type: "tool_use",
+        toolName: "exec_command",
+        toolInput: { cmd },
+      })).toEqual([{ kind: "runtime", label }]);
+    }
+  });
+
   it("summarizes browser tool calls and formats evaluate_script functions", () => {
     const scriptBlock = {
       type: "tool_use",
@@ -7668,20 +7769,24 @@ describe("buildVisualWorkDisplayEntries", () => {
     expect(entries.map((entry) => entry.entry.messageIndex)).toEqual([2, 3]);
   });
 
-  it("collapses an adjacent tool result into its tool use", () => {
+  it("collapses a delayed adjacent command result with the same tool-use id", () => {
     const toolUse = {
       message: {
         role: "assistant",
+        timestamp: "2026-07-02T15:40:00.000Z",
         blocks: [
-          { type: "tool_use", text: "exec_command", toolUseId: "call-1" },
+          { type: "tool_use", toolName: "exec_command", toolUseId: "call-1" },
         ],
       },
-      blocks: [{ type: "tool_use", text: "exec_command", toolUseId: "call-1" }],
+      blocks: [
+        { type: "tool_use", toolName: "exec_command", toolUseId: "call-1" },
+      ],
       messageIndex: 1,
     };
     const toolResult = {
       message: {
         role: "tool",
+        timestamp: "2026-07-02T15:40:03.000Z",
         blocks: [
           { type: "tool_result", text: "tests passed", toolUseId: "call-1" },
         ],
@@ -7696,7 +7801,56 @@ describe("buildVisualWorkDisplayEntries", () => {
 
     expect(entries).toHaveLength(1);
     expect(entries[0]?.entry).toBe(toolUse);
-    expect(entries[0]?.pairedResult).toBe(toolResult);
+    expect(entries[0]?.pairedResult?.blocks).toEqual([
+      {
+        type: "tool_result",
+        toolName: "exec_command",
+        text: "tests passed",
+        toolUseId: "call-1",
+      },
+    ]);
+  });
+
+  it("attaches delayed streaming output without an early completion row for a parallel tool", () => {
+    const toolUse = (id: string, messageIndex: number) => {
+      const blocks = [
+        { type: "tool_use", toolName: "exec_command", toolUseId: id },
+      ];
+      return {
+        message: {
+          role: "assistant",
+          timestamp: "2026-07-02T15:40:00.000Z",
+          blocks,
+        },
+        blocks,
+        messageIndex,
+      };
+    };
+    const read = toolUse("read", 0);
+    const otherTool = toolUse("other", 1);
+    const blocks = [
+      {
+        type: "tool_result",
+        text: "partial output",
+        toolUseId: "read",
+        streaming: true,
+      },
+    ];
+    const output = {
+      message: {
+        role: "tool",
+        timestamp: "2026-07-02T15:40:03.000Z",
+        blocks,
+      },
+      blocks,
+      messageIndex: 2,
+    };
+
+    const entries = buildVisualWorkDisplayEntries([read, otherTool, output]);
+
+    expect(entries.map((entry) => entry.entry)).toEqual([read, otherTool]);
+    expect(entries[0]?.pairedResult?.blocks).toMatchObject(blocks);
+    expect(entries[1]?.pairedResult).toBeUndefined();
   });
 
   it("attaches generated image media to its tool row instead of a filename row", () => {

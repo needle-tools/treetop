@@ -1290,6 +1290,48 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
     }
   }, 30000);
 
+  test("live package script rows show the same runner in badges and previews", async () => {
+    const page = await openHarness();
+    try {
+      const event = {
+        kind: "notification",
+        threadId,
+        turnId: latestTurnId,
+        receivedAt: new Date().toISOString(),
+      };
+      const managers = ["npm", "pnpm", "yarn"];
+      emitCodexEvents([
+        {
+          ...event,
+          method: "turn/started",
+          params: { turn: { id: latestTurnId } },
+        },
+        ...managers.map((manager) => ({
+          ...event,
+          method: "item/completed",
+          params: {
+            item: {
+              id: `${manager}-package-test`,
+              type: "commandExecution",
+              command: `/bin/zsh -lc 'cd project; CI=1 ${manager} run test:package > package.log 2>&1 || { tail -100 package.log; exit 1; }'`,
+              status: "completed",
+            },
+          },
+        })),
+      ]);
+      for (const manager of managers) {
+        const row = page.locator(".work-entry").filter({
+          hasText: `Run ${manager} tests test:package`,
+        });
+        const badges = row.locator(".work-code-language-badge");
+        await row.getByTitle(`Package runner ${manager}`).waitFor({ timeout: 3000 });
+        assert.deepEqual(await badges.allInnerTexts(), ["Zsh", manager]);
+      }
+    } finally {
+      await page.close();
+    }
+  }, 30000);
+
   test("Markdown web links expose their destination and retain link actions alongside selected text", async () => {
     const currentPage = await openHarness();
     try {
@@ -2366,7 +2408,7 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
     }
   }, 30000);
 
-  test("keeps a read row open and its preview fresh from streamed output to completion", async () => {
+  test("keeps a read row open and its preview fresh through delayed output and completion", async () => {
     const currentPage = await openHarness();
     try {
       const command = {
@@ -2374,24 +2416,29 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
         type: "commandExecution",
         command: "cat src/pending-anchor.ts",
       };
-      const event = (method: string, item: Record<string, unknown>) => ({
+      const event = (
+        method: string,
+        item: Record<string, unknown>,
+        receivedAt = new Date().toISOString(),
+      ) => ({
         kind: "notification",
         method,
         threadId,
         turnId: latestTurnId,
-        receivedAt: new Date().toISOString(),
+        receivedAt,
         params: { item },
       });
+      const startedAt = new Date(Date.now() - 3_000).toISOString();
       emitCodexEvents([
         {
           kind: "notification",
           method: "turn/started",
           threadId,
           turnId: latestTurnId,
-          receivedAt: new Date().toISOString(),
+          receivedAt: startedAt,
           params: { turn: { id: latestTurnId } },
         },
-        event("item/started", { ...command, status: "inProgress" }),
+        event("item/started", { ...command, status: "inProgress" }, startedAt),
       ]);
       const row = currentPage
         .locator("details.work-entry")
@@ -2419,6 +2466,7 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       emitOutput("STREAMED_READ_PREFIX\n");
       await path.hover();
       await preview.getByText("STREAMED_READ_PREFIX", { exact: true }).waitFor();
+      assert.equal(await row.count(), 1);
       emitOutput("STREAMED_READ_SUFFIX\n");
       await preview.getByText("STREAMED_READ_SUFFIX", { exact: true }).waitFor();
       assert(await composer.evaluate((el) => el === document.activeElement));
@@ -2438,6 +2486,7 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       assert.equal(await preview.getByText("STREAMED_READ_SUFFIX", { exact: true }).count(), 0);
       await row.getByText("RESULT_FOR_EXPANDED_ROW", { exact: true }).first()
         .waitFor({ state: "attached" });
+      assert.equal(await row.count(), 1);
       assert.equal(await composer.inputValue(), "Continue checking the result");
       assert(await composer.evaluate((el) => el === document.activeElement));
       assert(

@@ -893,7 +893,7 @@ export interface VisualToolPreviewContext {
 }
 
 export interface VisualToolExecutionLayer {
-  kind: "runtime" | "container" | "shell";
+  kind: "runtime" | "container" | "shell" | "package-manager";
   label: string;
 }
 
@@ -2213,10 +2213,35 @@ function commandExecutionLayers(command: string): VisualToolExecutionLayer[] {
   const parts = splitShellCommandChain(command);
   for (const part of parts.length > 0 ? parts : [command]) {
     const layers = executionLayersForCommandPart(part, 0);
-    if (layers.length > best.length) best = layers;
+    if (hasMoreExecutionLayers(layers, best)) best = layers;
   }
   return best;
 }
+
+function hasMoreExecutionLayers(
+  candidate: readonly VisualToolExecutionLayer[],
+  current: readonly VisualToolExecutionLayer[],
+): boolean {
+  // A package runner adds context when no more specific execution is known.
+  const candidateDepth =
+    candidate.length - Number(candidate.at(-1)?.kind === "package-manager");
+  const currentDepth =
+    current.length - Number(current.at(-1)?.kind === "package-manager");
+  return (
+    candidateDepth > currentDepth ||
+    (candidateDepth === currentDepth && candidate.length > current.length)
+  );
+}
+
+const PACKAGE_MANAGER_COMMANDS = new Set([
+  "npm",
+  "npx",
+  "pnpm",
+  "pnpx",
+  "yarn",
+  "yarnpkg",
+  "bunx",
+]);
 
 function executionLayersForCommandPart(
   command: string,
@@ -2224,21 +2249,36 @@ function executionLayersForCommandPart(
 ): VisualToolExecutionLayer[] {
   const normalized = normalizeLaunchedCommand(command);
   const layers = [...normalized.layers];
-  if (depth < 8) {
-    const children = splitShellCommandChain(normalized.command);
-    if (children.length > 1) {
-      let nested: VisualToolExecutionLayer[] = [];
-      for (const child of children) {
-        const childLayers = executionLayersForCommandPart(child, depth + 1);
-        if (childLayers.length > nested.length) nested = childLayers;
-      }
-      layers.push(...nested);
+  const children = depth < 8 ? splitShellCommandChain(normalized.command) : [];
+  if (children.length > 1) {
+    let nested: VisualToolExecutionLayer[] = [];
+    for (const child of children) {
+      const childLayers = executionLayersForCommandPart(child, depth + 1);
+      if (hasMoreExecutionLayers(childLayers, nested)) nested = childLayers;
     }
+    layers.push(...nested);
+    // Arguments in the selected package command are not runtime invocations.
+    if (nested.at(-1)?.kind === "package-manager") return layers;
   }
-  const script = directScriptCommand(normalized.command);
+  const tokens = shellTokens(normalized.command);
+  const executable = shellLauncherName(tokens[0] ?? "");
+  const packageManager =
+    PACKAGE_MANAGER_COMMANDS.has(executable) ||
+    (executable === "bun" && packageScriptCommandIndex(tokens, executable) !== undefined);
+  if (children.length <= 1 && packageManager) {
+    layers.push({ kind: "package-manager", label: executable });
+    return layers;
+  }
+  const script = packageManager
+    ? undefined
+    : summarizeDirectScriptCommand(tokens);
   const inline = inlineScriptFromCommand(normalized.command);
-  const finalLabel = script?.language ??
+  let finalLabel = script?.language ??
     (inline ? inlineScriptLanguageLabel(inline.language) : undefined);
+  if (!finalLabel && children.length <= 1) {
+    if (executable === "node") finalLabel = "Node";
+    if (executable === "bun") finalLabel = "Bun";
+  }
   if (
     finalLabel &&
     !layers.some(
@@ -4625,6 +4665,9 @@ function summarizeShellCommand(
   if (systemProbe) return systemProbe;
   const systemInfo = summarizeSystemInfo(tokens);
   if (systemInfo) return systemInfo;
+  if (packageScriptCommandIndex(tokens, lowerName) !== undefined) {
+    return summarizePackageCommand(tokens);
+  }
   const scriptFile = summarizeDirectScriptCommand(tokens);
   if (lowerName === "node") {
     const runtime = summarizeNodeCommand(tokens);
@@ -5055,6 +5098,27 @@ function npmOptionsWithValue(): Set<string> {
   ]);
 }
 
+function packageScriptCommandIndex(
+  tokens: string[],
+  manager = shellLauncherName(tokens[0] ?? ""),
+): number | undefined {
+  if (manager === "bun") {
+    // A Bun run target can also be a source file. Only inspect the target
+    // when deciding whether later arguments belong to a package script.
+    return tokens[1] === "run" && !summarizeDirectScriptCommand(tokens.slice(0, 3))
+      ? 1
+      : undefined;
+  }
+  if (manager !== "npm" && manager !== "pnpm" && manager !== "yarn") return;
+  const index =
+    manager === "npm" && tokens[1]?.startsWith("-")
+      ? commandIndexAfterOptions(tokens, 1, npmOptionsWithValue())
+      : 1;
+  return /^(?:run|run-script|test|start|stop|restart)$/.test(tokens[index] ?? "")
+    ? index
+    : undefined;
+}
+
 function summarizePackageCommand(
   tokens: string[],
 ): Extract<VisualCommandSummary, { kind: "package" }> | undefined {
@@ -5379,26 +5443,29 @@ function summarizeTestCommand(
       targets: testPathArgs(tokens.slice(tokens.indexOf("--test") + 1)),
     };
   }
-  if (
-    (command === "npm" || command === "pnpm" || command === "yarn") &&
-    tokens[1] === "test"
-  ) {
-    return {
-      kind: "test",
-      runner: "npm",
-      targets: testPathArgs(tokens.slice(2)),
-    };
-  }
-  if (
-    (command === "npm" || command === "pnpm" || command === "yarn") &&
-    tokens[1] === "run" &&
-    /^test(?::|$)/.test(tokens[2] ?? "")
-  ) {
-    return {
-      kind: "test",
-      runner: "npm",
-      targets: [tokens[2]!, ...testPathArgs(tokens.slice(3))],
-    };
+  if (command === "npm" || command === "pnpm" || command === "yarn") {
+    const index = packageScriptCommandIndex(tokens, command);
+    if (index !== undefined) {
+      const verb = tokens[index];
+      if (verb === "test") {
+        return {
+          kind: "test",
+          runner: command,
+          targets: testPathArgs(tokens.slice(index + 1)),
+        };
+      }
+      const script = tokens[index + 1];
+      if (
+        (verb === "run" || verb === "run-script") &&
+        script && /^test(?::|$)/.test(script)
+      ) {
+        return {
+          kind: "test",
+          runner: command,
+          targets: [script, ...testPathArgs(tokens.slice(index + 2))],
+        };
+      }
+    }
   }
   const npxOffset =
     command === "npx" || command === "bunx" ? skipNpxOptions(tokens, 1) : 0;
@@ -8432,13 +8499,48 @@ function agentBrowserEvalScriptFromCommand(
 function directScriptCommand(
   command: string,
 ): Extract<VisualCommandSummary, { kind: "script-file" }> | undefined {
+  const runtimeParts = runtimePartsOutsidePackageScripts(command);
+  if (runtimeParts) {
+    for (const part of runtimeParts) {
+      const script = summarizeDirectScriptCommand(
+        shellTokens(normalizeLaunchedCommand(part).command),
+      );
+      if (script) return script;
+    }
+    return undefined;
+  }
   return summarizeDirectScriptCommand(shellTokens(command));
+}
+
+/** A package script owns its arguments. Other commands in the same shell
+ * invocation are still candidates for source previews and language counts. */
+function runtimePartsOutsidePackageScripts(command: string): string[] | undefined {
+  if (!/\b(?:npm|pnpm|yarn|bun)\b/i.test(command)) return undefined;
+  const parts = splitShellCommandChain(command).flatMap(splitShellPipeline);
+  const runtimeParts = parts.filter((part) => {
+    if (packageScriptCommandIndex(shellTokens(part)) !== undefined) return false;
+    const unwrapped = normalizeLaunchedCommand(part).command;
+    return unwrapped === part ||
+      packageScriptCommandIndex(shellTokens(unwrapped)) === undefined;
+  });
+  return runtimeParts.length < parts.length ? runtimeParts : undefined;
 }
 
 function inlineScriptFromCommand(
   command: string,
   wholeCommandOnly = false,
 ): VisualToolInlineScript | undefined {
+  const runtimeParts = runtimePartsOutsidePackageScripts(command);
+  if (runtimeParts) {
+    if (wholeCommandOnly) return undefined;
+    for (const part of runtimeParts) {
+      const script =
+        inlineScriptFromCommand(part, true) ??
+        inlineScriptFromCommand(normalizeLaunchedCommand(part).command, true);
+      if (script) return script;
+    }
+    return undefined;
+  }
   const heredoc = command.match(
     /(?:^|\s)((?:\S*[\\/])?(python3?|node|bun|deno|swift|ruby|perl))\b([^\r\n]*?)<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?(?:[ \t]*\r?\n|[ \t]+)([\s\S]*?)\r?\n\4\b/,
   );

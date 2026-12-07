@@ -3495,7 +3495,9 @@
                                         class="work-tool-chip work-code-language-badge"
                                         title={layer.kind === "container"
                                           ? `Container ${layer.label}`
-                                          : `Executed with ${layer.label}`}
+                                          : layer.kind === "package-manager"
+                                            ? `Package runner ${layer.label}`
+                                            : `Executed with ${layer.label}`}
                                       >
                                         <span>{layer.label}</span>
                                       </span>
