@@ -90,6 +90,16 @@ export function planReveal(input: RevealInput): RevealPlan {
   };
 }
 
+/** New terminal columns animate into place, so measure them only after layout settles. */
+export async function revealCommandAfterLayout(
+  inserted: boolean,
+  waitForLayout: () => Promise<void>,
+  reveal: () => void | Promise<void>,
+): Promise<void> {
+  if (inserted) await waitForLayout();
+  await reveal();
+}
+
 export interface DockEntryLookupRepo {
   id: string;
   worktrees?: DockEntryLookupWorktree[];

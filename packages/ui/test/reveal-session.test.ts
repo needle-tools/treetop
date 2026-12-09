@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   dockEntryExistsInLoadedRepos,
   planReveal,
+  revealCommandAfterLayout,
   type RevealMode,
 } from "../src/reveal-session";
 
@@ -202,4 +203,17 @@ describe("dockEntryExistsInLoadedRepos", () => {
       }),
     ).toBe(false);
   });
+});
+
+test("new command reveal waits for inserted-column layout, but reopening a running one is immediate", async () => {
+  const events: string[] = [];
+  let finish!: () => void;
+  const waiting = new Promise<void>(resolve => finish = resolve);
+  const reveal = revealCommandAfterLayout(true, () => { events.push("layout"); return waiting; }, () => { events.push("reveal"); });
+  expect(events).toEqual(["layout"]);
+  finish();
+  await reveal;
+  expect(events).toEqual(["layout", "reveal"]);
+  await revealCommandAfterLayout(false, () => { throw new Error("already rendered"); }, () => { events.push("existing"); });
+  expect(events).toEqual(["layout", "reveal", "existing"]);
 });

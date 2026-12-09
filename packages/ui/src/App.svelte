@@ -142,6 +142,7 @@
   import {
     dockEntryExistsInLoadedRepos,
     planReveal,
+    revealCommandAfterLayout,
     type RevealMode,
   } from "./reveal-session";
   import StickyNotesLayer from "./StickyNotesLayer.svelte";
@@ -6066,7 +6067,8 @@
   }): Promise<void> {
     undismissShellSource(entry.source);
     const existing = openSessionsByWt[entry.wtPath] ?? [];
-    if (!existing.some((s) => s.source === entry.source)) {
+    const inserted = !existing.some((s) => s.source === entry.source);
+    if (inserted) {
       const next = [...existing];
       next.splice(visibleLeftInsertIndex(entry.wtPath, existing), 0, {
         agent: "shell",
@@ -6074,17 +6076,22 @@
       });
       openSessionsByWt = { ...openSessionsByWt, [entry.wtPath]: next };
     }
-    const repo = repos.find(repo => repo.path === entry.wtPath || repo.worktrees.some(wt => wt.path === entry.wtPath));
-    if (repo) {
-      const rowKey = `${repo.id}|${entry.wtPath}`;
-      // A command can already be open behind a strip filter or folded/Zen
-      // row. Use the same complete reveal path as a sidebar session pick.
-      pinRowOpenAfterPick(rowKey);
-      closeStripSearch(rowKey, entry.wtPath);
-      await onDockPick({ rowKey, repoId: repo.id, wtPath: entry.wtPath, agent: "shell", source: entry.source });
-    } else {
-      scrollNewColIntoView(entry.wtPath, entry.source);
-    }
+    await revealCommandAfterLayout(inserted, async () => {
+      await tick();
+      await new Promise<void>(resolve => setTimeout(resolve, NEW_COL_SCROLL_DELAY_MS));
+    }, async () => {
+      if (!(openSessionsByWt[entry.wtPath] ?? []).some(s => s.source === entry.source)) return;
+      const repo = repos.find(repo => repo.path === entry.wtPath || repo.worktrees.some(wt => wt.path === entry.wtPath));
+      if (repo) {
+        const rowKey = `${repo.id}|${entry.wtPath}`;
+        // A command can already be open behind a strip filter or folded/Zen row.
+        pinRowOpenAfterPick(rowKey);
+        closeStripSearch(rowKey, entry.wtPath);
+        await onDockPick({ rowKey, repoId: repo.id, wtPath: entry.wtPath, agent: "shell", source: entry.source });
+      } else {
+        scrollNewColIntoView(entry.wtPath, entry.source);
+      }
+    });
   }
 
   async function handleCommandClick(
@@ -6134,6 +6141,7 @@
       }
 
       if (body.mode === "internal" && body.termId) {
+        markTerminalLive(body.termId);
         const source = `__attached__:shell:${body.termId}`;
         commandTermSources.set(link.id, { wtPath, source });
         persistCommandTermSources();
@@ -7085,6 +7093,7 @@
           payload.kind === "command_start" ||
           payload.kind === "command_exit"
         ) {
+          if (payload.kind === "command_exit") markTerminalExited((payload as { termId?: string }).termId);
           void refreshRunningCommands();
           return;
         }
