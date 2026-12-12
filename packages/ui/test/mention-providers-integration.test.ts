@@ -1,4 +1,4 @@
-import { test, expect, describe, beforeEach } from "bun:test";
+import { test, expect, describe, beforeEach, afterEach } from "bun:test";
 import {
   sessionsProvider,
   commitsProvider,
@@ -20,7 +20,8 @@ import {
 
 type Route = (url: string) => unknown | null;
 let installedRoutes: Route[] = [];
-const realFetch = globalThis.fetch;
+let requests: string[] = [];
+let realFetch: typeof fetch;
 
 function setRouteJson(matcher: (url: string) => boolean, data: unknown): void {
   installedRoutes.push((url) => (matcher(url) ? data : null));
@@ -34,11 +35,14 @@ function setRouteError(matcher: (url: string) => boolean, status = 500): void {
 }
 
 beforeEach(() => {
+  realFetch = globalThis.fetch;
   installedRoutes = [];
+  requests = [];
   clearFetchCache();
   // @ts-expect-error — we knowingly replace fetch for the test run.
   globalThis.fetch = async (input: RequestInfo | URL) => {
     const url = typeof input === "string" ? input : input.toString();
+    requests.push(url);
     for (const route of installedRoutes) {
       const data = route(url);
       if (data !== null) {
@@ -50,9 +54,11 @@ beforeEach(() => {
     }
     return new Response("not mocked", { status: 404 });
   };
-  return () => {
-    globalThis.fetch = realFetch;
-  };
+});
+
+afterEach(() => {
+  globalThis.fetch = realFetch;
+  clearFetchCache();
 });
 
 describe("sessionsProvider.search", () => {
@@ -339,48 +345,36 @@ describe("commitsProvider.search", () => {
   });
 
   test("encodes the worktree path in the URL", async () => {
-    let seen = "";
-    setRouteJson((u) => {
-      if (u.startsWith("/api/commits?")) {
-        seen = u;
-        return [];
-      }
-      return null;
-    }, []);
+    setRouteJson((u) => u.startsWith("/api/commits?"), []);
     await commitsProvider.search(
       "",
       { currentWorktreePath: "/path with space" },
       5,
     );
-    expect(seen).toContain("path%20with%20space");
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toContain("path%20with%20space");
   });
 
   test("returns [] when scope.currentWorktreePath is missing", async () => {
     // No fetch route at all — provider should bail before any network.
     const out = await commitsProvider.search("anything", {}, 5);
     expect(out).toEqual([]);
+    expect(requests).toEqual([]);
   });
 });
 
 describe("fetchJsonCached (via providers)", () => {
   test("hits the network once across rapid repeat calls", async () => {
-    let hits = 0;
-    setRouteJson((u) => {
-      if (u === "/api/agents") {
-        hits++;
-        return [
-          {
-            agent: "claude",
-            cwd: "/x",
-            lastActive: "2026-05-16T10:00:00Z",
-            source: "s1",
-            title: "only one",
-          },
-        ];
-      }
-      return null;
-    }, null);
-    await Promise.all([
+    setRouteJson((u) => u === "/api/agents", [
+      {
+        agent: "claude",
+        cwd: "/x",
+        lastActive: "2026-05-16T10:00:00Z",
+        source: "s1",
+        title: "only one",
+      },
+    ]);
+    const results = await Promise.all([
       sessionsProvider.search("", {}, 5),
       sessionsProvider.search("", {}, 5),
       sessionsProvider.search("only", {}, 5),
@@ -388,6 +382,9 @@ describe("fetchJsonCached (via providers)", () => {
     // Three searches, one fetch — the dedup + TTL cache absorbs the
     // two repeats. Without the cache the popover would re-hit the
     // daemon on every reactive scope/recents flicker.
-    expect(hits).toBe(1);
+    expect(requests).toEqual(["/api/agents"]);
+    for (const result of results) {
+      expect(result.map((item) => item.value)).toEqual(["s1"]);
+    }
   });
 });

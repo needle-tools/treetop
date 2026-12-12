@@ -392,7 +392,14 @@ test("command URL hover preserves horizontal scrolling and remains clickable", {
     assert(await saveEditor.evaluate(el=>{const r=el.getBoundingClientRect();return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.closest('button')===el;}),
       'The full editor including its footer must remain visible and clickable');
     if (process.env.TREETOP_COMMAND_EDITOR_SCREENSHOT) await page.screenshot({path:process.env.TREETOP_COMMAND_EDITOR_SCREENSHOT});
+    // The editor positions itself from the window resize event. The viewport
+    // change can resolve before Chrome has delivered that event.
+    await page.evaluate(() => {
+      (window as any).editorResized = new Promise<void>(resolve =>
+        window.addEventListener("resize", () => resolve(), { once: true }));
+    });
     await page.setViewportSize({width:390,height:600});
+    await page.evaluate(() => (window as any).editorResized);
     const editorBounds=await editor.boundingBox();
     assert(editorBounds && editorBounds.x>=8 && editorBounds.x+editorBounds.width<=382 && editorBounds.y>=8 && editorBounds.y+editorBounds.height<=592,
       'The separate editor layer must stay within a narrow viewport');
@@ -482,6 +489,128 @@ test("command URL hover preserves horizontal scrolling and remains clickable", {
     await duplicateFixture.getByLabel('Command',{exact:true}).fill('npm run another');
     assert.equal(await duplicateFixture.getByRole('button',{name:'Duplicate',exact:true}).count(),0,
       'A command must have been saved before Duplicate is offered');
+  } finally {
+    await browser?.close();
+    await server?.close();
+    await rm(fixture, { recursive: true, force: true });
+  }
+});
+
+test("standalone notes refresh command cards and mentions without reprocessing Markdown", { timeout: 60000 }, async () => {
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  const fixture = await mkdtemp(join(root, "test/.command-notes-"));
+  let server, browser;
+  try {
+    await writeFile(join(fixture, "index.html"), '<div id="app"></div><script type="module" src="./main.ts"></script>');
+    await writeFile(join(fixture, "main.ts"), `
+      import { mount } from "svelte";
+      import DOMPurify from "dompurify";
+      import Harness from "./Harness.svelte";
+      import { makeNoteAttachmentRef } from "/src/note-inline-attachments";
+      window.attachment = makeNoteAttachmentRef({ body: "Nested note" });
+      window.keyListeners = new Set();
+      for (const method of ["addEventListener", "removeEventListener"]) {
+        const original = window[method];
+        window[method] = function(type, listener, ...args) {
+          if (type === "keydown") {
+            if (method === "addEventListener") window.keyListeners.add(listener);
+            else window.keyListeners.delete(listener);
+          }
+          return original.call(this, type, listener, ...args);
+        };
+      }
+      window.sanitized = 0;
+      DOMPurify.addHook("beforeSanitizeElements", () => window.sanitized++);
+      mount(Harness, { target: document.getElementById("app") });
+    `);
+    await writeFile(join(fixture, "Harness.svelte"), `
+      <script>
+        import Notes from "/src/StickyNotesLayer.svelte";
+        let version = 0, changeKey = 0;
+        $: repos = [{
+          id: "project", path: "/project",
+          customLinks: [{ kind: "command", id: "dev", name: "Server " + version }],
+          worktrees: [{ path: "/project", agents: [{ source: "demo", sessionId: "demo", manualTitle: "Chat " + version }] }]
+        }];
+      </script>
+      <main><div data-wt-row="/project" style="height:100px"></div></main>
+      <button on:click={() => version++}>Refresh project</button>
+      <button on:click={() => changeKey++}>Refresh notes</button>
+      <Notes {repos} {changeKey} remoteDaemons={[{ id: "peer" }]} runningCommandIds={new Set(version ? ["dev"] : [])}
+        commandUrls={{dev: ["http://localhost:" + (3000 + version)]}} />
+    `);
+    server = await createServer({
+      root,
+      configFile: false,
+      cacheDir: join(fixture, ".vite"),
+      resolve: { alias: { "@treetop/nicifier": resolve(root, "../nicifier/src/index.ts") } },
+      optimizeDeps: { entries: [join(fixture, "index.html")] },
+      plugins: [svelte()],
+      server: { host: "127.0.0.1", port: 0, watch: null, hmr: false },
+      logLevel: "error",
+    });
+    await server.listen();
+    const address = server.httpServer!.address();
+    assert(address && typeof address !== "string");
+    browser = await chromium.launch({ channel: process.platform === "win32" ? "msedge" : "chrome" });
+    const page = await browser.newPage();
+    page.setDefaultTimeout(6000);
+    await page.route("**/api/daemons/peer/notes", route => route.fulfill({ json: [
+      { id: "private", anchors: ["worktree:/project"], body: "Hidden text", secret: true },
+    ] }));
+    await page.route("**/api/daemons/peer/notes/private", route =>
+      route.fulfill({ json: { eventId: "removed" } }));
+    await page.route("**/events/removed/undo", route => route.fulfill({ json: {} }));
+    let body = "**Hello** [chat](supergit://session/demo)";
+    await page.route("**/api/notes", route => route.fulfill({ json: [
+      { id: "card", anchors: ["worktree:/project"], kind: "link", target: { type: "command", value: "dev" }, body: "" },
+      { id: "paper", anchors: ["worktree:/project"], body },
+    ] }));
+    await page.goto(`http://127.0.0.1:${address.port}/test/${fixture.split(/[\\/]/).pop()}/index.html`);
+    const paper = page.locator('[data-note-id="paper"]');
+    await paper.getByText("@Chat 0").waitFor({ timeout: 5000 });
+    assert.equal(await page.evaluate(() => (window as any).keyListeners.size), 0);
+    const count = await page.evaluate(() => (window as any).sanitized);
+    assert(count > 0);
+    assert.equal(await page.locator(".command-power-state").textContent(), "OFF");
+    await page.getByText("Refresh project").click();
+    await paper.getByText("@Chat 1").waitFor({ timeout: 3000 });
+    assert.equal(await page.locator(".command-power-state").textContent(), "ON");
+    assert.equal(await page.locator(".command-power-name").textContent(), "Server 1");
+    assert.equal(await page.locator(".command-url-port").textContent(), "3001");
+    assert.equal(await page.evaluate(() => (window as any).sanitized), count);
+    body = '**Updated** <img src="invalid" onerror="alert(1)">';
+    await page.getByText("Refresh notes").click();
+    await paper.getByText("Updated").waitFor({ timeout: 3000 });
+    assert.equal(await paper.locator("[onerror]").count(), 0);
+
+    await paper.dispatchEvent("dblclick");
+    await paper.locator("textarea").waitFor();
+    await page.locator("main").dispatchEvent("mousedown");
+    await paper.locator("textarea").waitFor({ state: "detached" });
+
+    body = await page.evaluate(() => (window as any).attachment);
+    await page.getByText("Refresh notes").click();
+    await paper.locator(".sticky-detached-note").dispatchEvent("click");
+    await page.locator(".attachment-media-modal").waitFor();
+    await page.keyboard.press("Escape");
+    await page.locator(".attachment-media-modal").waitFor({ state: "detached" });
+    assert.equal(await page.evaluate(() => (window as any).keyListeners.size), 0);
+
+    const remote = page.locator('[data-note-id="private"]');
+    const remove = remote.getByRole("button", { name: "Delete", exact: true });
+    await remove.dispatchEvent("click");
+    await remote.getByRole("button", { name: "Cancel pending delete" }).waitFor();
+    await page.keyboard.press("Escape");
+    await remove.waitFor();
+    await remove.dispatchEvent("click");
+    const toast = page.locator(".undo-toast");
+    await toast.waitFor();
+    const toastText = await toast.innerText();
+    const undo = page.waitForRequest("**/events/removed/undo");
+    await toast.getByText("Undo").click();
+    assert.equal(new URL((await undo).url()).pathname, "/api/daemons/peer/events/removed/undo");
+    assert.doesNotMatch(toastText, /Hidden text/);
   } finally {
     await browser?.close();
     await server?.close();

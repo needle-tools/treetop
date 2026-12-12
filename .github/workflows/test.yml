@@ -35,7 +35,7 @@ jobs:
         run: bun test --coverage --timeout 20000 packages/daemon/test packages/ui/test --path-ignore-patterns='**/*.browser.test.ts' --path-ignore-patterns='**/build/**'
 
       - name: Browser tests
-        run: node --test packages/ui/test/background-sessions.browser.test.ts packages/ui/test/command-row.browser.test.ts packages/ui/test/session-window-focus.browser.test.ts packages/ui/test/session-view-lifecycle.browser.test.ts
+        run: node --test packages/ui/test/dirty-glyph.browser.test.ts packages/ui/test/background-sessions.browser.test.ts packages/ui/test/command-row.browser.test.ts packages/ui/test/session-window-focus.browser.test.ts packages/ui/test/session-view-lifecycle.browser.test.ts
 
   native-scroll:
     runs-on: macos-latest
@@ -60,10 +60,10 @@ jobs:
       - name: Compile macOS installer window
         run: bun test packages/daemon/test/electrobun-config.test.ts
 
-      - name: Test SessionView lifecycle in WebKit
+      - name: Test SessionView lifecycle and dock animation in WebKit
         env:
           TREETOP_TEST_BROWSER: webkit
-        run: node --test packages/ui/test/session-view-lifecycle.browser.test.ts
+        run: node --test packages/ui/test/dirty-glyph.browser.test.ts packages/ui/test/session-view-lifecycle.browser.test.ts
 
   # Report the test result to Discord from a GitHub-hosted runner. The
   # self-hosted Windows runner has no bash on PATH (only PowerShell 5.1),

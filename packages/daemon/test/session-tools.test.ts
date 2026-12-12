@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Workspace } from "../src/workspace";
 import { EventLog } from "../src/events";
 import { handleMcp } from "../src/mcp";
+import { scanClaude } from "../src/agents";
 import {
   recentSessionMessages,
   sendTerminalSessionMessage,
@@ -115,14 +116,16 @@ test("MCP reads a discovered transcript and sends only to an explicit registered
     }).exited,
   ).toBe(0);
   const repo = await workspace.addRepo(project);
-  const source = join(root, "session.jsonl");
+  const projects = join(root, "projects");
+  await mkdir(join(projects, "example"), { recursive: true });
+  const source = join(projects, "example", "target.jsonl");
   await writeFile(
     source,
     [
       {
         type: "user",
         sessionId: "target",
-        cwd: project,
+        cwd: repo.path,
         message: { role: "user", content: "hello" },
       },
       {
@@ -136,13 +139,11 @@ test("MCP reads a discovered transcript and sends only to an explicit registered
       .map((x) => JSON.stringify(x))
       .join("\n"),
   );
-  const session = {
-    agent: "claude" as const,
-    sessionId: "target",
-    source,
-    cwd: project,
-    lastActive: new Date().toISOString(),
-  };
+  const discovered = await scanClaude(projects);
+  expect(discovered).toMatchObject([
+    { agent: "claude", source, sessionId: "target", cwd: repo.path },
+  ]);
+  const session = discovered[0]!;
   const sent: unknown[] = [];
   const inspected: unknown[] = [];
   let terminalInput: Record<string, unknown> | undefined;
@@ -173,6 +174,7 @@ test("MCP reads a discovered transcript and sends only to an explicit registered
       ctx,
     )) as any;
   const input = await call("read_session_input", { source, max_chars: 100 });
+  expect(input.error).toBeUndefined();
   expect(JSON.parse(input.result.content[0].text)).toMatchObject({ source, inputState: "empty", queue: [] });
   expect(inspected).toEqual([{ action: "session_input", operation: "inspect", source, sessionId: "target", maxChars: 100 }]);
   expect((await call("read_session_input", { source, max_chars: 99 })).error).toBeDefined();

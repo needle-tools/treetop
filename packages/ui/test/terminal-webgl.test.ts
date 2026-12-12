@@ -130,10 +130,6 @@ describe("TerminalView wires the pool to visibility", () => {
     "utf-8",
   );
 
-  test("imports the shared pool", () => {
-    expect(SOURCE).toContain('from "./terminal-webgl"');
-  });
-
   /** The IntersectionObserver follows visibility, but the renderer SWITCH is
    *  deferred to a scroll-gated reconcile so a scroll that drags columns across
    *  the viewport (a dock click scrolls the strip) doesn't thrash

@@ -139,13 +139,13 @@ export function shouldIgnore(filename: string): boolean {
   while (inside.length >= 2 && inside[0] === "modules") {
     inside = inside.slice(2);
   }
-  if (inside.length === 0) return true;
+  const head = inside[0];
+  if (head === undefined) return true;
   // git takes a `<name>.lock` for every write — index.lock, HEAD.lock,
   // refs/heads/main.lock — and unlinks it on commit. The "real" write
   // we want still fires separately, so drop the lock churn.
   const last = inside[inside.length - 1] ?? "";
   if (last.endsWith(".lock")) return true;
-  const head = inside[0];
   if (head === "refs") return false;
   if (inside.length === 1 && GIT_DIR_INTERESTING.has(head)) return false;
   return true;

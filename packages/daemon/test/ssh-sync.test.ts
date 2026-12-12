@@ -14,6 +14,19 @@ afterAll(async () => {
   await rm(tmpDir, { recursive: true, force: true });
 });
 
+// FSEvents registration can lag the first write. Exercise real edits spaced
+// beyond the debounce window and proceed as soon as the watcher reports one.
+async function editTrackedFile(tracker: SyncTracker, path: string) {
+  for (let edit = 0; edit < 5; edit++) {
+    await writeFile(path, `edit ${edit}`);
+    const deadline = performance.now() + 400;
+    do {
+      await Bun.sleep(20);
+      if (tracker.getTracked()[0]?.state !== "editing") return;
+    } while (performance.now() < deadline);
+  }
+}
+
 describe("SyncTracker", () => {
   test("getTracked returns empty for new tracker", () => {
     const tracker = new SyncTracker(async () => {});
@@ -102,11 +115,7 @@ describe("SyncTracker", () => {
 
     tracker.startTracking("user@host:22", "/remote/file.txt", localPath);
 
-    // Modify the file
-    await writeFile(localPath, "modified content");
-
-    // Wait for debounce — state should be "modified" (not auto-uploaded)
-    await new Promise((r) => setTimeout(r, 500));
+    await editTrackedFile(tracker, localPath);
 
     expect(uploadCalled).toBe(false);
     const tracked = tracker.getTracked();
@@ -138,8 +147,7 @@ describe("SyncTracker", () => {
     tracker.startTracking("user@host:22", "/remote/err.txt", localPath);
 
     // Trigger change → goes to "modified"
-    await writeFile(localPath, "changed");
-    await new Promise((r) => setTimeout(r, 500));
+    await editTrackedFile(tracker, localPath);
     expect(tracker.getTracked()[0]!.state).toBe("modified");
 
     // Confirm upload → should fail and go to "error"
@@ -167,8 +175,7 @@ describe("SyncTracker", () => {
     tracker.startTracking("user@host:22", "/remote/dismiss.txt", localPath);
 
     // Trigger change → goes to "modified"
-    await writeFile(localPath, "changed");
-    await new Promise((r) => setTimeout(r, 500));
+    await editTrackedFile(tracker, localPath);
     expect(tracker.getTracked()[0]!.state).toBe("modified");
 
     // Dismiss — should go back to "editing" without uploading

@@ -28,10 +28,20 @@ const SETTLE_MS = 450;
 describe("watchWorktree", () => {
   test("reports ref changes and resets the flag for subsequent ordinary edits", async () => {
     const dir = await tempDir();
-    await mkdir(join(dir, ".git", "refs", "heads"), {recursive:true});
+    await mkdir(join(dir, ".git", "refs", "heads"), { recursive: true });
     const changes: boolean[] = [];
-    const stop = watchWorktree(dir, change => changes.push(change.refsChanged), {debounceMs:DEBOUNCE_MS});
+    const stop = watchWorktree(dir, change => changes.push(change.refsChanged), {
+      debounceMs: DEBOUNCE_MS,
+    });
     try {
+      // FSEvents starts asynchronously. Establish delivery with an ordinary
+      // write before testing a single branch update and its subsequent reset.
+      for (let i = 0; i < 4 && changes.length === 0; i++) {
+        await writeFile(join(dir, "ordinary.txt"), String(i));
+        await sleep(SETTLE_MS);
+      }
+      expect(changes).toEqual([false]);
+      changes.length = 0;
       await writeFile(join(dir, ".git", "refs", "heads", "main"), "new-head\n");
       await sleep(SETTLE_MS);
       expect(changes).toContain(true);
@@ -41,7 +51,7 @@ describe("watchWorktree", () => {
       expect(changes).toEqual([false]);
     } finally {
       stop();
-      await rm(dir, {recursive:true,force:true});
+      await rm(dir, { recursive: true, force: true });
     }
   });
 

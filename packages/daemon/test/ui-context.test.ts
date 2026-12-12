@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { UiContextRegistry, UiActionRequests } from "../src/ui-context";
 import { handleMcp } from "../src/mcp";
+import { voiceMessageGuidance } from "../src/voice-message";
 import { Workspace } from "../src/workspace";
 import { EventLog } from "../src/events";
 import { mkdtemp } from "node:fs/promises";
@@ -167,15 +168,17 @@ test("MCP focus and Zen controls validate exact project/session targets and forw
   const root = await mkdtemp(join(tmpdir(), "treetop-ui-actions-"));
   const workspace = await Workspace.open(join(root, "workspace"));
   const events = await EventLog.open(workspace.path);
-  const cwd = join(root, "project");
+  const project = join(root, "project");
   expect(
-    await Bun.spawn(["git", "init", cwd], {
+    await Bun.spawn(["git", "init", project], {
       stdout: "ignore",
       stderr: "ignore",
     }).exited,
   ).toBe(0);
-  const repo = await workspace.addRepo(cwd);
-  const commands: any[] = [];
+  const repo = await workspace.addRepo(project);
+  // Git resolves aliases in the temporary-directory path on macOS.
+  const cwd = repo.path;
+  const commands: unknown[] = [];
   const ctx = {
     workspace,
     events,
@@ -185,11 +188,11 @@ test("MCP focus and Zen controls validate exact project/session targets and forw
           source: "session.jsonl",
           sessionId: "target",
           cwd,
-          agent: "claude",
+          agent: "claude" as const,
           lastActive: new Date().toISOString(),
         },
-      ] as any,
-    uiAction: async (action: any, windowId?: string) => {
+      ],
+    uiAction: async (action: unknown, windowId?: string) => {
       commands.push({ action, windowId });
       return { applied: true };
     },
@@ -249,19 +252,27 @@ test("MCP focus and Zen controls validate exact project/session targets and forw
   const spoken = await call("speak_message", { text: "Tests finished", window_id: "chosen" });
   expect(JSON.parse(spoken.result.content[0].text)).toMatchObject({ status: "played", microphone: false });
   expect(commands.at(-1)).toMatchObject({ action: { action: "voice_message", text: "Tests finished" }, windowId: "chosen" });
-  await workspace.patchPrefs({ "supergit:settings": JSON.stringify({ "mcp.voiceMessage": false }) });
-  expect((await call("speak_message", { text: "Should not play" })).error ?? (await call("speak_message", { text: "Should not play" })).result?.isError).toBeTruthy();
-  expect(commands).toHaveLength(5);
-  const catalog = async () => {
+  let previousGuidance: string | undefined;
+  const setVoiceSettings = async (settings: Record<string, unknown>) => {
+    const prefs = { "supergit:settings": JSON.stringify(settings) };
+    await workspace.patchPrefs(prefs);
     const response = await handleMcp({ jsonrpc: "2.0", id: 2, method: "tools/list" }, ctx) as any;
-    return response.result.tools.find((tool: any) => tool.name === "speak_message").description as string;
+    const speak = response.result.tools.find((tool: any) => tool.name === "speak_message");
+    // The catalog must publish the current preference, replacing old guidance.
+    if (previousGuidance) expect(speak.description).not.toContain(previousGuidance);
+    previousGuidance = voiceMessageGuidance(prefs);
+    expect(speak.description).toContain(previousGuidance);
   };
-  expect(await catalog()).toContain("disabled");
-  await workspace.patchPrefs({ "supergit:settings": JSON.stringify({ "mcp.voiceMessageEagerness": "frequent" }) });
-  expect(await catalog()).toContain("frequent");
-  await workspace.patchPrefs({ "supergit:settings": JSON.stringify({ "mcp.voiceMessageEagerness": "on_request" }) });
-  expect(await catalog()).toContain("only when the user explicitly asks");
-  expect(await catalog()).not.toContain("Use frequent");
+  await setVoiceSettings({ "mcp.voiceMessage": false });
+  expect((await call("speak_message", { text: "Should not play" })).result.isError).toBe(true);
+  expect(commands).toHaveLength(5);
+  await setVoiceSettings({ "mcp.voiceMessageEagerness": "frequent" });
+  await setVoiceSettings({ "mcp.voiceMessageEagerness": "on_request" });
+  await call("speak_message", { text: "Requested update" });
+  expect(commands).toHaveLength(6);
+  expect(commands.at(-1)).toMatchObject({
+    action: { action: "voice_message", text: "Requested update" },
+  });
 });
 
 

@@ -68,24 +68,35 @@ test("terminal inventory is applied before unrelated startup metadata completes"
   releaseMetadata("events");expect(await bootstrap.metadata).toBe("events");
 });
 
-test("stop uses an acknowledged live terminal socket instead of the HTTP request queue", async () => {
-  let httpStops = 0, socketStops = 0;
+test("stop uses only the owning daemon's live socket, even for matching terminal IDs", async () => {
+  const requests: string[] = [];
+  let socketStops = 0;
   const server = Bun.serve({hostname:"127.0.0.1",port:0,
     fetch(request,server) {
+      requests.push(`${request.method} ${new URL(request.url).pathname}`);
       if (server.upgrade(request)) return;
-      httpStops++;return Response.json({ok:true});
+      return Response.json({ok:true});
     },
     websocket:{open(socket){socket.send(JSON.stringify({type:"capabilities",controls:["stop"]}));},
       message(socket,raw){const message=JSON.parse(String(raw));expect(message.type).toBe("stop");socketStops++;
         socket.send(JSON.stringify({type:"stop-accepted",requestId:message.requestId}));}},
   });
-  const socket = new WebSocket(`ws://127.0.0.1:${server.port}/io`);
-  const detach = attachTerminalStopChannel(socket,"socket-session");
+  const socket = new WebSocket(apiWsUrl("/api/terminals/shared/io", server.url.host, "ws:", "peer"));
+  const detach = attachTerminalStopChannel(socket, "shared", "peer");
   try {
     await new Promise<void>((resolve,reject)=>{socket.addEventListener("message",()=>resolve(),{once:true});socket.addEventListener("error",reject,{once:true});});
-    await requestTerminalStop("socket-session",undefined,server.url.origin);
+    await requestTerminalStop("shared", undefined, server.url.origin);
+    expect(socketStops).toBe(0);
+    await requestTerminalStop("shared", "peer", server.url.origin);
     expect(socketStops).toBe(1);
-    expect(httpStops).toBe(0);
+    expect(requests).toEqual([
+      "GET /api/daemons/peer/terminals/shared/io",
+      "DELETE /api/terminals/shared",
+    ]);
+    detach();
+    await requestTerminalStop("shared", "peer", server.url.origin);
+    expect(socketStops).toBe(1);
+    expect(requests.at(-1)).toBe("DELETE /api/daemons/peer/terminals/shared");
   } finally {detach();socket.close();server.stop(true);}
 });
 

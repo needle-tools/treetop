@@ -2,17 +2,6 @@ import { test, expect, describe, afterAll } from "bun:test";
 import { parseOpenSshGOutput, SshPool } from "../src/ssh-pool";
 
 describe("SshPool", () => {
-  test("creates a pool instance", () => {
-    const pool = new SshPool();
-    expect(pool).toBeTruthy();
-    pool.disconnectAll();
-  });
-
-  test("disconnectAll on empty pool is a no-op", () => {
-    const pool = new SshPool();
-    pool.disconnectAll();
-  });
-
   test("disconnect unknown key is a no-op", () => {
     const pool = new SshPool();
     pool.disconnect("nonexistent@host:22");

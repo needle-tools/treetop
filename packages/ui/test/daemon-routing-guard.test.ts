@@ -93,6 +93,8 @@ const GLOBAL_ALLOWLIST: string[] = [
   "/api/commands",
   // Persistent owner status/recovery belongs to this local desktop workspace.
   "/api/background",
+  // Capture, encoding and playback operate on windows of this desktop.
+  "/api/timelapse",
   "/api/notes",
   // Reminder state belongs to the local board, even when it points at a remote repo.
   "/api/reminders",
@@ -122,7 +124,13 @@ const GLOBAL_ALLOWLIST: string[] = [
  * that forgot its daemonId can't be told apart lexically here — those rest on
  * their own routing (the spawn threads daemonId) plus dedicated tests.
  */
-const GLOBAL_EXACT: string[] = ["/api/repos", "/api/terminals"];
+const GLOBAL_EXACT: string[] = [
+  "/api/repos",
+  "/api/terminals",
+  // The local workspace aggregates activity across all projects.
+  "/api/work-time",
+  "/api/activity-recap",
+];
 
 /** True when `path` is allowlisted as global. A GLOBAL_ALLOWLIST entry
  *  matches its whole subtree (exact, `/sub`, or `?query`); a GLOBAL_EXACT
@@ -192,6 +200,15 @@ describe("isGlobal — dual-use roots are global only at the exact path", () => 
     expect(isGlobal("/api/prefs/foo")).toBe(true);
     expect(isGlobal("/api/notes/123")).toBe(true);
     expect(isGlobal("/api/processes/42/kill")).toBe(true);
+  });
+
+  it("allows desktop capture and board history without exempting per-repo calls", () => {
+    expect(isGlobal("/api/timelapse/capture")).toBe(true);
+    expect(isGlobal("/api/work-time")).toBe(true);
+    expect(isGlobal("/api/activity-recap?since=1&until=2")).toBe(true);
+    expect(isGlobal("/api/work-time/project")).toBe(false);
+    expect(isGlobal("/api/activity-recap/project")).toBe(false);
+    expect(isGlobal("/api/repos/project/timelapse")).toBe(false);
   });
 });
 

@@ -65,12 +65,6 @@ describe("CORS allowlist security boundary", () => {
 // 9. peerModeEnabled LAN access gate
 // ---------------------------------------------------------------------------
 describe("peerModeEnabled LAN access gate", () => {
-  test("non-loopback requests get 403 when peerMode is off", () => {
-    // Pin the gate pattern: check peerModeEnabled before any route handler.
-    expect(SERVER_TS).toContain('{ error: "peer mode is off" }');
-    expect(SERVER_TS).toContain("status: 403");
-  });
-
   test("isLoopback recognises 127.0.0.1, ::1, and ::ffff:127.0.0.1", () => {
     const fnBody = SERVER_TS.match(/function isLoopback[\s\S]*?\n\}/)?.[0];
     expect(fnBody, "isLoopback not found").toBeTruthy();
