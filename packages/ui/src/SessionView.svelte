@@ -2835,6 +2835,7 @@
   let codexGoalLoadKey = "";
   let codexQueueHydratedKey = "";
   let codexModels: CodexModelInfo[] = [];
+  let codexModelsAwaitingRestart: string[] = [];
   let codexModelsLoadingKey = "";
   let codexModelsLoading = false;
   let codexModelsError = "";
@@ -3214,9 +3215,12 @@
     return flags;
   }
 
+  $: codexUsesAppModelCatalog = mode === "read" &&
+    (codexVisualAppSurface || sessionResumeTarget === "visual");
   $: codexSettings = codexAgentSettings({
     terminal: mode === "terminal",
     models: codexModels,
+    modelsAwaitingRestart: codexUsesAppModelCatalog ? codexModelsAwaitingRestart : [],
     detectedModel: codexDetectedModel,
     currentModel: codexModel,
     modelsLoading: codexModelsLoading,
@@ -3236,15 +3240,17 @@
     onPickApproval: pickCodexApproval,
   });
   async function loadCodexModels(cwd: string): Promise<void> {
-    const key = cwd ? codexModelsCacheKey(daemonId, cwd) : "";
+    const surface = codexUsesAppModelCatalog ? "app-server" : "terminal";
+    const key = cwd ? codexModelsCacheKey(daemonId, cwd, surface) : "";
     if (!cwd || codexModelsLoadingKey === key) return;
     codexModelsLoading = true;
     codexModelsLoadingKey = key;
     codexModelsError = "";
     try {
-      const result = await loadSharedCodexModels(daemonId, cwd);
+      const result = await loadSharedCodexModels(daemonId, cwd, surface);
       if (codexModelsLoadingKey !== key) return;
       codexModels = result.models;
+      codexModelsAwaitingRestart = result.modelsAwaitingRestart;
       codexModelsError = result.error;
     } finally {
       if (codexModelsLoadingKey === key) {
@@ -6393,6 +6399,9 @@
           : codexAgentLabel}
       agentIcon={agentEffortIcon}
       {agentSettings}
+      settingsNotice={codexUsesAppModelCatalog && codexModelsAwaitingRestart.length
+        ? "New Codex models are installed. Restart Treetop’s background broker after active work finishes to use them."
+        : undefined}
       source={titleStorageSource}
       {manualTitle}
       aiTitle={summaryTitle}

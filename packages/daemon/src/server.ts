@@ -284,7 +284,11 @@ import {
   spawnCodexTerminalWithIdentity,
   CodexAppEventTransportBatcher,
   classifyRealtimeVoiceError,
+  assertCodexTurnModelReady,
+  codexModelsAwaitingRestart,
+  CodexModelUpdateRequired,
   listCodexModelsFresh,
+  NATIVE_CODEX_CLIENT,
   resolveCodexBinary,
   voiceContextPrompt,
   type CodexAppServerEvent,
@@ -575,6 +579,14 @@ const codexAgent = terminalBackend instanceof BrokerBackend ? new BrokerCodexAda
   mcpUrl: treetopMcpUrl,
   recordingDir: join(workspace.path, ".debugging", "codex-app-recordings"),
 });
+async function installedCodexModelsForComparison(cwd: string) {
+  try {
+    return await listCodexModelsFresh(cwd, { clientInfo: NATIVE_CODEX_CLIENT });
+  } catch (error) {
+    console.warn("Could not compare the installed Codex model catalog:", error);
+    return [];
+  }
+}
 const nativeAgents = terminalBackend instanceof BrokerBackend ? {
   startSession: (req: any) => req.agent === "codex" ? codexAgent.startSession(req) : Promise.reject(new Error(`starting ${req.agent} not supported yet`)),
   sendTurn: (req: any) => req.agent === "codex" ? codexAgent.sendTurn(req) : (terminalBackend as BrokerBackend).sendNative(req),
@@ -4692,7 +4704,7 @@ const server = Bun.serve<TermWsData, never>({
         try {
           let model: string | undefined;
           if (agent === "codex") {
-            const models = await listCodexModelsFresh(cwd);
+            const models = await codexAgent.listModels(cwd);
             const selected =
               models.find(
                 (candidate) => candidate.isDefault && !candidate.hidden,
@@ -4960,6 +4972,13 @@ const server = Bun.serve<TermWsData, never>({
       if (url.pathname === "/api/codex-app/models" && req.method === "GET") {
         const cwd = url.searchParams.get("cwd") || WORKSPACE_PATH;
         try {
+          if (url.searchParams.get("surface") === "app-server") {
+            const [models, installed] = await Promise.all([
+              codexAgent.listModels(cwd),
+              installedCodexModelsForComparison(cwd),
+            ]);
+            return json({ ok: true, models, modelsAwaitingRestart: codexModelsAwaitingRestart(models, installed) });
+          }
           const models = await listCodexModelsFresh(cwd);
           return json({ ok: true, models });
         } catch (e) {
@@ -5178,13 +5197,19 @@ const server = Bun.serve<TermWsData, never>({
             });
             return json({ ok: true, steered: true, ...steered });
           }
+          const model = codexTurnString(body?.model);
+          await assertCodexTurnModelReady(
+            model,
+            () => codexAgent.listModels(cwd),
+            () => installedCodexModelsForComparison(cwd),
+          );
           const turn = await codexAgent.startTurn({
             threadId,
             cwd,
             text,
             input,
             overrides: {
-              model: codexTurnString(body?.model),
+              model,
               approvalPolicy: codexApprovalPolicy(body?.approvalPolicy),
               approvalsReviewer: body?.approvalsReviewer === "auto_review" || body?.approvalsReviewer === "user" ? body.approvalsReviewer : undefined,
               sandboxPolicy: codexSandboxPolicy(body?.sandboxPolicy, cwd),
@@ -5202,7 +5227,7 @@ const server = Bun.serve<TermWsData, never>({
         } catch (e) {
           return json(
             { error: e instanceof Error ? e.message : String(e) },
-            { status: 500 },
+            { status: e instanceof CodexModelUpdateRequired ? 409 : 500 },
           );
         }
       }

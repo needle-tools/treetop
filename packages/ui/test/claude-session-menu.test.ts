@@ -539,6 +539,28 @@ describe("codexAgentSettings", () => {
 });
 
 describe("shared Codex model catalog", () => {
+  test("loads separate catalogs for CLI launches and existing app-server sessions", async () => {
+    const originalFetch = globalThis.fetch;
+    const surfaces: (string | null)[] = [];
+    globalThis.fetch = (async (input) => {
+      const surface = new URL(String(input), "http://localhost").searchParams.get("surface");
+      surfaces.push(surface);
+      return Response.json(surface === "app-server"
+        ? { models: [{ id: "current" }], modelsAwaitingRestart: ["new"] }
+        : { models: [{ id: "current" }, { id: "new" }] });
+    }) as typeof fetch;
+    try {
+      const [terminal, app] = await Promise.all([
+        loadSharedCodexModels(undefined, "/shared"),
+        loadSharedCodexModels(undefined, "/shared", "app-server"),
+      ]);
+      expect(surfaces).toEqual([null, "app-server"]);
+      expect(terminal.models.map(model => model.id)).toEqual(["current", "new"]);
+      expect(app.models.map(model => model.id)).toEqual(["current"]);
+      expect(app.modelsAwaitingRestart).toEqual(["new"]);
+    } finally { globalThis.fetch = originalFetch; }
+  });
+
   test("refreshes the catalog whenever the model picker requests it", async () => {
     const originalFetch = globalThis.fetch;
     let calls = 0;

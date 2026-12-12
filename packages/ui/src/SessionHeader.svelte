@@ -66,6 +66,7 @@
    *  dialog showing this muted message instead of options — used by
    *  agents we don't have settings for yet (e.g. codex). */
   export let settingsPlaceholder: string | undefined = undefined;
+  export let settingsNotice: string | undefined = undefined;
   export let source: string;
   export let manualTitle: string = "";
   /** AI-generated title (from the cached Ollama summary). When the user
@@ -847,6 +848,8 @@
     </div>
     {#if settingsApplyError}
       <p class="agent-settings-notice error" role="alert">{settingsApplyError}</p>
+    {:else if settingsNotice}
+      <p class="agent-settings-notice" role="status">{settingsNotice}</p>
     {:else if prepareSettingsApply}
       <p class="agent-settings-notice">Send or save any unsent terminal input before restarting.</p>
     {/if}

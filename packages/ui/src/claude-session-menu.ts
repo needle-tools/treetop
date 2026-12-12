@@ -476,6 +476,7 @@ export function codexAccessOptions(opts: {
 export function codexAgentSettings(opts: {
   terminal?: boolean;
   models: readonly CodexModelInfo[];
+  modelsAwaitingRestart?: readonly string[];
   detectedModel?: string;
   currentModel: string;
   modelsLoading: boolean;
@@ -520,6 +521,7 @@ export function codexAgentSettings(opts: {
     detectedModel: opts.detectedModel,
     currentModel: opts.currentModel,
   })
+    .filter(model => !opts.modelsAwaitingRestart?.includes(codexModelValue(model)))
     .sort((a, b) => Number(!!b.isDefault) - Number(!!a.isDefault))
     .map((m) => {
       const value = codexModelValue(m);

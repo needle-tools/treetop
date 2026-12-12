@@ -682,6 +682,8 @@ Added POST /api/background/restart and a restart RPC. The broker fences new laun
 
 Stop all and quit/shutdown intentionally remain destructive stop operations. Agent instructions now distinguish them from restart. Older brokers reject the new restart RPC before stopping anything; this source change needs deployment to the broker. No production restart was performed while implementing the fix.
 
+An app or CLI update can leave the broker's existing Codex app-server running. Visual conversations use that process's model catalog. Terminal launches use the installed CLI catalog. The visual picker reports models waiting for a background restart, and a turn with a stale selection is rejected before submission. A planned broker restart applies the CLI update without changing the saved thread IDs.
+
 Validation: planned restart/restore idempotency and empty-manifest broker regressions, canonical UI selection regressions, and headless browser tests for opt-in crash recovery versus once-only planned recovery. Native macOS runtime validation remains outstanding; the selection path is shared.
 
 Validation result: 136 routing/restore unit tests passed; two targeted broker restart tests passed (14 assertions), and the headless recovery-dialog test passed. The full broker suite passed 17/18; its existing concurrent-owner cleanup assertion also fails against an isolated copy of HEAD, confirming it is independent of this change. Modified Svelte components compile and daemon files parse. Recovery also overrides stale read-surface preferences for manifest-selected CLI sessions so migration cannot silently drop their terminal mode.

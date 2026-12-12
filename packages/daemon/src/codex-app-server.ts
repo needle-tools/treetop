@@ -336,6 +336,12 @@ export interface CodexClientInfo {
   version: string;
 }
 
+export const NATIVE_CODEX_CLIENT: CodexClientInfo = {
+  name: "supergit",
+  title: "supergit",
+  version: "0.0.0",
+};
+
 export interface CodexAppServerAdapterOptions {
   spawn?: (cwd: string) => CodexAppServerProcess;
   clientInfo?: CodexClientInfo;
@@ -830,11 +836,7 @@ export class CodexAppServerAdapter implements NativeAgentAdapter {
   constructor(opts: CodexAppServerAdapterOptions = {}) {
     this.spawnProc =
       opts.spawn ?? ((cwd) => defaultSpawn(cwd, opts.mcpUrl?.()));
-    this.clientInfo = opts.clientInfo ?? {
-      name: "supergit",
-      title: "supergit",
-      version: "0.0.0",
-    };
+    this.clientInfo = opts.clientInfo ?? NATIVE_CODEX_CLIENT;
     this.requestTimeoutMs =
       opts.requestTimeoutMs ?? DEFAULT_RPC_REQUEST_TIMEOUT_MS;
     this.scheduleRequestTimeout = opts.scheduleRequestTimeout ?? setTimeout;
@@ -1629,10 +1631,9 @@ export class CodexAppServerAdapter implements NativeAgentAdapter {
 }
 
 /**
- * Model catalogs are captured when Codex app-server initializes. Querying the
- * conversation adapter can therefore pin a catalog that predates a CLI model
- * refresh. Use a short-lived, isolated process so refreshing the picker never
- * interrupts the app-server that owns active turns.
+ * Read the catalog for a new CLI launch. Visual conversations use their
+ * existing app-server's catalog and can compare it against this fresh probe
+ * without interrupting active turns.
  */
 export async function listCodexModelsFresh(
   cwd: string,
@@ -1651,6 +1652,39 @@ export async function listCodexModelsFresh(
     return await adapter.listModels(cwd);
   } finally {
     await adapter.close();
+  }
+}
+
+function codexCatalogHasModel(models: readonly CodexModelInfo[], model: string): boolean {
+  return models.some(entry => entry.id === model || entry.model === model);
+}
+
+export function codexModelsAwaitingRestart(
+  running: readonly CodexModelInfo[],
+  installed: readonly CodexModelInfo[],
+): string[] {
+  return installed
+    .filter(model => !model.hidden && !codexCatalogHasModel(running, model.id) &&
+      (!model.model || !codexCatalogHasModel(running, model.model)))
+    .flatMap(model => model.model && model.model !== model.id ? [model.id, model.model] : [model.id]);
+}
+
+export class CodexModelUpdateRequired extends Error {
+  constructor(model: string) {
+    super(`The running Codex app-server does not have ${model} yet. Restart Treetop’s background broker after active work finishes to use the updated Codex CLI.`);
+  }
+}
+
+export async function assertCodexTurnModelReady(
+  model: string | undefined,
+  listRunning: () => Promise<CodexModelInfo[]>,
+  listInstalled: () => Promise<CodexModelInfo[]>,
+): Promise<void> {
+  if (!model) return;
+  const running = await listRunning();
+  if (codexCatalogHasModel(running, model)) return;
+  if (codexModelsAwaitingRestart(running, await listInstalled()).includes(model)) {
+    throw new CodexModelUpdateRequired(model);
   }
 }
 

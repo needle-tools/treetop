@@ -23,6 +23,8 @@ import {
   prepareCodexCliCommand,
   classifyRealtimeVoiceError,
   codexAppServerCommand,
+  codexModelsAwaitingRestart,
+  assertCodexTurnModelReady,
   listCodexModelsFresh,
   realtimeVoiceStartParams,
   resolveCodexBinary,
@@ -133,6 +135,22 @@ describe("CodexAppEventTransportBatcher", () => {
 });
 
 describe("CodexAppServerAdapter", () => {
+  test("distinguishes the installed model catalog from the background runtime", async () => {
+    const live = [{ id: "current", model: "current-api" }, { id: "hidden", hidden: true }];
+    const installed = [{ id: "current-api" }, { id: "new", model: "new-api" }, { id: "hidden" }];
+    expect(codexModelsAwaitingRestart(live, installed)).toEqual(["new", "new-api"]);
+    let installedReads = 0;
+    const readInstalled = async () => { installedReads++; return installed; };
+    const readLive = async () => live;
+    await assertCodexTurnModelReady(undefined, readLive, readInstalled);
+    await assertCodexTurnModelReady("current-api", readLive, readInstalled);
+    expect(installedReads).toBe(0);
+    await expect(assertCodexTurnModelReady("new-api", readLive, readInstalled))
+      .rejects.toThrow("Restart Treetop’s background broker");
+    await expect(assertCodexTurnModelReady("custom", readLive, readInstalled))
+      .resolves.toBeUndefined();
+  });
+
   test("prefers the standalone Codex CLI over the ChatGPT app bundle", () => {
     const bundled = "/Applications/ChatGPT.app/Contents/Resources/codex";
     expect(

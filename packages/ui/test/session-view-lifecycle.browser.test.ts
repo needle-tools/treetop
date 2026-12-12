@@ -428,6 +428,49 @@ function emitCodexEvents(events: readonly unknown[]): void {
 }
 
 describe("SessionView browser lifecycle", { concurrency: false }, () => {
+  test("visual Codex settings explain models waiting for a background update", async () => {
+    let surface: string | null = null;
+    let updated = false;
+    const restartError = "Restart Treetop’s background broker to use the selected model.";
+    const page = await openHarness({
+      setup: async page => {
+        await page.route("**/api/codex-app/turns", route =>
+          route.fulfill({ status: 409, json: { error: restartError } }),
+        );
+        await page.route("**/api/codex-app/models?**", route => {
+          surface = new URL(route.request().url()).searchParams.get("surface");
+          return route.fulfill({ json: updated
+            ? { models: [{ id: "current", displayName: "Current model" }, { id: "new", displayName: "New model" }] }
+            : { models: [{ id: "current", displayName: "Current model" }], modelsAwaitingRestart: ["new"] },
+          });
+        });
+      },
+    });
+    try {
+      const trigger = page.getByTitle("codex settings — model & effort", { exact: true });
+      const dialog = page.getByRole("dialog", { name: "Codex settings" });
+      const notice = dialog.getByText(/Restart Treetop’s background broker/);
+      const newModel = dialog.getByRole("button", { name: "New model", exact: true });
+      await trigger.click();
+      await notice.waitFor();
+      assert.equal(surface, "app-server");
+      assert.equal(await newModel.count(), 0);
+      await dialog.getByRole("button", { name: "Current model", exact: true }).waitFor();
+      await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+      const composer = page.locator("textarea.composer-input");
+      await composer.fill("Keep this draft when the server rejects the model");
+      await composer.press("Enter");
+      await page.getByRole("button", { name: "Show warnings" }).click({ timeout: 5000 });
+      await page.getByLabel("Codex warnings").getByText(restartError, { exact: true }).waitFor({ timeout: 5000 });
+      assert.equal(await composer.inputValue(), "Keep this draft when the server rejects the model");
+
+      updated = true;
+      await trigger.click();
+      await newModel.waitFor();
+      assert.equal(await notice.count(), 0);
+    } finally { await page.close(); }
+  }, 30000);
+
   test("anchors a large model catalog to its pill outside a clipped lane", async () => {
     const page = await openHarness({
       query: "lanes=horizontal",
