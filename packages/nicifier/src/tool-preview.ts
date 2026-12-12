@@ -14,6 +14,7 @@ import {
   isPythonRuntime,
   parsePythonInvocation,
 } from "./core/recognizers/scripts.js";
+import { localPathFromFileUrl } from "./core/recognizers/common.js";
 import type {
   VisualCommandSummary,
   VisualToolEnvAssignment,
@@ -1671,8 +1672,8 @@ function computeVisualToolMediaBlocks(
   let commandRunsRemotely = false;
   const addImagePath = (
     path: string | undefined,
-    title?: string,
-    pathCwd = cwd,
+    title: string,
+    pathCwd: string | undefined,
   ) => {
     const resolved = resolveLocalImagePathForMedia(path, pathCwd, {
       remote: commandRunsRemotely,
@@ -1683,8 +1684,8 @@ function computeVisualToolMediaBlocks(
       type: "media",
       mediaKind: "image",
       path: resolved,
-      title: title ?? pathBasename(resolved),
-      alt: title ?? pathBasename(resolved),
+      title,
+      alt: title,
       toolName: block.toolName,
       toolUseId: block.toolUseId,
     });
@@ -1702,6 +1703,7 @@ function computeVisualToolMediaBlocks(
           stringField(obj, "path") ??
           stringField(obj, "output"),
         "Generated image",
+        cwd,
       );
     } else if (
       toolName.includes("take_screenshot") ||
@@ -1712,11 +1714,13 @@ function computeVisualToolMediaBlocks(
           stringField(obj, "file_path") ??
           stringField(obj, "path"),
         "Screenshot",
+        cwd,
       );
     } else if (toolName === "view_image" || toolName.endsWith(".view_image")) {
       addImagePath(
         stringField(obj, "path") ?? stringField(obj, "filePath"),
         "Image",
+        cwd,
       );
     }
   }
@@ -1727,25 +1731,33 @@ function computeVisualToolMediaBlocks(
     const preview = visualCommandPreview(command);
     commandRunsRemotely = !!preview.remoteHost;
     const mediaSummaries = visualCommandMediaSummaries(command, cwd);
-    commandResultCwd =
-      mediaSummaries.at(-1)?.cwd ?? localCommandFinalCwd(command, cwd);
+    const onlyFetch = mediaSummaries.length === 1 && mediaSummaries[0]?.summary.kind === "fetch";
+    const exitCode = onlyFetch && !resultBlock?.streaming
+      ? cleanVisualToolResultText(resultBlock?.text).exitCode
+      : undefined;
+    // A standalone failed download may leave an older file at the destination.
+    // A failing command chain can still have produced an image earlier.
+    const failedFetch = exitCode !== undefined && exitCode !== 0 &&
+      splitShellCommandChain(normalizeLaunchedCommand(command).command)
+        .flatMap(splitShellPipeline).length === 1;
+    const lastSummary = mediaSummaries.at(-1);
+    commandResultCwd = lastSummary ? lastSummary.cwd : localCommandFinalCwd(command, cwd);
     for (const { summary, cwd: summaryCwd } of mediaSummaries) {
+      const addShellImagePath = (path: string | undefined, title: string) => {
+        if (path && !/[$`]/.test(path)) addImagePath(path, title, summaryCwd);
+      };
       if (summary.kind === "image-transform") {
-        addImagePath(summary.input, "Input image", summaryCwd);
-        addImagePath(summary.output, "Output image", summaryCwd);
+        addShellImagePath(summary.input, "Input image");
+        addShellImagePath(summary.output, "Output image");
       } else if (summary.kind === "fetch") {
-        addImagePath(summary.output, "Fetched image", summaryCwd);
+        if (!failedFetch) addShellImagePath(summary.output, "Fetched image");
       } else if (summary.kind === "browser" && summary.action === "upload") {
-        addImagePath(
-          summary.detail ?? summary.target,
-          "Uploaded image",
-          summaryCwd,
-        );
+        addShellImagePath(summary.detail ?? summary.target, "Uploaded image");
       } else if (
         summary.kind === "browser" &&
         summary.action === "screenshot"
       ) {
-        addImagePath(summary.target, "Screenshot", summaryCwd);
+        addShellImagePath(summary.target, "Screenshot");
       }
     }
   }
@@ -1788,19 +1800,18 @@ function absoluteLocalWorkingDirectoryFromToolInput(
   input: unknown,
 ): string | undefined {
   if (typeof input === "string") {
-    const cwd = extractStringLiteralField(input, [
-      "cwd",
-      "workdir",
-      "workingDirectory",
-    ]);
+    const cwd = localPathFromFileUrl(
+      extractStringLiteralField(input, ["cwd", "workdir", "workingDirectory"]),
+    );
     return cwd && isAbsoluteLocalFilePath(cwd) ? cwd : undefined;
   }
   if (!input || typeof input !== "object") return undefined;
   const obj = input as Record<string, unknown>;
-  const cwd =
+  const cwd = localPathFromFileUrl(
     stringField(obj, "cwd") ??
-    stringField(obj, "workdir") ??
-    stringField(obj, "workingDirectory");
+      stringField(obj, "workdir") ??
+      stringField(obj, "workingDirectory"),
+  );
   return cwd && isAbsoluteLocalFilePath(cwd) ? cwd : undefined;
 }
 
@@ -1859,14 +1870,15 @@ function visualCommandMediaSummaries(
   command: string,
   baseCwd: string | undefined,
 ): { summary: VisualCommandSummary; cwd: string | undefined }[] {
-  const normalized = normalizeLaunchedCommand(command);
+  const normalized = normalizeLaunchedCommand(command, true);
   if (normalized.remoteHost) {
     return visualCommandPreview(command).summaries.map((summary) => ({
       summary,
       cwd: baseCwd,
     }));
   }
-  const parts = splitShellCommandChain(normalized.command);
+  const conditionalParts = new Set<number>();
+  const parts = splitShellCommandChain(normalized.command, conditionalParts);
   if (parts.length === 0) {
     return visualCommandPreview(command).summaries.map((summary) => ({
       summary,
@@ -1874,19 +1886,33 @@ function visualCommandMediaSummaries(
     }));
   }
   let currentCwd = baseCwd;
+  const variables = new Map<string, string>();
   const summaries: {
     summary: VisualCommandSummary;
     cwd: string | undefined;
   }[] = [];
-  for (const part of parts) {
+  for (const [index, part] of parts.entries()) {
+    const setup = stripInlineEnvAssignments(part);
+    if (!setup.command && setup.env.length > 0) {
+      for (const { name, value } of setup.env) {
+        // Only use values that are already literal in the recorded command.
+        if (!conditionalParts.has(index) && value && !/[$`\r\n]/.test(value)) variables.set(name, value);
+        else variables.delete(name);
+      }
+      continue;
+    }
     const next = normalizeLaunchedCommand(part);
-    const tokens = shellTokens(next.command);
+    const tokens = shellTokens(next.command, undefined, false, variables);
     const name = shellLauncherName(tokens[0] ?? "");
+    if (name === "unset") {
+      for (const variable of tokens.slice(1)) variables.delete(variable);
+      continue;
+    }
     if (name === "cd" || name === "chdir" || name === "set-location") {
       currentCwd = resolveLocalShellCwd(currentCwd, cdTargetFromTokens(tokens));
       continue;
     }
-    const summary = summarizeShellCommand(next.command);
+    const summary = summarizeShellCommand(next.command, tokens);
     if (summary) summaries.push({ summary, cwd: currentCwd });
   }
   if (summaries.length > 0) return summaries;
@@ -1919,6 +1945,7 @@ function resolveLocalShellCwd(
   target: string | undefined,
 ): string | undefined {
   if (!target || target === "." || target === "./") return cwd;
+  if (/[$`]/.test(target)) return undefined;
   if (target === ".." && cwd) {
     return cwd.replace(/[\\/]+$/g, "").replace(/[\\/][^\\/]*$/, "") || cwd;
   }
@@ -1933,7 +1960,7 @@ function resolveLocalImagePathForMedia(
   options: { remote: boolean },
 ): string | undefined {
   if (!path) return undefined;
-  const trimmed = cleanImagePathCandidate(path);
+  const trimmed = localPathFromFileUrl(cleanImagePathCandidate(path));
   if (!trimmed || !looksLikeImagePath(trimmed)) return undefined;
   if (options.remote) return undefined;
   if (isAbsoluteLocalFilePath(trimmed)) return trimmed;
@@ -3583,7 +3610,10 @@ function normalizedSummaryTarget(target: string): string {
   return parsePathTarget(target).path.replace(/[\\/]+$/g, "");
 }
 
-function normalizeLaunchedCommand(command: string): {
+function normalizeLaunchedCommand(
+  command: string,
+  keepShellAssignments = false,
+): {
   command: string;
   launcher?: string;
   remoteHost?: string;
@@ -3599,7 +3629,7 @@ function normalizeLaunchedCommand(command: string): {
   const layers: VisualToolExecutionLayer[] = [];
   for (let i = 0; i < 8; i += 1) {
     current = stripOuterShellGroup(current);
-    const setup = stripInlineEnvAssignments(current);
+    const setup = stripInlineEnvAssignments(current, keepShellAssignments);
     const hadSetup = setup.command !== current;
     if (hadSetup) {
       env.push(...setup.env);
@@ -3656,7 +3686,7 @@ function normalizeLaunchedCommand(command: string): {
     }
     current = unwrapped.command.trim();
   }
-  const setup = stripInlineEnvAssignments(current);
+  const setup = stripInlineEnvAssignments(current, keepShellAssignments);
   if (setup.command !== current || setup.env.length > 0) {
     env.push(...setup.env);
     current = setup.command.trim();
@@ -3746,12 +3776,15 @@ function unwrappedRuntimeStdinPayload(command: string):
   };
 }
 
-function stripInlineEnvAssignments(command: string): {
+function stripInlineEnvAssignments(
+  command: string,
+  keepShellAssignments = false,
+): {
   command: string;
   env: VisualToolEnvAssignment[];
 } {
   const tokenStarts: number[] = [];
-  let tokens = shellTokens(command, tokenStarts);
+  let tokens = shellTokens(command, tokenStarts, keepShellAssignments);
   const env: VisualToolEnvAssignment[] = [];
   const startsWithExport = tokens[0] === "export";
   const startsWithEnv = shellLauncherName(tokens[0] ?? "") === "env";
@@ -3800,8 +3833,10 @@ function stripInlineEnvAssignments(command: string): {
     env.push({ name: match[1]!, value: match[2] ?? "" });
     commandStart += 1;
   }
-  // With no executable, env prints the environment; it is not a wrapper.
-  if (startsWithEnv && commandStart >= tokens.length) return { command, env: [] };
+  // Bare env prints the environment. The media scanner also needs standalone
+  // assignments in the shell body so it can resolve later file arguments.
+  if ((startsWithEnv || keepShellAssignments) && commandStart >= tokens.length)
+    return { command, env: [] };
   if (env.length === 0 && !startsWithEnv) return { command, env };
   return { command: command.slice(tokenStarts[commandStart] ?? command.length), env };
 }
@@ -4233,11 +4268,12 @@ function readableDockerTarget(target: string): string {
   return target.replace(/^\/+/, "");
 }
 
-function splitShellCommandChain(command: string): string[] {
+function splitShellCommandChain(command: string, conditionalParts?: Set<number>): string[] {
   const parts: string[] = [];
   const heredocRanges = shellHeredocRanges(command);
   let rangeIndex = 0;
   let start = 0;
+  let followsConditional = false;
   let quote: "'" | '"' | null = null;
   let escaped = false;
   let parenDepth = 0;
@@ -4271,13 +4307,20 @@ function splitShellCommandChain(command: string): string[] {
     const conditional = (ch === "&" || ch === "|") && command[i + 1] === ch;
     if (ch === ";" || ch === "\n" || conditional) {
       const part = command.slice(start, i).trim();
-      if (part) parts.push(part);
+      if (part) {
+        if (followsConditional) conditionalParts?.add(parts.length);
+        parts.push(part);
+        followsConditional = conditional;
+      }
       if (conditional) i += 1;
       start = i + 1;
     }
   }
   const tail = command.slice(start).trim();
-  if (tail) parts.push(tail);
+  if (tail) {
+    if (followsConditional) conditionalParts?.add(parts.length);
+    parts.push(tail);
+  }
   return parts;
 }
 
@@ -4517,6 +4560,7 @@ function shellTokens(
   command: string,
   tokenStarts?: number[],
   stopAtOperator = false,
+  variables?: ReadonlyMap<string, string>,
 ): string[] {
   const tokens: string[] = [];
   let current = "";
@@ -4554,6 +4598,19 @@ function shellTokens(
     if (shouldEscape) {
       escaped = true;
       continue;
+    }
+    if (variables?.size && ch === "$" && quote !== "'" && commandSubDepth === 0) {
+      const reference = /^\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))/.exec(
+        command.slice(index),
+      );
+      if (reference) {
+        const value = variables.get(reference[1] ?? reference[2]!);
+        if (value !== undefined && (quote || !/\s/.test(value))) {
+          current += value;
+          index += reference[0].length - 1;
+          continue;
+        }
+      }
     }
     if (quote) {
       if (ch === quote) {
@@ -4624,6 +4681,7 @@ function summarizeHeredocWrite(
 
 function summarizeShellCommand(
   command: string,
+  commandTokens?: string[],
 ): VisualCommandSummary | undefined {
   const conditionalBody = powerShellConditionalBody(command);
   if (conditionalBody) return summarizeShellCommand(conditionalBody);
@@ -4641,7 +4699,7 @@ function summarizeShellCommand(
   if (pipeRead) return pipeRead;
   const pipeSize = summarizePipeSize(command);
   if (pipeSize) return pipeSize;
-  const tokens = shellTokens(command);
+  const tokens = commandTokens ?? shellTokens(command);
   if (tokens.length === 0) return undefined;
   const name =
     cleanPowerShellBoundaryToken(tokens[0]!).split("/").pop() ?? tokens[0]!;
@@ -6037,6 +6095,9 @@ function compactSql(value: string): string {
 
 function summarizeFetch(tokens: string[]): VisualCommandSummary | undefined {
   const command = tokens[0]?.split("/").pop()?.toLowerCase();
+  const wget = command === "wget";
+  const outputShortOption = wget ? /^-[qv]*O(.*)$/ : /^-[fsSL]*o(.*)$/;
+  const outputLongOption = wget ? "--output-document" : "--output";
   let output: string | undefined;
   let url: string | undefined;
   const optionsWithValue = new Set([
@@ -6063,18 +6124,20 @@ function summarizeFetch(tokens: string[]): VisualCommandSummary | undefined {
     "-X",
     "--request",
   ]);
+  if (wget) {
+    optionsWithValue.add("-o");
+    optionsWithValue.add("--output-file");
+  }
   for (let index = 1; index < tokens.length; index += 1) {
     const token = tokens[index]!;
     if (token === "--") continue;
-    if (token === "-o" || token === "--output" || token === "-O") {
-      if (token !== "-O") {
-        output = tokens[index + 1];
-        index += 1;
-      }
+    const shortOutput = outputShortOption.exec(token);
+    if (shortOutput || token === outputLongOption) {
+      output = shortOutput?.[1] || tokens[++index];
       continue;
     }
-    if (token.startsWith("--output=")) {
-      output = token.slice("--output=".length);
+    if (token.startsWith(`${outputLongOption}=`)) {
+      output = token.slice(outputLongOption.length + 1);
       continue;
     }
     if (token.startsWith("-")) {
@@ -6083,9 +6146,6 @@ function summarizeFetch(tokens: string[]): VisualCommandSummary | undefined {
     }
     if (/^https?:\/\//i.test(token)) {
       url = token;
-      if (command === "wget" && !output) {
-        output = undefined;
-      }
     }
   }
   if (!url) return undefined;

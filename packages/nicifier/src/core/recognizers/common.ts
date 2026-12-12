@@ -52,3 +52,15 @@ export function lastPathSegment(path: string): string {
   const cleaned = path.replace(/[\\/]+$/g, "");
   return cleaned.replace(/\\/g, "/").split("/").pop() || cleaned;
 }
+
+export function localPathFromFileUrl(value: string | undefined): string | undefined {
+  if (!value || !/^file:\/\//i.test(value)) return value;
+  try {
+    const url = new URL(value);
+    if (url.hostname || /%2f/i.test(url.pathname)) return undefined;
+    const path = decodeURIComponent(url.pathname);
+    return /^\/[a-z]:\//i.test(path) ? path.slice(1).replaceAll("/", "\\") : path;
+  } catch {
+    return undefined;
+  }
+}

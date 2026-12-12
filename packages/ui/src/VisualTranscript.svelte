@@ -311,34 +311,66 @@
 
   const MEDIA_IMAGE_ROOT_MARGIN = "300px 0px";
 
+  type TranscriptImageRequest = {
+    src: string;
+    root: HTMLElement | null;
+    fileReady?: boolean;
+  };
+
   function lazyTranscriptImage(
     node: HTMLImageElement,
-    params: { src: string; root: HTMLElement | null },
+    params: TranscriptImageRequest,
   ) {
     let observer: IntersectionObserver | null = null;
     let loadedSrc = "";
+    let fileReady = params.fileReady;
+    let startedBeforeCompletion = false;
+    let unavailable = false;
+    const setUnavailable = (value: boolean) => {
+      unavailable = value;
+      node.parentElement?.toggleAttribute("data-image-unavailable", value);
+      const button = node.closest<HTMLButtonElement>(".media-image-open");
+      if (button) button.disabled = value;
+    };
 
     const stop = () => {
       observer?.disconnect();
       observer = null;
     };
-    const load = (src: string) => {
+    const load = (src: string, retry = false) => {
       stop();
-      if (loadedSrc === src && node.getAttribute("src") === src) return;
       loadedSrc = src;
-      node.src = src;
+      startedBeforeCompletion = fileReady === false;
+      setUnavailable(false);
+      node.src = retry ? appendQueryParam(src, "retry", "1") : src;
     };
-    const watch = (next: { src: string; root: HTMLElement | null }) => {
+    const retryAfterCompletion = () => {
+      if (!fileReady || !startedBeforeCompletion) return false;
+      load(loadedSrc, true);
+      return true;
+    };
+    const onError = () => {
+      if (!retryAfterCompletion()) setUnavailable(true);
+    };
+    node.addEventListener("error", onError);
+    const watch = (next: TranscriptImageRequest) => {
       stop();
+      fileReady = next.fileReady;
       if (!next.src) {
         loadedSrc = "";
+        startedBeforeCompletion = false;
         node.removeAttribute("src");
+        setUnavailable(false);
         return;
       }
-      if (loadedSrc === next.src && node.getAttribute("src") === next.src)
+      if (loadedSrc === next.src && node.hasAttribute("src")) {
+        if (unavailable) retryAfterCompletion();
         return;
+      }
       loadedSrc = "";
+      startedBeforeCompletion = false;
       node.removeAttribute("src");
+      setUnavailable(false);
       if (typeof IntersectionObserver === "undefined") {
         load(next.src);
         return;
@@ -358,10 +390,13 @@
 
     watch(params);
     return {
-      update(next: { src: string; root: HTMLElement | null }) {
+      update(next: TranscriptImageRequest) {
         watch(next);
       },
-      destroy: stop,
+      destroy() {
+        stop();
+        node.removeEventListener("error", onError);
+      },
     };
   }
 
@@ -2573,7 +2608,7 @@
   label: string,
   extraClass: string,
   hasAlpha = false,
-  onError: (() => void) | undefined = undefined,
+  fileReady: boolean | undefined = undefined,
 )}
   <span
     class={`image-frame ${extraClass}`.trim()}
@@ -2581,19 +2616,20 @@
     title={label}
   >
     <img
-      use:lazyTranscriptImage={{ src, root: messagesEl }}
+      use:lazyTranscriptImage={{ src, root: messagesEl, fileReady }}
       alt={label}
       draggable="false"
       loading="lazy"
       decoding="async"
-      on:error={onError}
     />
+    <span class="media-photo-unavailable">Image unavailable</span>
   </span>
 {/snippet}
 
 {#snippet renderInlineMediaStrip(
   imageBlocks: NormalizedBlock[],
   extraClass: string,
+  commandFinished: boolean | undefined = undefined,
 )}
   {#if imageBlocks.length > 0}
     <span class={`block media-strip ${extraClass}`.trim()}>
@@ -2614,6 +2650,7 @@
               imageBlock.alt ?? mediaLabel(imageBlock),
               "chat-photo-frame media-photo-frame",
               imageBlock.hasAlpha === true,
+              imageBlock.path && !imageBlock.url ? commandFinished : undefined,
             )}
           </button>
         {/if}
@@ -3625,6 +3662,7 @@
                                   {@render renderInlineMediaStrip(
                                     toolMediaBlocks,
                                     "work-tool-summary-media-strip",
+                                    !!visibleResultBlock && !visibleResultBlock.streaming,
                                   )}
                                 {/if}
                                 {#if entry.message.timestamp}
@@ -4219,16 +4257,21 @@
 
       <div class="attachment-media-shell attachment-media-shell-image">
         <div class="attachment-media-body">
-          <span
-            class="image-frame image-frame-media"
-            class:image-frame-alpha={openMediaBlock.hasAlpha === true}
-          >
-            <img
-              src={openMediaSrc}
-              alt={openMediaBlock.alt ?? mediaLabel(openMediaBlock)}
-              draggable="true"
-            />
-          </span>
+          {#key openMediaSrc}
+            <span
+              class="image-frame image-frame-media"
+              class:image-frame-alpha={openMediaBlock.hasAlpha === true}
+            >
+              <img
+                src={openMediaSrc}
+                alt={openMediaBlock.alt ?? mediaLabel(openMediaBlock)}
+                draggable="true"
+                on:error={event =>
+                  event.currentTarget.parentElement?.setAttribute("data-image-unavailable", "")}
+              />
+              <span class="media-photo-unavailable">Image unavailable</span>
+            </span>
+          {/key}
         </div>
       </div>
     </div>
@@ -6021,6 +6064,22 @@
   }
   .media-photo-frame img {
     max-height: 9rem;
+  }
+  .media-photo-unavailable,
+  .image-frame:global([data-image-unavailable]) img {
+    display: none;
+  }
+  .image-frame:global([data-image-unavailable]) {
+    background: transparent;
+    border-color: var(--surface-3);
+    box-shadow: none;
+  }
+  .image-frame:global([data-image-unavailable]) .media-photo-unavailable {
+    display: block;
+    padding: 0.3rem 0.4rem;
+    color: var(--text-muted);
+    font: 0.65rem/1.2 system-ui, sans-serif;
+    text-align: center;
   }
   .chat-photo-frame {
     box-sizing: border-box;

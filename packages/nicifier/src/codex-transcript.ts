@@ -13,6 +13,7 @@ import {
 } from "./model-pricing.js";
 import { createCodexContextUpdateNormalizer } from "./session-context.js";
 import type { VisualFileEdit } from "./core/types.js";
+import { localPathFromFileUrl } from "./core/recognizers/common.js";
 
 export type CodexTranscriptRole = "user" | "assistant" | "system" | "tool";
 
@@ -1268,14 +1269,4 @@ export function createCodexTranscriptNormalizer(options: CodexTranscriptNormaliz
       return { recognized: true, messages: [] };
     },
   };
-}
-
-function localPathFromFileUrl(value: string | undefined): string | undefined {
-  if (!value) return undefined;
-  if (!value.startsWith("file://")) return value;
-  try {
-    return decodeURIComponent(new URL(value).pathname);
-  } catch {
-    return undefined;
-  }
 }

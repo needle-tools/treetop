@@ -5887,6 +5887,71 @@ describe("visual tool payload display helpers", () => {
     ]);
   });
 
+  it("resolves downloaded image paths from literal shell assignments", () => {
+    const images = (cmd: string) =>
+      visualToolMediaBlocks({
+        type: "tool_use",
+        toolName: "exec_command",
+        toolInput: { cwd: "/tmp/worktree", cmd },
+      }).map((media) => media.path);
+    const fetch = "curl -fsSL https://example.test/control.jpg -o";
+    expect(images(`/bin/zsh -lc 'audit="/tmp/download dir"\n${fetch} "\$audit/control.jpg"\npython3 "$audit/check.py"'`)).toEqual([
+      "/tmp/download dir/control.jpg",
+    ]);
+    expect(images(`mkdir -p tmp; export audit=/tmp/first; ${fetch} "\${audit}/first.jpg"; audit=/tmp/second; ${fetch} "$audit/second.jpg"`)).toEqual([
+      "/tmp/first/first.jpg", "/tmp/second/second.jpg",
+    ]);
+    expect(images(`${fetch} "$unknown/control.jpg"`)).toEqual([]);
+    expect(images(`audit=/tmp/only-for-this-command true; ${fetch} "$audit/control.jpg"`)).toEqual([]);
+    expect(images(`audit=/tmp/not-expanded; ${fetch} '$audit/control.jpg'`)).toEqual([]);
+    expect(images(`audit=/tmp/old; audit=$(mktemp -d); ${fetch} "$audit/control.jpg"`)).toEqual([]);
+    expect(images(`audit=/tmp/old; unset audit; ${fetch} "$audit/control.jpg"`)).toEqual([]);
+    expect(images(`cd "$unknown"; ${fetch} control.jpg`)).toEqual([]);
+    expect(images(`audit=/tmp/first; true || audit=/tmp/wrong; ${fetch} "$audit/control.jpg"`)).toEqual([]);
+    expect(images(`audit=/tmp/first && ${fetch} "$audit/control.jpg"`)).toEqual(["/tmp/first/control.jpg"]);
+  });
+
+  it("resolves relative downloads from file URL working directories", () => {
+    for (const [cwd, path] of [
+      ["file:///tmp/work%20tree", "/tmp/work tree/result.jpg"],
+      ["file:///C:/Work%20Tree", "C:\\Work Tree\\result.jpg"],
+    ]) {
+      expect(visualToolMediaBlocks({
+        type: "tool_use",
+        toolName: "exec_command",
+        toolInput: { cwd, cmd: "curl -fsSL https://example.test/preview.jpg -o result.jpg" },
+      }).map(media => media.path)).toEqual([path]);
+    }
+    expect(visualToolMediaBlocks({
+      type: "tool_use",
+      toolName: "view_image",
+      toolInput: { path: "file:///tmp/work%20tree/result.jpg" },
+    }).map(media => media.path)).toEqual(["/tmp/work tree/result.jpg"]);
+  });
+
+  it("skips a stale destination when the download itself failed", () => {
+    const fetch = "curl -fsSL https://example.test/img.jpg -o /tmp/previous.jpg";
+    const images = (cmd: string) => visualToolMediaBlocks(
+      { type: "tool_use", toolName: "exec_command", toolInput: { cmd } },
+      { type: "tool_result", text: "Chunk ID: fixture\nWall time: 0.1 seconds\nProcess exited with code 22\nOutput:\n" },
+    ).map(media => media.path);
+    expect(images(fetch)).toEqual([]);
+    expect(images(`${fetch} && false`)).toEqual(["/tmp/previous.jpg"]);
+  });
+
+  it("uses wget's document destination for image previews instead of its log path", () => {
+    const images = (cmd: string) => visualToolMediaBlocks({
+      type: "tool_use",
+      toolName: "exec_command",
+      toolInput: { cmd, cwd: "/tmp/worktree" },
+    }).map(media => media.path);
+    expect(images("wget -O output.jpg https://example.test/preview.jpg")).toEqual(["/tmp/worktree/output.jpg"]);
+    expect(images("wget -qOoutput.jpg https://example.test/preview.jpg")).toEqual(["/tmp/worktree/output.jpg"]);
+    expect(images("wget --output-document=output.jpg --output-file=run.jpg https://example.test/preview.jpg")).toEqual(["/tmp/worktree/output.jpg"]);
+    expect(images("wget -o run.jpg https://example.test/preview.jpg")).toEqual([]);
+    expect(images("curl -fsSLo output.jpg https://example.test/preview.jpg")).toEqual(["/tmp/worktree/output.jpg"]);
+  });
+
   it("summarizes curl fetch commands around the URL", () => {
     const block = {
       type: "tool_use",

@@ -228,6 +228,13 @@ not duplicate them into a gallery after the work summary, because that changes
 the tail geometry as images decode. Completed responses return to ordinary
 bottom-tail following.
 
+Transcript previews resolve literal shell path assignments before requesting
+downloaded images. A failed thumbnail request started during a tool call
+can retry at completion. Local file URLs can supply the working directory
+for relative destinations. A failed standalone download does not suggest
+a preview from a previous file at the same path. Unavailable files show
+the same status in the transcript and in the image viewer.
+
 An explicit tail-follow request is sticky until its scheduled correction runs.
 Sending an app-server message first forces follow, then the optimistic user row
 changes the reactive tail key; that second update must coalesce with, not erase,

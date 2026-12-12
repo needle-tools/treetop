@@ -994,13 +994,14 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
         });
         await page.route("**/api/session/media?**", route => route.fulfill({ contentType: "image/svg+xml", body: svg("purple") }));
       } });
+      await currentPage.getByText("Images captured.", { exact: true }).waitFor({ timeout: 5000 });
       const round = currentPage.locator(".work-foldout").last();
-      if (!await round.evaluate(el => (el as HTMLDetailsElement).open)) await round.locator(":scope > summary").click({ position: { x: 4, y: 4 } });
+      if (!await round.evaluate(el => (el as HTMLDetailsElement).open)) await round.locator(":scope > summary").press("Enter");
       const steps = round.locator(".work-detail-toggle");
       if (!(await steps.innerText()).includes("Showing")) await steps.click();
       await round.locator(".work-action-group").first().waitFor();
       for (const group of await round.locator(".work-action-group").all()) {
-        if (!await group.evaluate(el => (el as HTMLDetailsElement).open)) await group.locator(":scope > summary").click({ position: { x: 4, y: 4 } });
+        if (!await group.evaluate(el => (el as HTMLDetailsElement).open)) await group.locator(":scope > summary").press("Enter");
         await group.locator(":scope > .work-action-group-entries").waitFor();
       }
       const thumbnails = round.locator('[data-visual-scroll-anchor*="source-images"] > summary img');
@@ -1021,6 +1022,93 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
     } finally {
       usageHistoryItems = [];
       await currentPage?.close();
+    }
+  }, 30000);
+
+  test("shows saved fetch thumbnails and a fallback for deleted files", async () => {
+    const saved = "/tmp/work tree/image-downloads/still-here.jpg";
+    const missing = "/tmp/work tree/image-downloads/deleted.jpg";
+    let page: Page | undefined;
+    const paths: (string | null)[] = [];
+    try {
+      usageHistoryItems = [
+        { id: "download-images", type: "commandExecution", cwd: "file:///tmp/work%20tree",
+          command: `/bin/zsh -lc 'output=image-downloads\ncurl -fsSLo "$output/still-here.jpg" https://example.test/one.jpg\nwget -qO "$output/deleted.jpg" https://example.test/two.jpg'`,
+          status: "completed", aggregatedOutput: "" },
+        { id: "download-reply", type: "agentMessage", text: "Downloads finished." },
+      ];
+      page = await openHarness({ setup: async page => {
+        page.setDefaultTimeout(5000);
+        await page.route("**/api/image?**", route => {
+          const path = new URL(route.request().url()).searchParams.get("path");
+          paths.push(path);
+          return path === saved
+            ? route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="48"/>' })
+            : route.fulfill({ status: 404 });
+        });
+      } });
+      await page.getByText("Downloads finished.", { exact: true }).waitFor();
+      const round = page.locator(".work-foldout").last();
+      if (!await round.evaluate(el => (el as HTMLDetailsElement).open)) await round.locator(":scope > summary").press("Enter");
+      const steps = round.locator(".work-detail-toggle");
+      if (!(await steps.innerText()).includes("Showing")) await steps.click();
+      const group = round.locator(".work-action-group").last();
+      if (!await group.evaluate(el => (el as HTMLDetailsElement).open)) {
+        await group.locator(":scope > summary").press("Enter");
+      }
+      await group.locator(":scope > .work-action-group-entries").waitFor();
+      const images = round.locator(".work-entry > summary .work-tool-summary-media-strip");
+      const available = images.locator(`[data-supergit-image-path="${saved}"]`);
+      const good = available.locator("img");
+      const gone = images.locator(`[data-supergit-image-path="${missing}"]`);
+      await good.scrollIntoViewIfNeeded();
+      await waitForCondition(async () => await good.evaluate(el => (el as HTMLImageElement).naturalWidth === 64), "Saved image did not decode");
+      await gone.scrollIntoViewIfNeeded();
+      await waitForCondition(() => paths.includes(missing), "Missing image was not requested");
+      await waitForCondition(() => gone.isDisabled(), "Failed image still opens the viewer");
+      await gone.getByText("Image unavailable").waitFor({ timeout: 5000 });
+      assert.deepEqual(new Set(paths), new Set([saved, missing]));
+      await available.click({ timeout: 5000 });
+      const viewer = page.locator(".transcript-media-scrim");
+      await viewer.getByRole("button", { name: "Next image" }).click({ timeout: 5000 });
+      await viewer.getByText("Image unavailable").waitFor({ timeout: 5000 });
+      await viewer.getByRole("button", { name: "Previous image" }).click({ timeout: 5000 });
+      await waitForCondition(async () => await viewer.locator("img").evaluate(el => (el as HTMLImageElement).naturalWidth === 64), "Viewer did not recover when navigating to an available image");
+    } finally {
+      usageHistoryItems = [];
+      await page?.close();
+    }
+  }, 30000);
+
+  test("loads a fetch thumbnail when the live command finishes writing it", async () => {
+    let saved = false;
+    const page = await openHarness({ setup: async page => {
+      await page.route("**/api/image?**", route => saved
+        ? route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="48"/>' })
+        : route.fulfill({ status: 404 }));
+    } });
+    try {
+      const event = { kind: "notification", threadId, turnId: latestTurnId, receivedAt: new Date().toISOString() };
+      const command = {
+        id: "live-download",
+        type: "commandExecution",
+        command: "curl -fsSL https://example.test/preview.jpg -o /tmp/live-download.jpg",
+      };
+      emitCodexEvents([
+        { ...event, method: "turn/started", params: { turn: { id: latestTurnId } } },
+        { ...event, method: "item/started", params: { item: { ...command, status: "inProgress" } } },
+      ]);
+      const thumbnail = page.locator('[data-supergit-image-path="/tmp/live-download.jpg"]');
+      await thumbnail.scrollIntoViewIfNeeded();
+      await thumbnail.getByText("Image unavailable").waitFor({ timeout: 5000 });
+      saved = true;
+      emitCodexEvents([
+        { ...event, method: "item/completed", params: { item: { ...command, status: "completed", aggregatedOutput: "" } } },
+      ]);
+      await waitForCondition(async () => await thumbnail.locator("img").evaluate(el => (el as HTMLImageElement).naturalWidth === 64), "The file became available at completion but its thumbnail did not reload");
+      assert.equal(await thumbnail.isEnabled(), true);
+    } finally {
+      await page.close();
     }
   }, 30000);
 
@@ -1052,8 +1140,8 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
             { kind: "notification", method: "turn/started", threadId, turnId: latestTurnId, receivedAt: new Date().toISOString(), params: { turn: { id: latestTurnId } } },
             ...items.map(item => ({ kind: "notification", method: "item/completed", threadId, turnId: latestTurnId, receivedAt: new Date().toISOString(), params: { threadId, turnId: latestTurnId, item } })),
           ]);
-          await currentPage.getByText("Continuing the check.", { exact: true }).waitFor();
         }
+        await currentPage.getByText("Continuing the check.", { exact: true }).waitFor({ timeout: 5000 });
         // Read earlier image rows using real scroll intent, so a live pane
         // does not keep following its tail over the inspection below.
         const viewport = (await currentPage.locator(".messages").boundingBox())!;
