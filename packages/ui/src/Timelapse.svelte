@@ -329,7 +329,7 @@
     <h2>Install timelapse encoder</h2>
     <button
       aria-label="Close encoder installer"
-      on:click={() => installDialog.close()}>?</button
+      on:click={() => installDialog.close()}>×</button
     >
   </header>
   <p>

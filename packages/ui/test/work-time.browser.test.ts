@@ -424,9 +424,12 @@ test(
         async () => installs === 1,
         "one-click encoder install did not run",
       );
-      await installDialog
-        .getByRole("button", { name: "Close encoder installer", exact: true })
-        .click();
+      const closeInstaller = installDialog.getByRole("button", {
+        name: "Close encoder installer",
+        exact: true,
+      });
+      assert.equal((await closeInstaller.innerText()).trim(), "×");
+      await closeInstaller.click();
       await installDialog.waitFor({ state: "hidden" });
       assert.equal(
         downloading,

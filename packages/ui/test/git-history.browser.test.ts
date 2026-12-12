@@ -3,9 +3,92 @@ import assert from "node:assert/strict";
 import { mkdtemp, writeFile, rm, mkdir } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { chromium } from "playwright-core";
+import { chromium, webkit } from "playwright-core";
 import { createServer } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
+
+test("Needs attention disappears after Close and Escape", { timeout: 30000 }, async () => {
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  const fixture = await mkdtemp(join(root, "test/.git-attention-"));
+  let server, browser;
+  try {
+    await writeFile(join(fixture, "index.html"), '<div id="app"></div><script type="module" src="./main.ts"></script>');
+    await writeFile(join(fixture, "main.ts"), `
+      import { mount } from "svelte";
+      import "/src/styles/tokens.css";
+      import "/src/styles/overlays.css";
+      import GitAttention from "/src/GitAttention.svelte";
+      mount(GitAttention, { target: document.getElementById("app"), props: {
+        repos: [{ id: "fixture", name: "Fixture project", worktrees: [{
+          path: "/checkout", branch: "main", branchStatus: { ahead: 1, behind: 0, upstream: "origin/main" },
+          fileStatus: { staged: 0, unstaged: 0, untracked: 0 },
+        }] }],
+        push() {}, reveal() {},
+      } });
+    `);
+    server = await createServer({
+      root, configFile: false, cacheDir: join(fixture, ".vite"), logLevel: "error",
+      resolve: { alias: { "@treetop/nicifier": resolve(root, "../nicifier/src/index.ts") } },
+      plugins: [svelte()], server: { host: "127.0.0.1", port: 0 },
+    });
+    await server.listen();
+    const address = server.httpServer!.address();
+    assert(address && typeof address !== "string");
+    browser = process.env.TREETOP_TEST_BROWSER === "webkit"
+      ? await webkit.launch()
+      : await chromium.launch({ channel: process.platform === "win32" ? "msedge" : "chrome", headless: true });
+    const page = await browser.newPage();
+    const round = {
+      id: "round-1", path: "/checkout", startedAt: 1, endedAt: 2,
+      changed: true, agent: "codex", session: "session-1",
+    };
+    await page.route("**/api/session-review/queue", route => route.fulfill({ json: [round] }));
+    await page.route("**/api/session-review?**", route => route.fulfill({
+      json: new URL(route.request().url()).searchParams.has("round")
+        ? "diff --git a/example.txt b/example.txt\n--- a/example.txt\n+++ b/example.txt\n@@ -1 +1 @@\n-before\n+after\n"
+        : { rounds: [round], whole: [] },
+    }));
+    await page.goto(`http://127.0.0.1:${address.port}/test/${fixture.split(/[\\/]/).pop()}/index.html`);
+
+    const trigger = page.getByRole("button", { name: /Needs attention/ });
+    const dialog = page.locator('dialog[aria-labelledby="git-attention-title"]');
+    await trigger.click();
+    await dialog.getByText("Fixture project · main", { exact: true }).waitFor();
+    await dialog.getByRole("button", { name: "Close attention" }).click();
+    assert.equal(await dialog.evaluate(el => (el as HTMLDialogElement).open), false);
+    assert.equal(await dialog.isVisible(), false, "A closed dialog must disappear from the dashboard");
+
+    await trigger.focus();
+    await page.keyboard.press("Enter");
+    await dialog.getByRole("button", { name: /Ready for review 1/ }).click();
+    const review = dialog.getByRole("button", { name: "Review changes" });
+    const changes = page.getByRole("dialog", { name: "Session changes" });
+    await review.focus();
+    await page.keyboard.press("Enter");
+    await changes.getByRole("button", { name: "Mark reviewed" }).waitFor();
+    await page.keyboard.press("Escape");
+    await changes.waitFor({ state: "hidden", timeout: 5000 });
+    assert.equal(await dialog.evaluate(el => (el as HTMLDialogElement).open), true);
+    assert.equal(await review.evaluate(el => el === document.activeElement), true);
+
+    await review.click();
+    await changes.getByRole("button", { name: "Close session changes" }).click();
+    await changes.waitFor({ state: "hidden", timeout: 5000 });
+    assert.equal(await dialog.evaluate(el => (el as HTMLDialogElement).open), true);
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden", timeout: 5000 });
+    assert.equal(await trigger.evaluate(el => el === document.activeElement), true);
+
+    await page.reload();
+    await trigger.waitFor();
+    assert.equal(await dialog.isVisible(), false, "The dialog starts hidden on a fresh page");
+  } finally {
+    await browser?.close();
+    await server?.close();
+    assert.equal(dirname(fixture), join(root, "test"));
+    await rm(fixture, { recursive: true, force: true });
+  }
+});
 
 test("changed-file preview renders streamed filenames while line counts are pending", { timeout: 60000 }, async () => {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");

@@ -3,11 +3,11 @@ import assert from "node:assert/strict";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { chromium } from "playwright-core";
+import { chromium, webkit } from "playwright-core";
 import { createServer } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 
-test("recap continues after close, notifies completion and renders safe Markdown", { timeout: 90000 }, async () => {
+test("reminders restore focus and recap continues after close and renders safe Markdown", { timeout: 90000 }, async () => {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const fixture = await mkdtemp(join(root, "test/.activity-recap-"));
   let server, browser;
@@ -18,9 +18,14 @@ test("recap continues after close, notifies completion and renders safe Markdown
     await writeFile(join(fixture, "main.ts"), "import { mount } from 'svelte'; import Harness from './Harness.svelte'; mount(Harness,{target:document.getElementById('app')});");
     await writeFile(join(fixture, "Harness.svelte"), `<script>
       import ActivityRecap from '/src/ActivityRecap.svelte';
-      let recap, notice, navigation = '';
+      import Reminders from '/src/Reminders.svelte';
+      import '/src/styles/overlays.css';
+      let recap, reminders, notice, navigation = '';
+      const reminder = { id: 'fixture', title: 'Review reminder', message: 'Reminder details', status: 'scheduled', dueAt: '2026-12-01T10:00:00Z' };
       function notify(value) { notice = value; return 1; }
       </script>
+      <button on:click={() => reminders.view(reminder)}>Open reminder</button>
+      <Reminders bind:this={reminders} addToast={() => 0} dismissToast={() => {}} focusReminder={async () => {}} />
       <button on:click={() => recap.show()}>Open recap</button>
       <ActivityRecap bind:this={recap} {notify} dismissNotification={() => { notice?.onDismiss?.(); notice=null; }} projects={[{id:'cloud',name:'Needle Cloud',path:'/projects/cloud'}]}
         openReference={reference => navigation = reference.type + ':' + reference.value}/>
@@ -33,13 +38,16 @@ test("recap continues after close, notifies completion and renders safe Markdown
     await server.listen();
     const address = server.httpServer!.address();
     assert(address && typeof address !== "string");
-    browser = await chromium.launch({ channel: process.platform === "win32" ? "msedge" : "chrome", headless: true });
+    browser = process.env.TREETOP_TEST_BROWSER === "webkit"
+      ? await webkit.launch()
+      : await chromium.launch({ channel: process.platform === "win32" ? "msedge" : "chrome", headless: true });
     const page = await browser.newPage();
     let calls = 0;
     let summariesAvailable = false;
     let generatedSince = 0;
     await page.clock.install({time:new Date(2026,10,11,9,40)});
     await page.addInitScript(() => localStorage.setItem("supergit:recapLastActivity", String(Date.now() - 9 * 3600_000)));
+    await page.route("**/api/reminders", route => route.fulfill({ json: [] }));
     await page.route("**/api/activity-recap?**", async route => {
       if (route.request().method() === "GET") {
         await route.fulfill({ json: { available: summariesAvailable, recap: null } });
@@ -54,6 +62,17 @@ test("recap continues after close, notifies completion and renders safe Markdown
       await route.fulfill({ json: { recap: latest, recaps: [latest, { ...latest, key: "old", since: 1699913600000, until: 1700000000000, body: "- Older highlights", inputTokens: 80 }] } });
     });
     await page.goto(`http://127.0.0.1:${address.port}/test/${fixture.split(/[\\/]/).pop()}/index.html`);
+    const reminderTrigger = page.getByRole("button", { name: "Open reminder", exact: true });
+    const reminderDialog = page.getByRole("dialog", { name: "Review reminder" });
+    for (const closeButton of ["Close reminder details", "Close", null]) {
+      await reminderTrigger.focus();
+      await page.keyboard.press("Enter");
+      await reminderDialog.waitFor();
+      if (closeButton) await reminderDialog.getByRole("button", { name: closeButton, exact: true }).click();
+      else await page.keyboard.press("Escape");
+      await reminderDialog.waitFor({ state: "hidden" });
+      assert.equal(await reminderTrigger.evaluate(el => el === document.activeElement), true, "Focus returns to the reminder opener");
+    }
     await page.getByRole("button", { name: "Open recap", exact: true }).waitFor();
     await page.waitForTimeout(150);
     assert.equal(await page.getByRole("button", { name: "Catch up...", exact: true }).count(), 0,

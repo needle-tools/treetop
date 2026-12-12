@@ -10,6 +10,7 @@
   export let dismissToast: (id: number) => void;
   export let focusReminder: (reminder: Reminder) => Promise<void>;
   let selected: Reminder | null = null;
+  let detailsDialog: HTMLDialogElement;
   let mounted = false;
   let requestSequence = 0;
   let error = "";
@@ -30,6 +31,10 @@
   function openDialog(node: HTMLDialogElement) {
     node.showModal();
     return { destroy: () => node.close() };
+  }
+  function goToTarget(reminder: Reminder): void {
+    detailsDialog.close();
+    void focusReminder(reminder).catch(reportError);
   }
   export async function refresh(): Promise<void> {
     const sequence = ++requestSequence;
@@ -66,16 +71,16 @@
 </script>
 
 {#if selected}
-  <dialog use:openDialog class="settings-dialog" aria-labelledby="reminder-heading" on:cancel={() => (selected = null)}>
-    <div class="settings-head"><h2 id="reminder-heading">{selected.title}</h2><button class="settings-close" on:click={() => (selected = null)} aria-label="Close reminder details">×</button></div>
+  <dialog bind:this={detailsDialog} use:openDialog class="settings-dialog" aria-labelledby="reminder-heading" on:close={() => (selected = null)}>
+    <div class="settings-head"><h2 id="reminder-heading">{selected.title}</h2><button class="settings-close" on:click={() => detailsDialog.close()} aria-label="Close reminder details">×</button></div>
     <div class="settings-body">
     <p class="settings-empty reminder-content">{selected.message}</p>
     {#if error}<p class="settings-empty" role="alert">{error}</p>{/if}
     {#if selected.details}<div class="settings-empty reminder-content">{selected.details}</div>{/if}
     <p class="muted small">Scheduled for {new Date(selected.dueAt).toLocaleString()}</p>
     <footer>
-      {#if selected.repoId || selected.sessionSource}<button on:click={() => { if (selected) void focusReminder(selected).catch(reportError); selected = null; }}>Go to {selected.sessionSource ? "session" : "project"}</button>{/if}
-      <button on:click={() => (selected = null)}>Close</button>
+      {#if selected.repoId || selected.sessionSource}<button on:click={() => selected && goToTarget(selected)}>Go to {selected.sessionSource ? "session" : "project"}</button>{/if}
+      <button on:click={() => detailsDialog.close()}>Close</button>
     </footer>
     </div>
   </dialog>
