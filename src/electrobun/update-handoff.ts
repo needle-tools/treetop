@@ -1,6 +1,11 @@
 import { readFile, writeFile, rename } from "node:fs/promises";
 import { join, win32, posix } from "node:path";
 import { createServer, createConnection } from "node:net";
+import { createHash } from "node:crypto";
+
+export function desktopInstancePort(installParent: string): number {
+  return 40000 + createHash("sha256").update(installParent.toLowerCase()).digest().readUInt16BE(0) % 20000;
+}
 
 /** The OS releases this endpoint on exit, including crashes. A second launch
  * asks the existing tray owner to reopen, before creating any native windows. */

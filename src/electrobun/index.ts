@@ -13,8 +13,7 @@
  */
 
 import { BrowserWindow, ApplicationMenu, Tray, Utils, BuildConfig } from "electrobun/bun";
-import { claimDesktopInstance, updateInstallParent, watchForUpdate } from "./update-handoff";
-import { createHash } from "node:crypto";
+import { claimDesktopInstance, desktopInstancePort, updateInstallParent, watchForUpdate } from "./update-handoff";
 import { PRODUCT_NAME } from "../../product";
 import { resolve, dirname, join } from "node:path";
 import {
@@ -147,8 +146,7 @@ const desktopStarted = new Promise<void>(resolve => { desktopReady = resolve; })
 // Stable per-user/per-installation loopback endpoint; dev launches stay separate.
 const desktopInstall = updateInstallParent(process.execPath, "ui");
 if (desktopInstall) {
-  const instancePort = 40000 + createHash("sha256").update(desktopInstall.toLowerCase()).digest().readUInt16BE(0) % 20000;
-  const instance = await phase("claimDesktopInstance", () => claimDesktopInstance(instancePort, async () => {
+  const instance = await phase("claimDesktopInstance", () => claimDesktopInstance(desktopInstancePort(desktopInstall), async () => {
     await desktopStarted;
     await openTreetopWindow();
   }));

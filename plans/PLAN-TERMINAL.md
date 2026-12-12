@@ -684,6 +684,10 @@ Stop all and quit/shutdown intentionally remain destructive stop operations. Age
 
 An app or CLI update can leave the broker's existing Codex app-server running. Visual conversations use that process's model catalog. Terminal launches use the installed CLI catalog. The visual picker reports models waiting for a background restart, and a turn with a stale selection is rejected before submission. A planned broker restart applies the CLI update without changing the saved thread IDs.
 
+`npm run build:launch` rebuilds the broker and helper binaries and preserves the live background process tree. Use `npm run build:launch -- --restart-background` when you intend to interrupt live work and restore recoverable sessions. The detached launcher waits for the rebuilt daemon and then requests a planned broker restart through it, so the daemon starts the newly built broker.
+
+On macOS, the window host can outlive its Launch Services registration and continue holding the single-instance endpoint. The relauncher asks the exact owner to quit, verifies its executable before any force quit, and waits for WebView readiness before recording a successful launch.
+
 Validation: planned restart/restore idempotency and empty-manifest broker regressions, canonical UI selection regressions, and headless browser tests for opt-in crash recovery versus once-only planned recovery. Native macOS runtime validation remains outstanding; the selection path is shared.
 
 Validation result: 136 routing/restore unit tests passed; two targeted broker restart tests passed (14 assertions), and the headless recovery-dialog test passed. The full broker suite passed 17/18; its existing concurrent-owner cleanup assertion also fails against an isolated copy of HEAD, confirming it is independent of this change. Modified Svelte components compile and daemon files parse. Recovery also overrides stale read-surface preferences for manifest-selected CLI sessions so migration cannot silently drop their terminal mode.

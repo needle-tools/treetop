@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { resolve } from "node:path";
-import { mkdtemp, writeFile, readFile, readdir, rm } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
+import { chmod, copyFile, mkdir, mkdtemp, writeFile, readFile, readdir, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { DAEMON_BUILD_EXTERNALS, NATIVE_BACKGROUND_COMPILE_ARGS, setWindowsGuiSubsystem } from "../../../scripts/build-native-options";
 import nativeConfig from "../../../electrobun.config";
@@ -67,6 +67,8 @@ import {
   DEFAULT_APP_BUNDLE_ID,
   DEFAULT_APP_NAME,
   defaultAppPathFor,
+  restartBackgroundAfterLaunch,
+  stopMacWindowHost,
 } from "../../../scripts/build-launch";
 import { electrobunCliPreparationFor } from "../../../scripts/patch-launcher";
 
@@ -147,6 +149,164 @@ test("build:launch defaults to the Treetop electrobun artifact names", () => {
   expect(defaultAppPathFor("linux", "x64")).toBe(
     resolve("build/stable-linux-x64/Treetop"),
   );
+});
+
+test.skipIf(process.platform !== "darwin")("relaunch stops an unregistered window host from the rebuilt bundle", async () => {
+  const directory = await mkdtemp(resolve(tmpdir(), "treetop-relaunch-"));
+  const executable = resolve(directory, "Treetop.app/Contents/MacOS/bun");
+  let host: ReturnType<typeof Bun.spawn> | undefined;
+  try {
+    await mkdir(dirname(executable), { recursive: true });
+    await copyFile(process.execPath, executable);
+    await chmod(executable, 0o755);
+    host = Bun.spawn([executable, "-e", `
+      const { createServer } = require("node:net");
+      process.on("SIGTERM", () => {});
+      const server = createServer();
+      server.listen(0, "127.0.0.1", () => console.log(server.address().port));
+    `], { stdout: "pipe" });
+    const port = await readHostPort(host.stdout as ReadableStream<Uint8Array>);
+    const resolvedExecutable = await realpath(executable);
+    await stopMacWindowHost(resolvedExecutable, port, 2000, () => {});
+    await host.exited;
+    expect(host.signalCode).toBe("SIGKILL");
+    expect(await stopMacWindowHost(resolvedExecutable, port, 2000, () => {})).toBeUndefined();
+  } finally {
+    if (host?.exitCode === null && host.signalCode === null) {
+      host.kill("SIGKILL");
+      await host.exited;
+    }
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+async function readHostPort(stdout: ReadableStream<Uint8Array>): Promise<number> {
+  const reader = stdout.getReader();
+  try {
+    let output = "";
+    while (!output.includes("\n")) {
+      const { value, done } = await reader.read();
+      if (done) throw new Error("Window host exited without listening");
+      output += new TextDecoder().decode(value);
+    }
+    return Number(output.trim());
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+test.skipIf(process.platform !== "darwin")("relaunch leaves a listener from a different installation alone", async () => {
+  const otherHost = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("alive") });
+  try {
+    await expect(stopMacWindowHost("/other/Treetop.app/Contents/MacOS/bun", otherHost.port, 500, () => {}))
+      .rejects.toThrow("unverified");
+    expect(await (await fetch(otherHost.url)).text()).toBe("alive");
+  } finally {
+    otherHost.stop(true);
+  }
+});
+
+for (const signalsReady of [false, true]) {
+  test.skipIf(process.platform !== "darwin")(`relaunch records the WebView outcome when open succeeds, signalsReady=${signalsReady}`, async () => {
+    const directory = await mkdtemp(resolve(tmpdir(), "treetop-launch-receipt-"));
+    const app = resolve(directory, "Treetop.app");
+    const logPath = resolve(directory, "relaunch.log");
+    const requests: string[] = [];
+    const daemon = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      fetch(request) {
+        requests.push(request.method + " " + new URL(request.url).pathname);
+        queueMicrotask(() => daemon.stop());
+        return Response.json({ ok: true });
+      },
+    });
+    try {
+      await mkdir(app);
+      await writeFile(resolve(directory, "open"), signalsReady
+        ? '#!/bin/sh\n[ "$2" = "--env" ] || exit 1\nprintf \'{"pid":%s}\\n\' "$$" > "${3#TREETOP_INSTALLER_READY=}"\n'
+        : "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      const relauncher = Bun.spawn([process.execPath, "--eval", `
+        import { runScheduledRelaunch } from ${JSON.stringify(resolve(import.meta.dir, "../../../scripts/build-launch.ts"))};
+        await runScheduledRelaunch();
+      `], {
+        env: {
+          ...process.env,
+          PATH: directory,
+          SUPERGIT_APP_PATH: app,
+          SUPERGIT_PORT: String(daemon.port),
+          SUPERGIT_RELAUNCH_DELAY_MS: "0",
+          SUPERGIT_RELAUNCH_WAIT_MS: "500",
+          SUPERGIT_RELAUNCH_LOG: logPath,
+          SUPERGIT_RELAUNCH_EXPECTED_BUILD_TIME: "",
+        },
+      });
+      expect(await relauncher.exited).toBe(signalsReady ? 0 : 1);
+      const log = await readFile(logPath, "utf8");
+      expect(log).toContain("open exited with code 0");
+      expect(log.includes("app relaunched with existing background processes preserved")).toBe(signalsReady);
+      expect(log.includes("Treetop did not signal WebView readiness")).toBe(!signalsReady);
+      expect(requests).toEqual(["POST /api/shutdown"]);
+    } finally {
+      daemon.stop(true);
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+}
+
+test("full relaunch restarts the background broker through the new daemon", async () => {
+  const requests: string[] = [];
+  let healthReads = 0;
+  const daemon = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch(request) {
+      const path = new URL(request.url).pathname;
+      requests.push(`${request.method} ${path}`);
+      if (path === "/api/health") {
+        return Response.json({ buildTime: ++healthReads === 1 ? "old" : "new" });
+      }
+      if (path === "/api/background/status") {
+        return Response.json({ enabled: true, connected: true, pid: 101 });
+      }
+      if (path === "/api/background/restart" && request.method === "POST") {
+        return Response.json({ enabled: true, connected: true, pid: 102 });
+      }
+      return new Response(null, { status: 404 });
+    },
+  });
+  try {
+    await expect(restartBackgroundAfterLaunch(daemon.url, "new", 2000)).resolves.toBe(102);
+    expect(requests).toEqual([
+      "GET /api/health",
+      "GET /api/health",
+      "GET /api/background/status",
+      "POST /api/background/restart",
+    ]);
+  } finally { daemon.stop(true); }
+});
+
+test("full relaunch stops on a stale daemon or an unconfirmed broker replacement", async () => {
+  let buildTime = "old";
+  let restartRequests = 0;
+  const daemon = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch(request) {
+      switch (new URL(request.url).pathname) {
+        case "/api/health": return Response.json({ buildTime });
+        case "/api/background/status": return Response.json({ enabled: true, connected: true, pid: 101 });
+        case "/api/background/restart":
+          restartRequests++;
+          return Response.json({ enabled: true, connected: true, pid: 101 });
+        default: return new Response(null, { status: 404 });
+      }
+    },
+  });
+  try {
+    await expect(restartBackgroundAfterLaunch(daemon.url, "new", 50)).rejects.toThrow("rebuilt daemon");
+    expect(restartRequests).toBe(0);
+    buildTime = "new";
+    await expect(restartBackgroundAfterLaunch(daemon.url, "new", 2000)).rejects.toThrow("replacement broker");
+    expect(restartRequests).toBe(1);
+  } finally { daemon.stop(true); }
 });
 
 test("build preparation re-signs the cached Electrobun CLI on macOS", () => {
