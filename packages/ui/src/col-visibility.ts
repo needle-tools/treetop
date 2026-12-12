@@ -108,3 +108,23 @@ export function colVisibility(node: HTMLElement) {
     },
   };
 }
+
+// Use the browser's real intersection (including scrollport clipping) for
+// small visual effects. Share the observer across all dock rows and glyphs.
+const viewportListeners = new WeakMap<Element, (visible: boolean) => void>();
+let viewportObserver: IntersectionObserver | undefined;
+
+export function observeViewportIntersection(node: Element, listener: (visible: boolean) => void) {
+  if (typeof IntersectionObserver === "undefined") return () => {};
+  const observer = viewportObserver ??= new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      viewportListeners.get(entry.target)?.(entry.isIntersecting);
+    }
+  });
+  viewportListeners.set(node, listener);
+  observer.observe(node);
+  return () => {
+    viewportListeners.delete(node);
+    observer.unobserve(node);
+  };
+}

@@ -3220,6 +3220,87 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
     }
   }, 30_000);
 
+  for (const terminalType of ["claude", "new-claude"]) {
+    test(`returning to a ${terminalType === "claude" ? "resumed" : "new"} Claude terminal preserves its screen and socket`, async () => {
+      const page = await browser.newPage({ viewport: { width: 900, height: 680 } });
+      const sockets: WebSocketRoute[] = [];
+      try {
+        await page.addInitScript(() => {
+          const getContext = HTMLCanvasElement.prototype.getContext;
+          HTMLCanvasElement.prototype.getContext = function (mode: string, ...options: unknown[]) {
+            if (mode === "webgl2" || mode === "webgl") return null;
+            return Reflect.apply(getContext, this, [mode, ...options]);
+          } as typeof getContext;
+        });
+        await page.routeWebSocket("**/api/terminals/test-terminal/io", socket => {
+          sockets.push(socket);
+          if (sockets.length === 1) socket.send(Buffer.from("Original terminal line\r\n"));
+        });
+        await page.goto(`${origin}/test/browser/session-view-lifecycle.html?terminal=${terminalType}&recovery&lanes`);
+        const terminal = page.locator(".xterm");
+        await terminal.getByText("Original terminal line", { exact: false }).first().waitFor({ timeout: 5000 });
+        const originalHost = await terminal.elementHandle();
+        const visibility: boolean[] = [];
+        sockets[0]!.onMessage(message => {
+          if (typeof message !== "string") return;
+          const frame = JSON.parse(message);
+          if (frame.type === "visibility") visibility.push(frame.visible);
+        });
+        await page.getByRole("button", { name: "Neighbor lane" }).click();
+        await waitForCondition(async () => await page.locator(".sessions-strip").evaluate(el => el.scrollLeft > 800), "Terminal did not leave the viewport");
+        await waitForCondition(async () => visibility.includes(false) || sockets.length > 1, "The terminal never transitioned offscreen");
+        assert.equal(sockets.length, 1, "A visibility change replaced the terminal subscriber");
+        sockets[0]!.send(Buffer.from("Output while offscreen\r\n"));
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        assert.equal(await terminal.getByText("Output while offscreen", { exact: false }).count(), 0);
+        await page.getByRole("button", { name: "Session lane" }).click();
+        await terminal.getByText("Output while offscreen", { exact: false }).first().waitFor({ timeout: 5000 });
+        assert.equal(await terminal.evaluate((el, original) => el === original, originalHost), true);
+        assert.equal(await terminal.getByText("Original terminal line", { exact: false }).first().isVisible(), true);
+        assert.equal(sockets.length, 1, "Reveal replayed the terminal over a new connection");
+      } finally { await page.close(); }
+    }, 30000);
+  }
+
+  test("a long dock keeps the same scroll range and animates the rows in view", async () => {
+    const page = await browser.newPage({ viewport: { width: 900, height: 440 } });
+    try {
+      await page.goto(`${origin}/test/browser/session-view-lifecycle.html?dock-probe`);
+      const dock = page.locator(".dock-scroll");
+      const read = () => dock.evaluate(el => {
+        const box = el.getBoundingClientRect();
+        const rows = Array.from(el.querySelectorAll(".dock-dot.agent-shell"));
+        const animated = (row: Element) => getComputedStyle(row.querySelector(".dock-dot-inner")!).animationName !== "none";
+        const glyphs = Array.from(el.querySelectorAll(".dirty-glyph"));
+        const visible = (row: Element) => {
+          const rect = row.getBoundingClientRect();
+          return rect.bottom > box.top && rect.top < box.bottom;
+        };
+        return {
+          rows: rows.length, height: el.scrollHeight,
+          visibleAnimated: rows.filter(row => visible(row) && animated(row)).length,
+          offscreenAnimated: rows.filter(row => !visible(row) && animated(row)).length,
+          visibleWaves: glyphs.filter(glyph => visible(glyph) && glyph.querySelector("animate")).length,
+          offscreenWaves: glyphs.filter(glyph => !visible(glyph) && glyph.querySelector("animate")).length,
+          lastAnimated: animated(rows.at(-1)!),
+        };
+      });
+      await dock.locator(".agent-shell").last().waitFor({ state: "attached" });
+      await waitForCondition(async () => {
+        const before = await read();
+        return before.visibleAnimated > 0 && before.visibleWaves > 0 &&
+          before.offscreenAnimated === 0 && before.offscreenWaves === 0 && !before.lastAnimated;
+      }, "Clipped dock rows continue animating, or visible activity disappeared");
+      const initial = await read();
+      await dock.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      await waitForCondition(async () => (await read()).lastAnimated, "The last row did not resume its activity animation on reveal");
+      const scrolled = await read();
+      assert.equal(scrolled.height, initial.height);
+      assert.equal(scrolled.rows, 60);
+      assert(scrolled.visibleWaves > 0);
+    } finally { await page.close(); }
+  }, 30000);
+
   test("a terminal shown visually stays attached; failed Stop preserves it and successful Stop clears it", async () => {
     terminalStopCalls = 0;
     terminalStopStatus = 502;

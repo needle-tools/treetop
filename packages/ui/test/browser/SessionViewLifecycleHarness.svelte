@@ -1,6 +1,7 @@
 <script lang="ts">
   import SessionView from "../../src/SessionView.svelte";
   import NewSessionCol from "../../src/NewSessionCol.svelte";
+  import SessionDock from "../../src/SessionDock.svelte";
   import Diff from "../../src/Diff.svelte";
   import { createCodexTranscriptNormalizer } from "@treetop/nicifier";
   import { cmdForOpenSession, codexAppSource } from "../../src/storage";
@@ -10,10 +11,21 @@
   const cwd = "/tmp/treetop-session-lifecycle";
   let working = false;
   let stopped = false;
-  const terminal = new URLSearchParams(location.search).has("terminal");
-  const shellTerminal = new URLSearchParams(location.search).get("terminal") === "new-shell";
+  const terminalType = new URLSearchParams(location.search).get("terminal");
+  const terminal = terminalType !== null;
+  const shellTerminal = terminalType === "new-shell";
+  const claudeTerminal = terminalType === "claude" || terminalType === "new-claude";
+  const dockProbe = new URLSearchParams(location.search).has("dock-probe");
   const offscreenTerminal = new URLSearchParams(location.search).has("offscreen-terminal");
-  const newTerminal = shellTerminal || new URLSearchParams(location.search).get("terminal") === "new";
+  const newTerminal = shellTerminal || terminalType === "new" || terminalType === "new-claude";
+  const probeDockEntries = dockProbe ? Array.from({ length: 60 }, (_, i) => ({
+    source: `dock-shell-${i}`, wtPath: cwd, rowKey: cwd, repoId: `${i}`,
+    agent: "shell" as const, repoName: `Repo ${i}`, title: `Shell ${i}`,
+    working: false, awaiting: false, exited: false, terminalActive: false,
+  })) : [];
+  const probeDockStatuses = probeDockEntries.map(({ repoId, repoName }) => ({
+    repoId, repoName, ahead: 0, behind: 0, staged: 0, unstaged: 1, untracked: 0,
+  }));
   const diffProbe = new URLSearchParams(location.search).has("diff-probe");
   const toolPercentProbe = new URLSearchParams(location.search).has("tool-percent-transcript");
   let settingsGeneration = 0;
@@ -33,7 +45,7 @@
     "@@ -1,2 +1,3 @@", "-short old line", `-${"old_variable\t値 ".repeat(50)}`,
     "+short new line", `+${"new_variable\t値 ".repeat(60)}`, " unchanged context",
   ].join("\n");
-  let attachTermId: string | undefined = offscreenTerminal || (terminal && !newTerminal && new URLSearchParams(location.search).get("terminal") !== "spawn") ? "test-terminal" : undefined;
+  let attachTermId: string | undefined = offscreenTerminal || claudeTerminal || (terminal && !newTerminal && terminalType !== "spawn") ? "test-terminal" : undefined;
   let awaitingInput = false;
   let openedSubagentId = "";
   const lanes = new URLSearchParams(location.search).has("lanes");
@@ -48,6 +60,10 @@
     ? { sourceKind: "app-server", subagent: { id: threadId, action: "spawn", status: "running", nickname: "renderer_review", task: "Inspect **the entire renderer**.\n\nPreserve scrolling and subscriptions.", model: "gpt-6-astra", effort: "high" } }
     : undefined;
 </script>
+
+{#if dockProbe}
+  <SessionDock entries={probeDockEntries} dockRepoStatuses={probeDockStatuses} />
+{/if}
 
 {#if toolPercentProbe}
   <aside class="tool-percent-transcript-probe" style="position:fixed;inset:0 auto auto 0;width:760px;height:560px;z-index:999999">
@@ -76,14 +92,14 @@
     {#if newTerminal}
       {#key settingsGeneration}
         <NewSessionCol
-          agent={shellTerminal ? "shell" : "codex"}
-          source="__new__:codex:lifecycle"
+          agent={shellTerminal ? "shell" : claudeTerminal ? "claude" : "codex"}
+          source={claudeTerminal ? "__new__:claude:lifecycle" : "__new__:codex:lifecycle"}
           wtPath={cwd}
           {cwd}
           procName="test-settings-terminal"
           ownerId={threadId}
           resumeSessionId={threadId}
-          cmd={shellTerminal ? ["sh"] : cmdForOpenSession({
+          cmd={shellTerminal ? ["sh"] : claudeTerminal ? ["claude"] : cmdForOpenSession({
             agent: "codex",
             resumeSessionId: threadId,
             codexResumeModel: selectedModel,
@@ -102,8 +118,8 @@
       {/key}
     {:else}
       <SessionView
-        agent="codex"
-        source={codexAppSource(threadId)}
+        agent={claudeTerminal ? "claude" : "codex"}
+        source={claudeTerminal ? "/test-claude-session.jsonl" : codexAppSource(threadId)}
         resumeSessionId={threadId}
         wtPath={cwd}
         visualAppEnabled={true}

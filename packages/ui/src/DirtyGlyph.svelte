@@ -28,8 +28,11 @@
    */
   import { onMount } from "svelte";
   import { GIT_DIRTY } from "./icons";
+  import { observeViewportIntersection } from "./col-visibility";
 
   let reduceMotion = false;
+  let visible = true;
+  let glyph: SVGSVGElement;
   let mq: MediaQueryList | null = null;
   const onChange = () => {
     reduceMotion = mq?.matches ?? false;
@@ -38,13 +41,17 @@
     mq = window.matchMedia("(prefers-reduced-motion: reduce)");
     reduceMotion = mq.matches;
     mq.addEventListener("change", onChange);
-    return () => mq?.removeEventListener("change", onChange);
+    const stopObserving = observeViewportIntersection(glyph, value => { visible = value; });
+    return () => {
+      stopObserving();
+      mq?.removeEventListener("change", onChange);
+    };
   });
 </script>
 
-<svg class="dirty-glyph" viewBox="0 0 12 12" aria-hidden="true"
+<svg bind:this={glyph} class="dirty-glyph" viewBox="0 0 12 12" aria-hidden="true"
   ><path d={GIT_DIRTY}
-    >{#if !reduceMotion}<animate
+    >{#if visible && !reduceMotion}<animate
         attributeName="d"
         dur="3s"
         repeatCount="indefinite"

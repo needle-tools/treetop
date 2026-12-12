@@ -81,6 +81,7 @@
 
 <script lang="ts">
   import { terminalProgramStatusLabel } from "./display-helpers";
+  import { observeViewportIntersection } from "./col-visibility";
   /**
    * Persistent bottom strip of dots, one per currently-open session.
    * Acts as a "where did I leave off?" launcher across the dashboard.
@@ -532,6 +533,12 @@
   let previewEl: HTMLElement | null = null;
   let previewResizeObs: ResizeObserver | null = null;
   let dockResizeObs: ResizeObserver | null = null;
+  function dockRowVisibility(node: HTMLElement) {
+    const destroy = observeViewportIntersection(node, visible => {
+      node.toggleAttribute("data-dock-row-offscreen", !visible);
+    });
+    return { destroy };
+  }
   /** Extra vertical nudge (px) layered on the dock's translateY(-50%)
    *  so the centre toggle — not the column's midpoint — sits on the
    *  viewport centre. See `dockToggleOffset`. */
@@ -887,6 +894,7 @@
           {@const dirtyCount = rs ? dockDirtyOf(rs) : 0}
           <span
             class="dock-dot dock-repo-arrow"
+            use:dockRowVisibility
             style:--arrow-color={brightenIfDark(rs?.repoColor)}
             on:mouseenter={(ev) => onArrowEnter(ev, rs?.repoId ?? e.repoId)}
             on:click={() =>
@@ -922,6 +930,7 @@
         <button
           type="button"
           class="dock-dot agent-{e.agent}"
+          use:dockRowVisibility
           class:dot-working={e.working && !e.awaiting}
           class:dot-awaiting={e.awaiting}
           class:dot-awaiting-urgent={e.awaiting &&
@@ -1120,6 +1129,7 @@
           {@const dirtyCount = rs ? dockDirtyOf(rs) : 0}
           <span
             class="dock-dot dock-repo-arrow"
+            use:dockRowVisibility
             style:--arrow-color={brightenIfDark(rs?.repoColor)}
             on:mouseenter={(ev) => onArrowEnter(ev, rs?.repoId ?? e.repoId)}
             on:click={() =>
@@ -1155,6 +1165,7 @@
         <button
           type="button"
           class="dock-dot agent-{e.agent}"
+          use:dockRowVisibility
           class:dot-working={e.working && !e.awaiting}
           class:dot-awaiting={e.awaiting}
           class:dot-awaiting-urgent={e.awaiting &&
@@ -1324,6 +1335,7 @@
         {@const dirtyCount = dockDirtyOf(rs)}
         <span
           class="dock-dot dock-repo-arrow dock-repo-arrow-orphan"
+          use:dockRowVisibility
           style:--arrow-color={brightenIfDark(rs.repoColor)}
           on:mouseenter={(ev) => onArrowEnter(ev, rs.repoId)}
           on:click={() => dispatch("scrollToRepo", { repoId: rs.repoId })}
@@ -1396,6 +1408,14 @@
 {/if}
 
 <style>
+  /* Fully clipped rows keep their geometry and state. Remove animation
+     layers while they sit outside the dock scrollport. */
+  .dock-scroll :global([data-dock-row-offscreen] *),
+  .dock-scroll :global([data-dock-row-offscreen] *::before),
+  .dock-scroll :global([data-dock-row-offscreen] *::after) {
+    animation: none !important;
+  }
+
   /* On narrow viewports the dock would eat into the (already cramped)
      dashboard. Hide it entirely below 800px — the user can still
      reach sessions via the in-row pickers. */

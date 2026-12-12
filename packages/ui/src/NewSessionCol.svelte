@@ -427,7 +427,7 @@
       hasCwd: !!cwd,
       nearViewport,
       spawnReady,
-      alreadyMounted: agent === "codex" && mountedTerminalSource === source,
+      alreadyMounted: (agent === "codex" || agent === "claude") && mountedTerminalSource === source,
       outputShared: terminalSharingEnabled && mountedTerminalSource === source,
     });
     mountedTerminalSource = terminalMounted ? source : undefined;

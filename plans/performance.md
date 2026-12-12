@@ -3079,6 +3079,21 @@ Live read-only diagnostics showed 230-380 KB queued in needle-cloud/needle-web-e
 
 Typing fix validation follow-up: the persistent browser regression now passes with real xterm and a 1.5-second deadline for a typed echo to reach onRender behind 400 transport packets at simulated low FPS. All 72 queue/hold/focus/reconnect/mount unit checks pass. The existing source-fixture mount test required CRLF normalization on Windows; its assertions were not changed. User requested installer build and installation after validation.
 
+### WebKit dock animation and terminal replay on reveal
+
+The dock scrollport can clip a row while its CSS and SVG animation
+timelines keep running. A shared viewport observer removes those
+animations from clipped rows while retaining their controls and
+geometry. A 60-row WebKit fixture kept all 60 rows at the same
+scroll height and reduced running rotations and waves from 60 each
+to eight each. The fixture verifies that motion returns on reveal.
+
+An opened Claude terminal retains its parser, scrollback and socket
+while its column is out of view, following the existing Codex policy.
+Unopened terminals still wait for their lane. Hidden output stays
+buffered and WebGL slots remain visibility-managed. Browser checks
+cover both resumed and newly opened Claude terminals across reveal.
+
 ### Transcript work summaries reuse completed result metadata
 
 Live deltas rebuild the active work projection and its clock refreshes time

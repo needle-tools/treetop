@@ -1168,9 +1168,8 @@
     terminalHold.refresh();
   }
 
-  // A raw-byte replay is not a scrollback snapshot: idle Codex repaints can
-  // consume its entire window. Keep the opened xterm; TerminalView already
-  // gates hidden painting and releases its WebGL slot when offscreen.
+  // Keep the opened conversation terminal's parser and scrollback across
+  // reveals. TerminalView buffers hidden output and releases its WebGL slot.
   let terminalMounted = false;
   let mountedTerminalSource: string | undefined;
   $: {
@@ -1181,7 +1180,7 @@
       nearViewport: columnNearViewport,
       spawnReady,
       dormant,
-      alreadyMounted: agent === "codex" && mountedTerminalSource === source,
+      alreadyMounted: (agent === "codex" || agent === "claude") && mountedTerminalSource === source,
       outputShared: terminalSharingEnabled && mountedTerminalSource === source,
     });
     mountedTerminalSource = terminalMounted ? source : undefined;
