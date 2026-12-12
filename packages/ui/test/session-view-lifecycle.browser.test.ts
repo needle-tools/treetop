@@ -979,13 +979,23 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
         });
       } });
       const hidden = await currentPage.addStyleTag({ content: ".work-tool-summary-media-strip img { transform:translateX(-10000px) }" });
+      const viewport = (await currentPage.locator(".messages").boundingBox())!;
+      await currentPage.mouse.move(viewport.x + 4, viewport.y + 4);
+      await currentPage.mouse.wheel(0, -100);
+      await waitForCondition(async () => await currentPage!.locator(".session-tail-follow").getAttribute("aria-label") === "Jump to latest transcript message", "Reader scroll did not pause the live tail");
       const round = currentPage.locator(".work-foldout").last();
-      if (!await round.evaluate(el => (el as HTMLDetailsElement).open)) await round.locator(":scope > summary").click({ position: { x: 4, y: 4 } });
+      if (!await round.evaluate(el => (el as HTMLDetailsElement).open)) {
+        await round.locator(":scope > summary").focus();
+        await currentPage.keyboard.press("Enter");
+      }
       const steps = round.locator(".work-detail-toggle");
       if (!(await steps.innerText()).includes("Showing")) await steps.click();
       await round.locator(".work-action-group").first().waitFor();
       for (const group of await round.locator(".work-action-group").all()) {
-        if (!await group.evaluate(el => (el as HTMLDetailsElement).open)) await group.locator(":scope > summary").click({ position: { x: 4, y: 4 } });
+        if (!await group.evaluate(el => (el as HTMLDetailsElement).open)) {
+          await group.locator(":scope > summary").focus();
+          await currentPage.keyboard.press("Enter");
+        }
         await group.locator(":scope > .work-action-group-entries").waitFor();
       }
       const thumbnail = round.locator('[data-visual-scroll-anchor*="observed-image"] > summary img');
@@ -1038,13 +1048,20 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
         await page.route("**/api/session/media?**", route => route.fulfill({ contentType: "image/svg+xml", body: svg("purple") }));
       } });
       await currentPage.getByText("Images captured.", { exact: true }).waitFor({ timeout: 5000 });
+      const viewport = (await currentPage.locator(".messages").boundingBox())!;
+      await currentPage.mouse.move(viewport.x + 4, viewport.y + 4);
+      await currentPage.mouse.wheel(0, -100);
+      await waitForCondition(async () => await currentPage!.locator(".session-tail-follow").getAttribute("aria-label") === "Jump to latest transcript message", "Reader scroll did not pause the live tail");
       const round = currentPage.locator(".work-foldout").last();
       if (!await round.evaluate(el => (el as HTMLDetailsElement).open)) await round.locator(":scope > summary").press("Enter");
       const steps = round.locator(".work-detail-toggle");
       if (!(await steps.innerText()).includes("Showing")) await steps.click();
       await round.locator(".work-action-group").first().waitFor();
       for (const group of await round.locator(".work-action-group").all()) {
-        if (!await group.evaluate(el => (el as HTMLDetailsElement).open)) await group.locator(":scope > summary").press("Enter");
+        if (!await group.evaluate(el => (el as HTMLDetailsElement).open)) {
+          await group.locator(":scope > summary").focus();
+          await currentPage.keyboard.press("Enter");
+        }
         await group.locator(":scope > .work-action-group-entries").waitFor();
       }
       const thumbnails = round.locator('[data-visual-scroll-anchor*="source-images"] > summary img');
@@ -1122,6 +1139,75 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       await page?.close();
     }
   }, 30000);
+
+  for (const delivery of ["history", "live"] as const) {
+    test(`shows ${delivery} Markdown images from the session filesystem`, async () => {
+      const localImages = [
+        { alt: "Absolute image", href: "/tmp/collection.jpg", path: "/tmp/collection.jpg" },
+        { alt: "Relative image", href: "./results/second%20%23.png", path: "/tmp/treetop-session-lifecycle/results/second #.png" },
+        { alt: "File URL image", href: "file:///tmp/third%20image.png", path: "/tmp/third image.png" },
+        { alt: "Stored image", href: "/api/image?path=%2Ftmp%2Fstored.png", path: "/tmp/stored.png" },
+      ];
+      const webUrl = "https://example.test/cover.svg";
+      const missingPath = "/tmp/missing.jpg";
+      const item = {
+        id: "markdown-images",
+        type: "agentMessage",
+        text: [
+          "Here are the image results.",
+          ...localImages.map(({ alt, href }) => `![${alt}](${href})`),
+          `![Web image](${webUrl})`,
+          "![Missing example][missing]",
+          "`![Literal Markdown](/tmp/example.jpg)`",
+          `[missing]: ${missingPath}`,
+        ].join("\n\n"),
+      };
+      const image = { contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="48"/>' };
+      let page: Page | undefined;
+      try {
+        usageHistoryItems = delivery === "history" ? [item] : [];
+        page = await openHarness({ setup: async page => {
+          await page.route(webUrl, route => route.fulfill(image));
+          await page.route("**/api/image?**", route => {
+            const path = new URL(route.request().url()).searchParams.get("path");
+            return route.fulfill(localImages.some(candidate => candidate.path === path) ? image : { status: 404 });
+          });
+        } });
+        const event = { kind: "notification", threadId, turnId: latestTurnId, receivedAt: new Date().toISOString() };
+        if (delivery === "live") {
+          emitCodexEvents([
+            { ...event, method: "turn/started", params: { turn: { id: latestTurnId } } },
+            { ...event, method: "item/started", params: { item: { ...item, text: "" } } },
+            { ...event, method: "item/agentMessage/delta", params: { itemId: item.id, delta: item.text } },
+          ]);
+        }
+        const reply = page.locator(".md").filter({ hasText: "Here are the image results." });
+        for (const { alt, path } of localImages) {
+          const img = reply.getByRole("img", { name: alt, exact: true });
+          const src = new URL((await img.getAttribute("src"))!, origin);
+          assert.equal(src.pathname, "/api/image", `${alt} should load through the daemon`);
+          assert.equal(src.searchParams.get("path"), path);
+          await waitForCondition(async () => await img.evaluate(el => (el as HTMLImageElement).naturalWidth === 64), `${alt} did not decode`);
+        }
+        const external = reply.getByRole("img", { name: "Web image", exact: true });
+        assert.equal(await external.getAttribute("src"), webUrl);
+        await waitForCondition(async () => await external.evaluate(el => (el as HTMLImageElement).naturalWidth === 64), "Web image did not decode");
+        await reply.getByText("Image unavailable · Missing example", { exact: true }).waitFor();
+        await reply.getByText("![Literal Markdown](/tmp/example.jpg)", { exact: true }).waitFor();
+        if (delivery === "live") {
+          emitCodexEvents([{ ...event, method: "item/completed", params: { item: {
+            ...item, text: `${item.text}\n\nImage results complete.`,
+          } } }]);
+          await reply.getByText("Image results complete.", { exact: true }).waitFor();
+          await reply.getByText("Image unavailable · Missing example", { exact: true }).waitFor();
+          assert.equal(await reply.getByText("Image unavailable · Missing example", { exact: true }).count(), 1);
+        }
+      } finally {
+        usageHistoryItems = [];
+        await page?.close();
+      }
+    }, 30000);
+  }
 
   test("loads a fetch thumbnail when the live command finishes writing it", async () => {
     let saved = false;

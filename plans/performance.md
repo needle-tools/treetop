@@ -235,6 +235,11 @@ for relative destinations. A failed standalone download does not suggest
 a preview from a previous file at the same path. Unavailable files show
 the same status in the transcript and in the image viewer.
 
+Markdown image destinations resolve against the session directory and use
+the owning daemon's image endpoint. The transcript's Markdown cache includes
+the directory and daemon, and token traversal runs only for text with image
+syntax. Missing local images show an inline status with their description.
+
 An explicit tail-follow request is sticky until its scheduled correction runs.
 Sending an app-server message first forces follow, then the optimistic user row
 changes the reactive tail key; that second update must coalesce with, not erase,

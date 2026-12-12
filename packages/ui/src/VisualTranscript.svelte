@@ -12,7 +12,10 @@
   import { scale } from "svelte/transition";
   import DOMPurify from "dompurify";
   import { apiUrl } from "./api";
-  import { isLocalFileMarkdownHref } from "./open-url";
+  import {
+    isLocalFileMarkdownHref,
+    resolveLocalFileMarkdownHref,
+  } from "./open-url";
   import ChangedFilesTooltipBody from "./ChangedFilesTooltipBody.svelte";
   import Diff from "./Diff.svelte";
   import DiffLoader from "./DiffLoader.svelte";
@@ -589,9 +592,12 @@
       .replace(/>/g, "&gt;");
   }
 
-  function md(text: string | undefined): string {
+  const DAEMON_IMAGE_URL =
+    /^\/api\/(?:daemons\/[^/?#]+\/)?(?:image|session\/media|attachment)(?:[?#]|$)/;
+
+  function md(text: string | undefined, cwd: string, daemonId?: string): string {
     if (!text) return "";
-    const cacheKey = `${daemonId ?? ""}\u0000${text}`;
+    const cacheKey = `${daemonId ?? ""}\u0000${cwd}\u0000${text}`;
     const cached = markdownCache.get(cacheKey);
     if (cached !== undefined) return cached;
     const processed = text.replace(
@@ -605,7 +611,21 @@
       },
     );
     const html = DOMPurify.sanitize(
-      marked.parse(processed, { async: false }) as string,
+      marked.parse(processed, {
+        async: false,
+        walkTokens: processed.includes("![")
+          ? (token) => {
+              if (token.type !== "image" || DAEMON_IMAGE_URL.test(token.href)) return;
+              const path = resolveLocalFileMarkdownHref(token.href, cwd);
+              if (path) {
+                token.href = apiUrl(
+                  `/api/image?path=${encodeURIComponent(path)}`,
+                  daemonId,
+                );
+              }
+            }
+          : undefined,
+      }),
       { ADD_ATTR: ["data-supergit-file-href", "data-supergit-file-path", "data-supergit-file-range"] },
     );
     markdownCache.set(cacheKey, html);
@@ -614,6 +634,19 @@
       if (first !== undefined) markdownCache.delete(first);
     }
     return html;
+  }
+
+  function showMarkdownImageError(event: Event): void {
+    const image = event.target;
+    if (!(image instanceof HTMLImageElement)) return;
+    const markdown = image.closest(".md");
+    // Keep the root nodes owned by {@html} intact, including bare HTML images.
+    if (!markdown || image.parentElement === markdown ||
+        !DAEMON_IMAGE_URL.test(image.getAttribute("src") ?? "")) return;
+    const label = image.ownerDocument.createElement("span");
+    label.className = "markdown-image-unavailable";
+    label.textContent = image.alt ? `Image unavailable · ${image.alt}` : "Image unavailable";
+    image.replaceWith(label);
   }
 
   let mermaidLoader:
@@ -2302,7 +2335,7 @@
           class="md"
           data-supergit-markdown-source={meta.task}
           use:mermaidDiagrams={meta.task}
-        >{@html md(meta.task)}</div>
+        >{@html md(meta.task, sessionCwd, daemonId)}</div>
       </div>
     {:else if meta.taskEncrypted}
       <div class="subagent-detail-section muted">Task text is encrypted in this recording.</div>
@@ -2314,7 +2347,7 @@
           class="md"
           data-supergit-markdown-source={meta.result}
           use:mermaidDiagrams={meta.result}
-        >{@html md(meta.result)}</div>
+        >{@html md(meta.result, sessionCwd, daemonId)}</div>
       </div>
     {/if}
   </div>
@@ -2741,7 +2774,7 @@
           data-supergit-markdown-source={displayText}
           use:mermaidDiagrams={displayText}
         >
-          {@html md(displayText)}
+          {@html md(displayText, sessionCwd, daemonId)}
         </div>
       {/if}
     {:else if b.type === "thinking"}
@@ -2758,7 +2791,7 @@
               data-supergit-markdown-source={thought.body}
               use:mermaidDiagrams={thought.body}
             >
-              {@html md(thought.body)}
+              {@html md(thought.body, sessionCwd, daemonId)}
             </div>
           {/if}
         </div>
@@ -2788,7 +2821,7 @@
               data-supergit-markdown-source={subagentPreview(subagent)}
               use:mermaidDiagrams={subagentPreview(subagent)}
             >
-              {@html md(subagentPreview(subagent))}
+              {@html md(subagentPreview(subagent), sessionCwd, daemonId)}
             </div>
           {/if}
         </div>
@@ -2971,7 +3004,7 @@
           data-supergit-markdown-source={b.text}
           use:mermaidDiagrams={b.text}
         >
-          {@html md(b.text)}
+          {@html md(b.text, sessionCwd, daemonId)}
         </div>
       {/if}
     {:else if b.type === "thinking"}
@@ -2985,7 +3018,7 @@
               data-supergit-markdown-source={thought.body}
               use:mermaidDiagrams={thought.body}
             >
-              {@html md(thought.body)}
+              {@html md(thought.body, sessionCwd, daemonId)}
             </div>
           {/if}
         </div>
@@ -3020,7 +3053,7 @@
               data-supergit-markdown-source={subagentPreview(subagent)}
               use:mermaidDiagrams={subagentPreview(subagent)}
             >
-              {@html md(subagentPreview(subagent))}
+              {@html md(subagentPreview(subagent), sessionCwd, daemonId)}
             </div>
           {/if}
         </div>
@@ -3760,6 +3793,7 @@
   on:pointerup={onMessagesPointerUp}
   on:pointercancel={onMessagesPointerUp}
   on:scroll={onMessagesScroll}
+  on:error|capture={showMarkdownImageError}
   use:markdownCopy
   data-supergit-session-cwd={sessionCwd}
   data-supergit-daemon-id={daemonId}
@@ -5957,6 +5991,10 @@
     margin: 0.4em 0;
     font-size: 0.78em;
     color: var(--text-muted);
+  }
+  .md :global(.markdown-image-unavailable) {
+    color: var(--text-muted);
+    font-size: 0.78em;
   }
   .md :global(table) {
     border-collapse: collapse;
