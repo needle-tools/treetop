@@ -137,13 +137,13 @@ export class ProjectCommands {
         runMode: link.runMode ?? "internal",
       };
       const current = this.running.get(key);
-      if (action === "start" && current) {
-        const result = this.result(
-          current.info,
-          current.info.status === "external_untracked"
-            ? "external_untracked"
-            : "already_running",
-        );
+      // An external launch record cannot tell us if the terminal is still open.
+      if (
+        action === "start" &&
+        current &&
+        current.info.status !== "external_untracked"
+      ) {
+        const result = this.result(current.info, "already_running");
         await onReady?.(result);
         return result;
       }

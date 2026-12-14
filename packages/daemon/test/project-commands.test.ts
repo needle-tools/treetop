@@ -145,7 +145,7 @@ test.each([false, true])(
   },
 );
 
-test("external commands keep their run mode and cannot falsely confirm stop/restart", async () => {
+test("external commands can be launched again and cannot falsely confirm stop/restart", async () => {
   const { workspace, repo } = await setup();
   const link = await workspace.addCustomLink(repo.id, {
     kind: "command",
@@ -158,21 +158,25 @@ test("external commands keep their run mode and cannot falsely confirm stop/rest
     launch: async (definition) => {
       expect(definition.runMode).toBe("external");
       launches++;
-      return { via: "test external boundary" };
+      return { via: `test external boundary ${launches}` };
     },
   });
   expect(await commands.control("start", repo.id, link.id)).toMatchObject({
     status: "external_untracked",
     mode: "external",
   });
-  await commands.control("start", repo.id, link.id);
+  expect(await commands.control("start", repo.id, link.id)).toMatchObject({
+    status: "external_untracked",
+    mode: "external",
+    via: "test external boundary 2",
+  });
   await expect(commands.control("stop", repo.id, link.id)).rejects.toThrow(
     "External",
   );
   await expect(commands.control("restart", repo.id, link.id)).rejects.toThrow(
     "External",
   );
-  expect(launches).toBe(1);
+  expect(launches).toBe(2);
   expect(commands.list()).toEqual([]);
   expect(commands.untracked()).toMatchObject([
     { linkId: link.id, status: "external_untracked" },
