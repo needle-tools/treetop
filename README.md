@@ -14,6 +14,8 @@ Treetop brings agent conversations, terminals, and Git changes into one workspac
 
 **[Download Treetop from GitHub Releases](https://github.com/needle-tools/treetop/releases).** Download the installer for your platform and run it.
 
+[Changelog](CHANGELOG.md)
+
 ## Features
 
 - **MCP support** — connect AI agents to control Treetop through the Model Context Protocol.
