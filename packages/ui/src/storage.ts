@@ -271,6 +271,8 @@ export function claudeModelAlias(
 }
 
 export interface PersistedSession {
+  /** Explicit executable for terminal-only CLI sessions or a selected shell. */
+  shellCmd?: string[];
   agent: PersistedAgent;
   source: string;
   /** Optional. For `agent === "ollama"` sessions, the model tag to run
@@ -667,6 +669,10 @@ function sanitizeSession(item: unknown): PersistedSession | null {
     o.preassignedSessionId.length > 0
   ) {
     out.preassignedSessionId = o.preassignedSessionId;
+  }
+  if (Array.isArray(o.shellCmd) && o.shellCmd.length > 0 &&
+      o.shellCmd.every(arg => typeof arg === "string" && !arg.includes("\0"))) {
+    out.shellCmd = [...o.shellCmd] as string[];
   }
   if (o.surface === "read" || o.surface === "terminal") {
     out.surface = o.surface;
@@ -1652,4 +1658,10 @@ export class CommandTermStore {
     delete map[linkId];
     this.save(map);
   }
+}
+
+/** Launch a terminal-only CLI through the normal PTY lifecycle. The detected
+ * absolute executable is retained as argv, including paths containing spaces. */
+export function terminalCliSession(binary: string, id: string): PersistedSession {
+  return {agent: "shell", source: `__new__:shell:${id}`, shellCmd: [binary]};
 }

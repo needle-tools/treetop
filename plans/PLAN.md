@@ -1356,3 +1356,14 @@ polling remains independent. Tail patches retain prior cursor hashes alongside
 retained scrollback so subsequent patches address the same message positions.
 Regression tests cover old summaries with a short recent window and consecutive
 polls after the daemon tail slides. No production restart or build performed.
+
+
+### Antigravity terminal launcher (2026-12-17)
+
+The new-session picker detects the official `agy` executable alongside existing
+CLIs and opens Antigravity CLI in a normal managed terminal in the selected
+worktree. The detected absolute executable is passed as one argv entry and
+persisted with the terminal command; live PTY reattachment uses the existing
+shell lifecycle. This adds terminal launch support, not an Antigravity transcript
+parser, context statistics, or provider-specific stop/resume integration.
+Reference: https://antigravity.google/docs/getting-started/?tab=cli

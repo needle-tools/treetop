@@ -241,6 +241,7 @@
     applySessionSurfacePreference,
     codexAppSource,
     cmdForOpenSession,
+    terminalCliSession,
     effectiveVisibleWorktrees,
     filterToExistingSessions,
     hideVisibleWorktree,
@@ -2205,17 +2206,20 @@
   /** Open a brand-new "Terminal" column in this worktree — a plain PTY
    *  running the user's $SHELL. Mirrors `openNewAgentSession` but uses
    *  agent="shell"; the render branch picks `defaultShell` as the cmd. */
-  function openNewTerminalInWt(wtPath: string, shell?: ShellOption) {
+  function openNewTerminalInWt(wtPath: string, shell?: ShellOption, cli?: { path: string; label: string }) {
     const id = `t_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const synthetic = `__new__:shell:${id}`;
     const existing = openSessionsByWt[wtPath] ?? [];
     // When the box offered >1 shell (Windows: PowerShell vs CMD) stamp the
     // exact pick so cmdForOpenSession spawns it instead of the default shell.
-    const entry: OpenSession = {
-      agent: "shell",
-      source: synthetic,
-      ...(shell ? { shellCmd: [shell.shell, ...shell.args] } : {}),
-    };
+    const entry: OpenSession = cli
+      ? terminalCliSession(cli.path, id)
+      : {
+          agent: "shell",
+          source: synthetic,
+          ...(shell ? { shellCmd: [shell.shell, ...shell.args] } : {}),
+        };
+    if (cli) newSessionTitles = { ...newSessionTitles, [synthetic]: cli.label };
     const insertAt = visibleLeftInsertIndex(wtPath, existing);
     const next = [...existing];
     next.splice(insertAt, 0, entry);
@@ -11173,10 +11177,11 @@
                                       [wt.path]: false,
                                     };
                                     unfoldRowIfFolded(row.key);
-                                    openNewAgentSession(
-                                      wt.path,
-                                      ag.name as "claude" | "codex",
-                                    );
+                                    if (ag.name === "agy") {
+                                      openNewTerminalInWt(wt.path, undefined, { path: ag.path, label: "Antigravity CLI" });
+                                    } else {
+                                      openNewAgentSession(wt.path, ag.name as "claude" | "codex");
+                                    }
                                   }}
                                   title={`Spawn \`${ag.name}\` CLI (no --resume) in ${wt.path}`}
                                 >
@@ -11200,7 +11205,9 @@
                                       ? "Claude"
                                       : ag.name === "codex"
                                         ? "Codex CLI"
-                                        : ag.name}
+                                        : ag.name === "agy"
+                                          ? "Antigravity CLI"
+                                          : ag.name}
                                   </span>
                                   <span class="agent-title muted"
                                     >{ag.path}</span

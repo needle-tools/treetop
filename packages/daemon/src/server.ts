@@ -5768,7 +5768,7 @@ const server = Bun.serve<TermWsData, never>({
         // Also probes nvm / fnm / volta / n prefixes so agents
         // installed via node version managers are found even when the
         // daemon's PATH doesn't include them.
-        const candidates = ["claude", "codex", "ollama"];
+        const candidates = ["claude", "codex", "agy", "ollama"];
         const resolved = await Promise.all(
           candidates.map(async (name) => ({
             name,

@@ -17,6 +17,7 @@ import {
   claudeModelAlias,
   codexAppSource,
   cmdForOpenSession,
+  terminalCliSession,
   defaultSessionSurface,
   effectiveVisibleWorktrees,
   filterToExistingSessions,
@@ -3183,3 +3184,16 @@ test("command position history survives removal of the active process mapping", 
   active.delete("dev");
   expect(new CommandTermStore(kv, "positions").load().dev).toEqual(entry);
 });
+
+ test("Antigravity launch preserves the detected binary across session persistence", () => {
+  const binary = "C:/Users/me/My Tools/agy.exe";
+  const session = terminalCliSession(binary, "agy-test");
+  const data = new Map<string, string>();
+  const kv = {getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => {data.set(key,value);}};
+  const store = new OpenSessionsStore(kv, "sessions");
+  store.save({"C:/git/project": [session]});
+  const restored = store.load()["C:/git/project"][0];
+  expect(restored.agent).toBe("shell");
+  expect(restored.source).toBe("__new__:shell:agy-test");
+  expect(cmdForOpenSession(restored, "powershell.exe", [])).toEqual([binary]);
+ });
