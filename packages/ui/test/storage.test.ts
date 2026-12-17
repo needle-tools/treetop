@@ -3193,7 +3193,14 @@ test("command position history survives removal of the active process mapping", 
   const store = new OpenSessionsStore(kv, "sessions");
   store.save({"C:/git/project": [session]});
   const restored = store.load()["C:/git/project"][0];
-  expect(restored.agent).toBe("shell");
-  expect(restored.source).toBe("__new__:shell:agy-test");
+  expect(restored.agent).toBe("antigravity");
+  expect(restored.source).toBe("__new__:antigravity:agy-test");
   expect(cmdForOpenSession(restored, "powershell.exe", [])).toEqual([binary]);
  });
+
+test("migrates saved Antigravity terminal entries to agent identity without replacing their source", () => {
+ const source = "__attached__:shell:existing-agy";
+ const raw = JSON.stringify({"/project": [{agent: "shell", source, shellCmd: ["C:/tools/agy.exe"], attachTermId: "existing-agy"}]});
+ const store = new OpenSessionsStore({getItem: () => raw, setItem: () => {}}, "sessions");
+ expect(store.load()["/project"][0]).toMatchObject({agent: "antigravity", source, attachTermId: "existing-agy"});
+});

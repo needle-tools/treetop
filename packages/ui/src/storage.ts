@@ -222,6 +222,7 @@ export class SessionSurfaceStore {
  * pattern as ExpandedStore so it's testable without a real browser.
  */
 export type PersistedAgent =
+  | "antigravity"
   | "claude"
   | "codex"
   | "copilot"
@@ -630,6 +631,7 @@ export function migrateOpenSessionSurfaces(
 }
 
 const VALID_AGENTS: ReadonlySet<PersistedAgent> = new Set([
+  "antigravity",
   "claude",
   "codex",
   "copilot",
@@ -717,6 +719,7 @@ function sanitizeSession(item: unknown): PersistedSession | null {
   if (typeof o.codexSummary === "string" && o.codexSummary.length > 0) {
     out.codexSummary = o.codexSummary;
   }
+  if (out.agent === "shell" && isAntigravityCommand(out.shellCmd)) out.agent = "antigravity";
   return out;
 }
 
@@ -1059,8 +1062,9 @@ export function cmdForOpenSession(
   // platform-appropriate flags so the UI doesn't duplicate that logic.
   // A `shellCmd` override wins when the picker offered >1 shell (Windows:
   // PowerShell vs CMD) and the user clicked a specific one.
-  if (s.agent === "shell") {
+  if (s.agent === "shell" || s.agent === "antigravity") {
     if (s.shellCmd && s.shellCmd.length > 0) return [...s.shellCmd];
+    if (s.agent === "antigravity") return ["agy"];
     return [defaultShell, ...defaultShellArgs];
   }
   const sid = s.resumeSessionId;
@@ -1663,5 +1667,10 @@ export class CommandTermStore {
 /** Launch a terminal-only CLI through the normal PTY lifecycle. The detected
  * absolute executable is retained as argv, including paths containing spaces. */
 export function terminalCliSession(binary: string, id: string): PersistedSession {
-  return {agent: "shell", source: `__new__:shell:${id}`, shellCmd: [binary]};
+  const agent = isAntigravityCommand([binary]) ? "antigravity" : "shell";
+  return {agent, source: `__new__:${agent}:${id}`, shellCmd: [binary]};
+}
+
+export function isAntigravityCommand(cmd: readonly string[] | undefined): boolean {
+  return /^(agy)(\.exe|\.cmd|\.bat)?$/i.test(cmd?.[0]?.split(/[\\/]/).pop() ?? "");
 }

@@ -51,7 +51,7 @@
     shouldMountNewSessionTerminal,
   } from "./session-source-routing";
 
-  type AgentKind = "claude" | "codex" | "copilot" | "ollama" | "shell";
+  type AgentKind = "claude" | "codex" | "copilot" | "ollama" | "antigravity" | "shell";
 
   export let agent: AgentKind;
   export let source: string;
@@ -228,7 +228,7 @@
    *  than a generic "claude". Falls back to undefined (⇒ "claude") when
    *  unknown, and stays undefined for non-claude agents. */
   $: pillLabel =
-    agent === "claude" ? claudeModelAlias(claudeModel ?? model) : undefined;
+    agent === "antigravity" ? "Antigravity" : agent === "claude" ? claudeModelAlias(claudeModel ?? model) : undefined;
 
   /** Colour-coded effort glyph shown in the pill after the model name.
    *  Only when an effort override is set (the default is unknown). */
@@ -505,7 +505,9 @@
     endSessionTitle={agent === "shell"
       ? "Dispose the PTY and keep this column in past-shell view (Resume reopens it later)"
       : "SIGTERM the PTY — the column stays open showing the final output until you click × to close."}
-    closeTitle={agent === "shell"
+    closeTitle={agent === "antigravity"
+      ? "Close this column and stop Antigravity. Use Antigravity CLI to reopen its saved conversations."
+      : agent === "shell"
       ? "Close this column and dispose the terminal.\nThe transcript is kept on disk and can be reopened from the worktree's session picker."
       : "Close this column and stop the agent.\nOnce the agent has written its first message you can also reopen the session later from the worktree's picker."}
     sshConnected={!!sshSession}

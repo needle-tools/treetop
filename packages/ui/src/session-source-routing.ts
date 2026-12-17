@@ -32,7 +32,7 @@ export function visibleSubagentParentContext(
 // ---------------------------------------------------------------------------
 
 export interface AgentSession {
-  agent: "claude" | "codex" | "copilot" | "ollama" | "shell";
+  agent: "claude" | "codex" | "copilot" | "ollama" | "antigravity" | "shell";
   cwd: string;
   lastActive: string;
   sessionId?: string;

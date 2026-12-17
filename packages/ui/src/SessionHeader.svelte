@@ -35,6 +35,7 @@
   import type { SessionTokenCost } from "@treetop/nicifier";
 
   export let agent:
+    | "antigravity"
     | "claude"
     | "codex"
     | "copilot"
@@ -175,7 +176,7 @@
     tokens: contextTokens,
     exact: contextTokensExact,
     model,
-    agent: agent === "shell" || agent === "ollama" ? undefined : agent,
+    agent: agent === "shell" || agent === "ollama" || agent === "antigravity" ? undefined : agent,
     cap: contextWindow,
   });
   $: transcriptStats = formatSessionTranscriptStats({ loadedMessageCount, totalMessageCount, lineCount, fileSizeBytes, fileStatsExact, messageCountFallback });
@@ -222,6 +223,7 @@
     agent === "claude" ||
     agent === "codex" ||
     agent === "copilot" ||
+    agent === "antigravity" ||
     agent === "ollama";
 
   let starJumping = false;
@@ -1136,6 +1138,7 @@
     color: var(--chip-ollama-text);
     --agent-color: var(--chip-ollama-text);
   }
+  .agent-pill.agent-antigravity,
   .agent-pill.agent-copilot {
     background: var(--chip-default-bg);
     color: var(--chip-default-text);

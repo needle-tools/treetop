@@ -1510,7 +1510,7 @@
         brightWhite: "#ffffff",
       },
       allowProposedApi: true,
-      scrollback: 5000,
+      scrollback: 20000,
     });
     fit = new FitAddon();
     xterm.loadAddon(fit);

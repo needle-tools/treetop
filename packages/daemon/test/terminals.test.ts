@@ -1469,3 +1469,8 @@ describe("nextStickyConfigError", () => {
     expect(nextStickyConfigError(null, null)).toBeNull();
   });
 });
+
+test("identifies Antigravity executables as agents", () => {
+ expect(detectAgentLabel("agy")).toBe("antigravity");
+ expect(detectAgentLabel("C:/Users/test/AppData/Local/agy/bin/agy.exe")).toBe("antigravity");
+});

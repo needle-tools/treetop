@@ -169,6 +169,14 @@ export async function resolveAgentBinary(name: string): Promise<string | null> {
     "/usr/local/bin/" + name,
     "/usr/bin/" + name,
   ];
+  // Antigravity's Windows installer updates the user's PATH, but an
+  // already-running daemon still has its inherited pre-install PATH.
+  if (name === "agy" && process.platform === "win32") {
+    wellKnown.push(join(
+      process.env.LOCALAPPDATA || join(home, "AppData", "Local"),
+      "agy", "bin", name,
+    ));
+  }
   // nvm / fnm / volta / n — node version managers install global npm
   // packages under their own prefix which may not be in the daemon's
   // PATH (e.g. when launched via launchd / nohup without sourcing

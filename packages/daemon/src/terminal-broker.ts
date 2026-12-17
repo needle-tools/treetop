@@ -164,7 +164,7 @@ export async function startTerminalBroker(options: {
   }
   const send = (ws: any, value: unknown) => {
     if (ws.readyState !== 1) return;
-    if (ws.getBufferedAmount() > 1024 * 1024) {
+    if (ws.getBufferedAmount() > (ws.data.replaying ? 4 : 1) * 1024 * 1024) {
       log("controller backpressure; reconnecting with bounded replay");
       ws.close(1013, "reconnect for replay");
       return;
@@ -508,6 +508,7 @@ export async function startTerminalBroker(options: {
     },
   });
   const server = Bun.serve<{
+    replaying: boolean;
     subscriptions: Map<string, () => void>;
     viewers: Map<string, number>;
     client: string;
@@ -528,6 +529,7 @@ export async function startTerminalBroker(options: {
         url.pathname === "/io" &&
         server.upgrade(req, {
           data: {
+            replaying: true,
             subscriptions: new Map(),
             viewers: new Map(),
             client: crypto.randomUUID(),
@@ -551,12 +553,13 @@ export async function startTerminalBroker(options: {
           untracked: commands.untracked(),
           native: nativeState(),
         });
-        // Each terminal can replay 256 KiB (larger after base64 encoding).
+        // Each terminal can replay 2 MiB (larger after base64 encoding).
         // Yield between terminals so the socket can drain before the next
         // replay. Otherwise a healthy reconnect trips send's 1 MiB limit
         // before "ready", and every subsequent reconnect repeats the burst.
         if (!(await replayBrokerTerminals(ws, backend.list().map((record) => record.id),
           (id) => attach(ws, id)))) return;
+        ws.data.replaying = false;
         send(ws, { event: "ready", status: status() });
       },
       async message(ws, message) {

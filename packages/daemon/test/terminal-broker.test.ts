@@ -239,7 +239,7 @@ test("an interrupted initial broker handshake keeps the backend available for re
 
 test("broker replay drains a multi-megabyte burst over a real socket before ready", async () => {
   const ids = Array.from({ length: 24 }, (_, i) => String(i));
-  const body = Buffer.alloc(256 * 1024, "x").toString("base64");
+  const body = Buffer.alloc(2 * 1024 * 1024, "x").toString("base64");
   let overflow = false;
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
@@ -1023,3 +1023,14 @@ test("Stop all waits for an already requested command launch before confirming n
     await broker.stop();
   }
 }, 20_000);
+
+test("default terminal replay retains long output beyond the old 256 KiB limit", () => {
+ const replay = new TerminalReplayBuffer();
+ const prefix = new TextEncoder().encode("start of conversation\n");
+ replay.append(prefix);
+ replay.append(new Uint8Array(512 * 1024).fill(120));
+ expect(replay.snapshot().slice(0,prefix.length)).toEqual(prefix);
+ replay.append(new Uint8Array(3 * 1024 * 1024).fill(121));
+ expect(replay.snapshot().length).toBe(2 * 1024 * 1024);
+ expect(replay.snapshot()[0]).toBe(121);
+});

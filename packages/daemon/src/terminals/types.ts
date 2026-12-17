@@ -1,3 +1,6 @@
+/** Bounded output retained per PTY for reconnects and view remounts. */
+export const TERMINAL_REPLAY_CAP_BYTES = 2 * 1024 * 1024;
+
 /**
  * Public contract for the embedded-terminal subsystem. Code outside
  * `terminals/` should only depend on these types and on the `PtyBackend`

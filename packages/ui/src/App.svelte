@@ -345,7 +345,7 @@
      *  alongside Claude/Codex/Copilot. "ollama" is also synthetic —
      *  live PTYs only, no on-disk JSONL scan. The daemon only ever
      *  returns "claude" / "codex" / "copilot" here. */
-    agent: "claude" | "codex" | "copilot" | "ollama" | "shell";
+    agent: "claude" | "codex" | "copilot" | "ollama" | "antigravity" | "shell";
     cwd: string;
     lastActive: string;
     sessionId?: string;
@@ -2219,12 +2219,12 @@
           source: synthetic,
           ...(shell ? { shellCmd: [shell.shell, ...shell.args] } : {}),
         };
-    if (cli) newSessionTitles = { ...newSessionTitles, [synthetic]: cli.label };
+    if (cli) newSessionTitles = { ...newSessionTitles, [entry.source]: cli.label };
     const insertAt = visibleLeftInsertIndex(wtPath, existing);
     const next = [...existing];
     next.splice(insertAt, 0, entry);
     openSessionsByWt = { ...openSessionsByWt, [wtPath]: next };
-    scrollNewColIntoView(wtPath, synthetic);
+    scrollNewColIntoView(wtPath, entry.source);
   }
 
   // --- Onboarding: "Get Started" inline AI description ----------------
@@ -7561,7 +7561,7 @@
    *  `exited` means "inactive for the dock" rather than "no live terminal
    *  transport"; visual sessions can report working/awaiting without owning
    *  a PTY and must still survive the active-only dock filter. */
-  type DockAgent = "claude" | "codex" | "copilot" | "ollama" | "shell";
+  type DockAgent = "claude" | "codex" | "copilot" | "ollama" | "antigravity" | "shell";
   $: dockEntries = time(
     "dockEntries",
     (): Array<{

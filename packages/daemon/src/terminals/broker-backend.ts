@@ -1,3 +1,4 @@
+import { TERMINAL_REPLAY_CAP_BYTES } from "./types";
 import type {
   PtyBackend,
   SpawnOptions,
@@ -14,22 +15,30 @@ export class TerminalReplayBuffer {
   private bytes: Uint8Array;
   private end = 0;
   private length = 0;
-  constructor(private capacity = 256 * 1024) {
-    this.bytes = new Uint8Array(capacity);
+  constructor(private capacity = TERMINAL_REPLAY_CAP_BYTES) {
+    this.bytes = new Uint8Array(Math.min(capacity, 64 * 1024));
   }
   append(input: Uint8Array): void {
     const data = input.length > this.capacity ? input.subarray(-this.capacity) : input;
-    const first = Math.min(data.length, this.capacity - this.end);
+    // Grow only for output actually received; quiet terminals stay small.
+    if (this.bytes.length < this.capacity && this.length + data.length > this.bytes.length) {
+      const previous = this.snapshot();
+      const size = Math.min(this.capacity, Math.max(this.bytes.length * 2, this.length + data.length));
+      this.bytes = new Uint8Array(size);
+      this.bytes.set(previous);
+      this.end = this.length % size;
+    }
+    const first = Math.min(data.length, this.bytes.length - this.end);
     this.bytes.set(data.subarray(0, first), this.end);
     this.bytes.set(data.subarray(first), 0);
-    this.end = (this.end + data.length) % this.capacity;
+    this.end = (this.end + data.length) % this.bytes.length;
     this.length = Math.min(this.capacity, this.length + data.length);
   }
   clear(): void { this.end = 0; this.length = 0; }
   snapshot(): Uint8Array {
     const out = new Uint8Array(this.length);
-    const start = (this.end - this.length + this.capacity) % this.capacity;
-    const first = Math.min(this.length, this.capacity - start);
+    const start = (this.end - this.length + this.bytes.length) % this.bytes.length;
+    const first = Math.min(this.length, this.bytes.length - start);
     out.set(this.bytes.subarray(start, start + first));
     out.set(this.bytes.subarray(0, this.length - first), first);
     return out;

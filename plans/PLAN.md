@@ -1367,3 +1367,30 @@ persisted with the terminal command; live PTY reattachment uses the existing
 shell lifecycle. This adds terminal launch support, not an Antigravity transcript
 parser, context statistics, or provider-specific stop/resume integration.
 Reference: https://antigravity.google/docs/getting-started/?tab=cli
+
+Antigravity discovery also probes `%LOCALAPPDATA%/agy/bin/agy.exe` on Windows.
+This handles installation after Treetop starts, when the daemon's inherited
+PATH is stale. A filesystem regression test covers discovery with an empty
+PATH; the detected absolute executable is used by the launcher.
+
+Antigravity terminal sessions now use a persisted `antigravity` agent identity,
+including executable recognition in the PTY backend, an agent header and dock
+marker, stop behavior, and terminal-output activity. Older shell entries with
+an `agy` command migrate in place, preserving their source and attach ID.
+Conversation history and exact turn-state telemetry are still unsupported:
+local Antigravity conversations use SQLite/protobuf, not the JSONL providers.
+Targeted storage/routing tests and executable recognition cover this change.
+
+
+### Retained terminal scrollback (2026-12-17)
+
+The active Antigravity terminal's reconnect replay was at the previous 256 KiB
+cap, with no alternate-screen or erase-scrollback sequence in that replay.
+Retain up to 2 MiB in both the PTY owner and daemon proxy, and 20,000 rendered
+terminal lines. Proxy replay buffers grow from 64 KiB only as bytes arrive.
+The broker permits a bounded 4 MiB socket backlog during initial replay, drains
+between terminals, then restores its normal 1 MiB live-stream limit. Tests cover
+retention beyond 256 KiB, wrapping/capping, and 2 MiB-per-terminal socket replay.
+Already discarded output cannot be recovered by this change. Existing production
+brokers and terminals were left running; the owner-side cap requires the updated
+broker on a future user-managed restart.

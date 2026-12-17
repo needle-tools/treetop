@@ -1,6 +1,7 @@
 import { test, expect, describe } from "bun:test";
 import {
   sampleCwds,
+  resolveAgentBinary,
   discoverRepoProcesses,
   sampleProcs,
   normalizeCpuPercent,
@@ -278,4 +279,29 @@ describe("discoverRepoProcesses", () => {
     const results = await discoverRepoProcesses([], new Set());
     expect(results.length).toBe(0);
   });
+});
+
+test("finds Antigravity in its Windows install location with a stale PATH", async () => {
+  if (process.platform !== "win32") return;
+  const { mkdtemp, mkdir, writeFile, rm } = await import("node:fs/promises");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const root = await mkdtemp(join(tmpdir(), "treetop-agy-"));
+  const previous = process.env.LOCALAPPDATA;
+  const previousPath = process.env.PATH;
+  try {
+    const bin = join(root, "agy", "bin");
+    await mkdir(bin, {recursive: true});
+    const executable = join(bin, "agy.exe");
+    await writeFile(executable, "fixture");
+    process.env.LOCALAPPDATA = root;
+    process.env.PATH = "";
+    expect(await resolveAgentBinary("agy")).toBe(executable);
+  } finally {
+    if (previous === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = previous;
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
+    await rm(root, {recursive: true, force: true});
+  }
 });

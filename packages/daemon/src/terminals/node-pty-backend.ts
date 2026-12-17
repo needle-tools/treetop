@@ -10,6 +10,7 @@
 import { spawn as bunSpawn, type Subprocess } from "bun";
 import { resolve as pathResolve, dirname as pathDirname } from "node:path";
 import { existsSync, chmodSync, constants as fsConstants } from "node:fs";
+import { TERMINAL_REPLAY_CAP_BYTES } from "./types";
 import type {
   PtyBackend,
   SpawnOptions,
@@ -28,7 +29,7 @@ import {
 } from "./sgr-remap";
 import { DecPrivateModeTracker } from "../dec-private-modes";
 
-const REPLAY_CAP = 256 * 1024; // 256KB scrollback per terminal
+const REPLAY_CAP = TERMINAL_REPLAY_CAP_BYTES;
 // A PTY is "working" while it has emitted a byte within this window. Matches
 // the UI's old client-side threshold so the working→idle edge feels the same
 // now that it's computed daemon-side and broadcast on the onState channel.
@@ -215,6 +216,7 @@ export function detectAgentLabel(cmd0: string | undefined): string | undefined {
   const base = head.endsWith(".exe") ? head.slice(0, -4) : head;
   if (base === "claude") return "claude";
   if (base === "codex") return "codex";
+  if (base === "agy" || base === "agy.cmd" || base === "agy.bat") return "antigravity";
   if (base === "ollama") return "ollama";
   if (
     base === "bash" ||
