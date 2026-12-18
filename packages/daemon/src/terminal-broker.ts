@@ -1,5 +1,5 @@
 import { withTreetopMcp } from "./mcp";
-import { CodexAppServerAdapter, ensureCodexCliEventDaemon, spawnCodexTerminalWithIdentity } from "./codex-app-server";
+import { CodexAppServerAdapter, codexStandaloneCommand, prepareCodexCliCommand, spawnCodexTerminalWithIdentity } from "./codex-app-server";
 import { ClaudeCliAdapter } from "./claude-cli-adapter";
 import { join, resolve } from "node:path";
 import { mkdir, readFile, writeFile, rename, unlink } from "node:fs/promises";
@@ -730,11 +730,10 @@ export async function startTerminalBroker(options: {
                     } else {
                       const record = row.terminal;
                       const resumeCmd = resumeTerminalCommand(record);
-                      const cmd = withTreetopMcp(resumeCmd, mcpUrl, record.cwd);
-                      await ensureCodexCliEventDaemon(cmd);
+                      const cmd = await prepareCodexCliCommand(withTreetopMcp(resumeCmd, mcpUrl, record.cwd));
                       const handle = await backend.spawn({
                         cmd,
-                        resumeCmd,
+                        resumeCmd: cmd.includes("--no-daemon") ? codexStandaloneCommand(resumeCmd) : resumeCmd,
                         cwd: record.cwd,
                         size: record.size,
                         agent: record.agent,

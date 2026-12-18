@@ -117,13 +117,21 @@ export async function spawnCodexTerminalWithIdentity(
 }
 
 let cliDaemonStartup: Promise<void> | undefined;
+let cliDaemonRetryAfter = 0;
 /** Start only Codex's own local daemon when a new event-capable CLI needs it. */
 export async function ensureCodexCliEventDaemon(cmd: string[]): Promise<void> {
   if (!/^codex(?:\.exe|\.cmd|\.bat)?$/i.test((cmd[0] ?? "").split(/[/\\]/).pop()!)) return;
   const remote = cmd.indexOf("--remote");
   if (remote < 0 || cmd[remote + 1] !== "unix://") return;
   const socketPath = join(process.env.CODEX_HOME || join(homedir(), ".codex"), "app-server-control", "app-server-control.sock");
-  if (existsSync(socketPath)) return;
+  if (existsSync(socketPath)) {
+    try {
+      const connection = await connectCodexCliEventProcess({ socketPath });
+      connection.kill();
+      return;
+    } catch { /* A socket left behind by a failed daemon is not usable. */ }
+  }
+  if (Date.now() < cliDaemonRetryAfter) throw new Error("Codex daemon startup recently failed");
   if (!cliDaemonStartup) {
     cliDaemonStartup = (async () => {
       const proc = Bun.spawn({ cmd: [cmd[0]!, "app-server", "daemon", "start"], windowsHide: true,
@@ -132,11 +140,33 @@ export async function ensureCodexCliEventDaemon(cmd: string[]): Promise<void> {
       try {
         if (await proc.exited !== 0) throw new Error("Could not start Codex's local daemon for CLI events; update Codex or use --no-daemon without live watching");
       } finally { clearTimeout(timer); }
-    })().finally(() => { cliDaemonStartup = undefined; });
+    })().catch(error => {
+      cliDaemonRetryAfter = Date.now() + 30_000;
+      throw error;
+    }).finally(() => { cliDaemonStartup = undefined; });
   }
   await cliDaemonStartup;
 }
 
+export function codexStandaloneCommand(cmd: string[]): string[] {
+  const remote = cmd.indexOf("--remote");
+  const args = remote >= 0 && cmd[remote + 1] === "unix://"
+    ? [...cmd.slice(0, remote), ...cmd.slice(remote + 2)] : cmd;
+  return args.includes("--no-daemon") ? args : [args[0]!, "--no-daemon", ...args.slice(1)];
+}
+
+/** Fall back before spawning a PTY, so only one copy of the session runs. */
+export async function prepareCodexCliCommand(cmd: string[], ensure = ensureCodexCliEventDaemon): Promise<string[]> {
+  const remote = cmd.indexOf("--remote");
+  if (!/^codex(?:\.exe|\.cmd|\.bat)?$/i.test((cmd[0] ?? "").split(/[/\\]/).pop()!) || remote < 0 || cmd[remote + 1] !== "unix://") return cmd;
+  try {
+    await ensure(cmd);
+    return cmd;
+  } catch (error) {
+    console.warn("Codex daemon unavailable; starting standalone CLI", error);
+    return codexStandaloneCommand(cmd);
+  }
+}
 /** Connect to the CLI's existing daemon. Never start/resume a second copy of a thread. */
 export class CodexCliEventAdapter {
   private connection?: Promise<{ proc: CodexAppServerProcess; rpc: CodexAppServerRpc }>;

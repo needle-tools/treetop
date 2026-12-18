@@ -20,6 +20,7 @@ import {
   connectCodexCliEventProcess,
   createCodexCliIdentityProxy,
   spawnCodexTerminalWithIdentity,
+  prepareCodexCliCommand,
   classifyRealtimeVoiceError,
   codexAppServerCommand,
   listCodexModelsFresh,
@@ -2095,4 +2096,13 @@ test("failed CLI spawn releases its private transport without starting a convers
     ()=>{},async()=>fake.proc)).rejects.toThrow('PTY failed');
   expect(fake.killed).toHaveLength(1);
   expect(fake.writes).toHaveLength(0);
+});
+
+test("Codex daemon failure falls back to standalone without losing resume arguments", async () => {
+  const cmd = ["codex.exe", "--remote", "unix://", "--cd", "C:/repo", "resume", "thread"];
+  expect(await prepareCodexCliCommand(cmd, async () => { throw new Error("Access is denied"); }))
+    .toEqual(["codex.exe", "--no-daemon", "--cd", "C:/repo", "resume", "thread"]);
+  expect(await prepareCodexCliCommand(cmd, async () => {})).toEqual(cmd);
+  const standalone = ["codex.exe", "--no-daemon", "resume", "thread"];
+  expect(await prepareCodexCliCommand(standalone, async () => { throw new Error("unexpected"); })).toEqual(standalone);
 });

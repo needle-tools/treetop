@@ -279,7 +279,8 @@ import { ClaudeCliAdapter } from "./claude-cli-adapter";
 import {
   CodexAppServerAdapter,
   CodexCliEventAdapter,
-  ensureCodexCliEventDaemon,
+  codexStandaloneCommand,
+  prepareCodexCliCommand,
   spawnCodexTerminalWithIdentity,
   CodexAppEventTransportBatcher,
   classifyRealtimeVoiceError,
@@ -5377,7 +5378,7 @@ const server = Bun.serve<TermWsData, never>({
               : await resolveAgentBinary(head0);
           if (abs) resolvedCmd[0] = abs;
         }
-        await ensureCodexCliEventDaemon(resolvedCmd);
+        resolvedCmd = await prepareCodexCliCommand(resolvedCmd);
         // Optional argv[0] rename via `bash -c 'exec -a NAME …'` so the PTY
         // shows up in `ps`/`top`/`htop` (and macOS Activity Monitor's
         // command column) as e.g. "supergit-tui-abc12345-claude" instead
@@ -5428,7 +5429,7 @@ const server = Bun.serve<TermWsData, never>({
             : (options: import("./terminals/types").SpawnOptions) => spawnCodexTerminalWithIdentity(terminalBackend,options);
           const handle = await spawn({
             cmd,
-            resumeCmd: body.cmd.slice(),
+            resumeCmd: agentHint === "codex" && resolvedCmd.includes("--no-daemon") ? codexStandaloneCommand(body.cmd) : body.cmd.slice(),
             cwd: body.cwd,
             ownerId: body.ownerId,
             agent: agentHint,
