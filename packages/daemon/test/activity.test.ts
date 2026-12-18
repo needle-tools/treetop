@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   summarize,
+  ActivityLineBuffer,
   readTailChunk,
   onActivity,
   startActivityTail,
@@ -382,4 +383,58 @@ describe("startActivityTail", () => {
     unsubscribe();
     expect(events).toEqual([]);
   });
+});
+
+describe("bounded activity records", () => {
+ test("discards oversized fragmented records and recovers following lifecycle events", () => {
+  const decoder = new ActivityLineBuffer(1024);
+  const rows: string[] = [];
+  const push = (text: string) => decoder.push(text, row => rows.push(row));
+  push('{"type":"response_item","payload":"');
+  for(let i=0;i<1000;i++) {
+    push("x".repeat(256));
+    expect(decoder.bufferedChars).toBeLessThanOrEqual(1024);
+  }
+  push('"}\n{"type":"event_msg","payload":{"type":"task_started"}}\n');
+  push('{"type":"event_msg","payload":{"type":"task_');
+  push('complete"}}\n');
+  expect(rows.map(row => codexCliWorkingFromEntry(JSON.parse(row)))).toEqual([true,false]);
+ });
+ test("preserves complete small records and resets an incomplete discarded line after truncation", () => {
+  const decoder = new ActivityLineBuffer(8);
+  const rows: string[] = [];
+  decoder.push("one\ntw", row => rows.push(row));
+  decoder.push("o\n" + "x".repeat(16), row => rows.push(row));
+  decoder.reset();
+  decoder.push("three\n", row => rows.push(row));
+  expect(rows).toEqual(["one","two","three"]);
+ });
+});
+
+test("activity catch-up reads bounded chunks without splitting UTF-8 characters", async () => {
+ const {rm} = await import("node:fs/promises");
+ const dir = await mkdtemp(join(tmpdir(), "treetop-activity-chunks-"));
+ const source = join(dir, "large.jsonl");
+ const text = "x".repeat(1024 * 1024 - 1) + String.fromCodePoint(0x1f600) + "\nlast\n";
+ try {
+  await writeFile(source, text);
+  const first = await readTailChunk(source, 0);
+  expect(first!.newOffset).toBeLessThanOrEqual(1024 * 1024);
+  expect(first!.hasMore).toBe(true);
+  const second = await readTailChunk(source, first!.newOffset);
+  expect(first!.text + second!.text).toBe(text);
+ } finally {await rm(dir, {recursive: true, force: true});}
+});
+
+test("large completion messages preserve lifecycle without parsing their oversized text", () => {
+ const decoder = new ActivityLineBuffer(128);
+ const states: unknown[] = [];
+ const emit = (line: string) => states.push(codexCliWorkingFromEntry(JSON.parse(line)));
+ decoder.push('{"timestamp":"2026-12-18T00:00:00Z","type":"event_msg","payload":{"type":"task_complete","last_agent_message":"', emit);
+ for(let i=0;i<100;i++)decoder.push("x".repeat(100),emit);
+ expect(states).toEqual([]);
+ decoder.push('"}}\n',emit);
+ expect(states).toEqual([false]);
+ decoder.push(JSON.stringify({type: "response_item", payload: {type: "message", role: "user", content: "task_complete".repeat(100)}}) + "\n",emit);
+ expect(states).toEqual([false]);
 });

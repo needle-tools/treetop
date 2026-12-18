@@ -15,6 +15,58 @@ import { createReadStream, watch, type FSWatcher } from "node:fs";
 import { open, stat } from "node:fs/promises";
 import { detectAgents, type AgentKind, type AgentSession } from "./agents";
 
+/** Lifecycle rows and UI activity previews are small. Keep giant image/tool
+ * records out of the watcher instead of repeatedly flattening their prefixes. */
+export class ActivityLineBuffer {
+  private fragments: string[] = [];
+  private length = 0;
+  private discarding = false;
+  private lifecycle: string | undefined;
+  constructor(private maxChars = 256 * 1024) {}
+  get bufferedChars(): number { return this.length; }
+  reset(): void {
+    this.fragments = [];
+    this.length = 0;
+    this.discarding = false;
+    this.lifecycle = undefined;
+  }
+  push(text: string, emit: (line: string) => void): void {
+    let start = 0;
+    while (start < text.length) {
+      const newline = text.indexOf("\n", start);
+      const end = newline < 0 ? text.length : newline;
+      if (!this.discarding) {
+        const size = end - start;
+        if (this.length + size > this.maxChars) {
+          // A completion may carry an enormous last_agent_message. Keep only
+          // the canonical envelope's lifecycle marker, never its text payload.
+          const prefix = this.fragments.join("") + text.slice(start, Math.min(end, start + 1024));
+          this.lifecycle = activityLifecycleEnvelope(prefix);
+          this.fragments = [];
+          this.length = 0;
+          this.discarding = true;
+        } else if (size > 0) {
+          this.fragments.push(text.slice(start, end));
+          this.length += size;
+        }
+      }
+      if (newline < 0) break;
+      const line = this.discarding ? this.lifecycle : this.fragments.join("");
+      this.reset();
+      if (line) emit(line);
+      start = newline + 1;
+    }
+  }
+}
+
+function activityLifecycleEnvelope(prefix: string): string | undefined {
+  // Anchored to the provider envelope so user/tool text containing a lifecycle
+  // name cannot act as a turn boundary. Codex writes timestamp/type/payload in
+  // this order (old fixtures omit timestamp).
+  const match = /^\s*\{\s*(?:"timestamp"\s*:\s*"(?:[^"\\]|\\.)*"\s*,\s*)?"type"\s*:\s*"event_msg"\s*,\s*"payload"\s*:\s*\{\s*"type"\s*:\s*"(task_started|task_complete|turn_aborted)"(?=\s*[,}])/.exec(prefix);
+  return match ? JSON.stringify({type: "event_msg", payload: {type: match[1]}}) : undefined;
+}
+
 export interface ActivityEvent {
   agent: AgentKind;
   cwd: string;
@@ -88,7 +140,7 @@ export function markCodexCliInterrupted(sessionId: string): void {
 export async function readTailChunk(
   path: string,
   offset: number,
-): Promise<{ text: string; newOffset: number } | null> {
+): Promise<{ text: string; newOffset: number; hasMore?: boolean } | null> {
   const stats = await stat(path).catch(() => null);
   if (!stats) return null;
   if (stats.size <= offset) {
@@ -98,11 +150,23 @@ export async function readTailChunk(
   const fh = await open(path, "r").catch(() => null);
   if (!fh) return null;
   try {
-    const length = stats.size - readFrom;
+    const length = Math.min(stats.size - readFrom, 1024 * 1024);
     if (length <= 0) return null;
     const buf = Buffer.alloc(length);
-    await fh.read(buf, 0, length, readFrom);
-    return { text: buf.toString("utf-8"), newOffset: stats.size };
+    const read = await fh.read(buf, 0, length, readFrom);
+    let bytesRead = read.bytesRead;
+    if (readFrom + bytesRead < stats.size && bytesRead > 0) {
+      // Leave an incomplete UTF-8 code point for the next bounded read.
+      let lead = bytesRead - 1;
+      while (lead > 0 && (buf[lead]! & 0xc0) === 0x80) lead--;
+      const byte = buf[lead]!;
+      const width = byte >= 0xf0 ? 4 : byte >= 0xe0 ? 3 : byte >= 0xc0 ? 2 : 1;
+      if (lead + width > bytesRead) bytesRead = lead;
+    }
+    const newOffset = readFrom + bytesRead;
+    return { text: buf.subarray(0, bytesRead).toString("utf-8"), newOffset,
+      ...(bytesRead > 0 && newOffset < stats.size ? { hasMore: true } : {}),
+    };
   } finally {
     await fh.close();
   }
@@ -128,7 +192,7 @@ interface Tracked {
   watcher?: FSWatcher;
   working?: boolean;
   turnOpen?: boolean;
-  partial: string;
+  lines: ActivityLineBuffer;
   reading: boolean;
   pending: boolean;
 }
@@ -263,7 +327,7 @@ async function rediscover(
       cwd: s.cwd,
       sessionId: s.sessionId ?? "",
       agent: s.agent,
-      partial: "",
+      lines: new ActivityLineBuffer(),
       reading: true,
       pending: false,
     };
@@ -330,7 +394,7 @@ async function checkTail(path: string): Promise<void> {
       const result = await readTailChunk(path, t.offset);
       if (!result || tracked.get(path) !== t) return;
       if (result.newOffset < t.offset) {
-        t.partial = "";
+        t.lines.reset();
         t.working = false;
         t.turnOpen = false;
         if (t.agent === "codex") notifyCodexCliState();
@@ -340,6 +404,7 @@ async function checkTail(path: string): Promise<void> {
       }
       t.offset = result.newOffset;
       consumeLines(t, result.text, true);
+      if (result.hasMore) t.pending = true;
     } while (t.pending);
   } catch (err) {
     console.warn("supergit daemon: activity tail read failed", path, err);
@@ -349,37 +414,36 @@ async function checkTail(path: string): Promise<void> {
 }
 
 function consumeLines(t: Tracked, text: string, live: boolean): void {
-  const lines = (t.partial + text).split("\n");
-  t.partial = lines.pop() ?? "";
-  for (const line of lines) {
-    if (!line) continue;
-    let obj: unknown;
-    try {
-      obj = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (t.agent === "codex") {
-      const next = codexCliWorkingFromEntry(obj);
-      if (next !== undefined) t.turnOpen = next;
-      const working = next ?? (live && t.turnOpen ? true : t.working);
-      if (t.working !== working) {
-        t.working = working;
-        if (live) notifyCodexCliState();
-      }
-    }
-    if (!live) continue;
-    const summary = summarize(t.agent, obj);
-    if (!summary) continue;
-    emit({
-      agent: t.agent,
-      cwd: t.cwd,
-      sessionId: t.sessionId,
-      summary,
-      timestamp: new Date().toISOString(),
-      source: t.path,
-    });
+  t.lines.push(text, line => consumeActivityLine(t, line, live));
+}
+
+function consumeActivityLine(t: Tracked, line: string, live: boolean): void {
+  let obj: unknown;
+  try {
+    obj = JSON.parse(line);
+  } catch {
+    return;
   }
+  if (t.agent === "codex") {
+    const next = codexCliWorkingFromEntry(obj);
+    if (next !== undefined) t.turnOpen = next;
+    const working = next ?? (live && t.turnOpen ? true : t.working);
+    if (t.working !== working) {
+      t.working = working;
+      if (live) notifyCodexCliState();
+    }
+  }
+  if (!live) return;
+  const summary = summarize(t.agent, obj);
+  if (!summary) return;
+  emit({
+    agent: t.agent,
+    cwd: t.cwd,
+    sessionId: t.sessionId,
+    summary,
+    timestamp: new Date().toISOString(),
+    source: t.path,
+  });
 }
 
 let started = false;

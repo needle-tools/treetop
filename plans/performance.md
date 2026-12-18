@@ -3042,3 +3042,27 @@ reboot or PID reuse, a different executable started after the descriptor
 was published cannot be its broker. Startup can recover under the existing
 workspace lock while retaining the refusal for an unresponsive possible
 broker.
+
+
+## 2026-12-18: activity-tail allocation amplification
+
+The installed HTTP daemon PID 25120 used roughly 20-22 GiB RSS. Its normalized
+session cache was only 3.8 MB (27 entries), eight terminals were live, and
+recording was disabled. Diagnostic GC freed external memory but barely changed
+RSS. Windows reported about 28 GiB committed private memory versus 7 MiB mapped.
+
+A separate-process reproduction of the activity watcher's repeated
+(partial + chunk).split(newline) raised RSS by 280 MiB for a 5.44 MiB incomplete
+record in 64 KiB pieces. A bounded 64 MiB scan of the real Modeler history found
+a 5.60 MiB complete row and a partial row already 10.90 MiB long. Startup state
+recovery streams full histories through this accumulator. The ordinary bounded
+transcript parser separately stayed at 129-136 MB. This establishes a concrete
+amplification path, not proof that it accounts for all native allocations.
+
+Activity records now use bounded fragments (256 Ki characters), discard oversized
+payloads until newline, and preserve canonical oversized Codex lifecycle markers.
+Catch-up reads are capped at 1 MiB and continue until caught up, preserving UTF-8
+boundaries. The revised reader handled a 16 MiB partial row with 0.17 MiB extra
+RSS. All 27 activity tests pass, including turn boundaries, large completions,
+truncation and UTF-8 splits. Transcript history is unaffected. No build,
+installation, production restart or terminal interruption was performed.
