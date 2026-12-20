@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test } from "bun:test";
+import { visualToolIconNameForPreview, visualToolInlineScript, visualToolPreviewText } from "@treetop/nicifier";
 import {
   CODEX_APP_HISTORY_TURNS_PAGE_SIZE,
   CodexDeferredEventBuffer,
@@ -210,6 +211,122 @@ describe("codex event stream hub", () => {
       description: "Carefully monitor Codex while it uses this app.",
       details: [{ label: "App", value: "Google Chrome" }],
     });
+  });
+
+  test("nicifies Computer Use consistently in app-server history and live items", () => {
+    const args = {
+      title: "Saving the draft",
+      code: `await tab.playwright.getByRole("button", { name: "Save" }).click();
+await tab.cua.click({ x: 120, y: 80 });
+await app.pressKey('super+s');`,
+    };
+    const item = { type: "mcpToolCall", id: "cua-1", server: "cua_repl", tool: "js", arguments: args };
+    const history = codexAppHistoryMessagesFromThread({ turns: [{ id: "turn", items: [item] }] });
+    const live = codexLiveMessagesFromEvent({
+      kind: "notification", method: "item/started", turnId: "turn",
+      receivedAt: "2026-12-20T20:00:00Z", params: { item },
+    }, {});
+    for (const messages of [history, live]) {
+      const block = messages.flatMap(({ blocks }) => blocks).find(({ type }) => type === "tool_use");
+      expect(visualToolIconNameForPreview(block)).toBe("computer_use");
+      expect(visualToolPreviewText(block)).toBe('Saving the draft · Click “Save” · Click (120, 80) · Press super+s');
+      expect(visualToolInlineScript(block)).toMatchObject({ language: "js", code: args.code });
+    }
+    expect(visualToolIconNameForPreview({ type: "tool_use", toolName: "js", toolInput: args })).not.toBe("computer_use");
+  });
+
+  test("shows Computer Use destinations, locator details and the full action list", () => {
+    const block = { type: "tool_use" as const, toolName: "computer_use", toolInput: {
+      title: "Checking the review page",
+      code: `await cua.getTab({url: "https://example.test/review?token=private"});
+await tab.playwright.getByRole("button", {name: "Review"}).first().click();
+await tab.playwright.getByText("Done").filter({visible: true}).waitFor({state:"visible"});
+await tab.dev.logs({filter: "review", limit: 20});
+await tab.cua.scroll({scrollY: -120, scrollX: 0});`,
+    } };
+    expect(visualToolPreviewText(block)).toBe("Checking the review page · Select tab example.test/review · Click “Review” · Wait for “Done” to be visible · +2 more");
+  });
+
+  test("shares Functions helper parsing between app-server history and live events", () => {
+    const items = [
+      { type: "custom_tool_call", name: "exec", call_id: "define",
+        input: 'store("shell", `async (cmd) => text(await tools.exec_command({cmd}))`)' },
+      { type: "custom_tool_call", name: "exec", call_id: "call",
+        input: 'await eval(load("shell"))(`git status --short`)' },
+    ];
+    const history = codexAppHistoryMessagesFromThread({ turns: [{ id: "turn", items }] });
+    const context = {};
+    const live = items.flatMap(item => codexLiveMessagesFromEvent({
+      kind: "notification", method: "item/started", turnId: "turn",
+      receivedAt: "2026-12-20T20:00:00Z", params: { item },
+    }, context));
+    for (const messages of [history, live]) {
+      const block = messages.flatMap(({ blocks }) => blocks).find(({ toolUseId }) => toolUseId === "call");
+      expect(visualToolPreviewText(block)).toBe("Check git status");
+    }
+    codexLiveMessagesFromEvent({
+      kind: "notification", method: "item/started", turnId: "turn",
+      receivedAt: "2026-12-20T20:00:01Z", params: { item: {
+        ...items[0], call_id: "replace", input: 'store("shell", "another value")',
+      } },
+    }, context);
+    const completion = codexLiveMessagesFromEvent({
+      kind: "notification", method: "item/completed", turnId: "turn",
+      receivedAt: "2026-12-20T20:00:02Z", params: { item: items[1] },
+    }, context);
+    const completed = completion.flatMap(({ blocks }) => blocks).find(({ toolUseId }) => toolUseId === "call");
+    expect(visualToolPreviewText(completed)).toBe("Check git status");
+
+    const resumed = {};
+    codexAppHistoryMessagesFromTurnPage({ turns: [{ id: "turn", items: [items[0]] }] }, resumed, { seedToolScripts: true });
+    const resumedLive = codexLiveMessagesFromEvent({
+      kind: "notification", method: "item/started", turnId: "next-turn",
+      receivedAt: "2026-12-20T20:01:00Z", params: { item: items[1] },
+    }, resumed);
+    expect(visualToolPreviewText(resumedLive.flatMap(({ blocks }) => blocks).find(({ toolUseId }) => toolUseId === "call"))).toBe("Check git status");
+  });
+
+  test("gives runtime-dependent Functions scripts and utility calls readable labels", () => {
+    const raw = 'await eval(load("build"))(runtimeArgs)';
+    const event: CodexAppEvent = {
+      kind: "notification", method: "item/started", turnId: "turn",
+      receivedAt: "2026-12-20T20:00:00Z", params: { item: {
+        type: "custom_tool_call", name: "exec", call_id: "dynamic", input: raw,
+      } },
+    };
+    const live = codexLiveMessagesFromEvent(event, {});
+    expect(live[0]?.blocks[0]).toMatchObject({ toolName: "codex_tool_script", toolInput: raw });
+    expect(visualToolPreviewText(live[0]?.blocks[0])).toBe("Run saved helper “build”");
+    const mixed = codexLiveMessagesFromEvent({
+      ...event,
+      params: { item: {
+        ...event.params.item as Record<string, unknown>, call_id: "mixed",
+        input: `${raw}; await tools.exec_command({ cmd: "git status --short" });`,
+      } },
+    }, {});
+    expect(mixed[0]?.blocks[0]).toMatchObject({
+      toolName: "exec_command",
+      toolInvocations: [
+        { toolName: "codex_tool_script", toolInput: raw.slice("await ".length) },
+        { toolName: "exec_command", toolInput: { cmd: "git status --short" } },
+      ],
+    });
+    const shell = codexLiveMessagesFromEvent({
+      ...event,
+      params: { item: {
+        ...event.params.item as Record<string, unknown>, call_id: "direct",
+        name: "exec_command", input: "git status --short",
+      } },
+    }, {});
+    expect(visualToolPreviewText(shell[0]?.blocks[0])).toBe("Check git status");
+    for (const [name, input, label] of [
+      ["wait", { cell_id: "g4:9", yield_time_ms: 1000 }, "Wait for background tool"],
+      ["sleep", { duration_ms: 1500 }, "Wait 1.5s"],
+      ["clock.curr_time", {}, "Check current time"],
+      ["send_message_to_user_async", { message: "**Build finished.**\nWould you like to review it?" }, "Update user · Build finished."],
+    ] as const) {
+      expect(visualToolPreviewText({ type: "tool_use", toolName: name, toolInput: input })).toBe(label);
+    }
   });
 
   test("presents parsed command approvals through the shared command nicifier", () => {

@@ -43,6 +43,7 @@ export function resolveTerminalWorking(
 }
 import {
   canonicalCodexToolName,
+  codexComputerUseToolName,
   asyncQuestionBlocksFromPayload,
   codexSubagentActivityFields,
   codexCollabAgentToolCallFields,
@@ -52,6 +53,7 @@ import {
   codexInterAgentMessageBlock,
   nicifyCommand,
   parseCodexToolScriptInvocations,
+  primaryCodexToolScriptInvocation,
   type AgentTranscriptBlock,
   type CodexSubagentActivityFields,
 } from "@treetop/nicifier";
@@ -481,6 +483,7 @@ export interface CodexLiveToolUse {
   toolInput: unknown;
   toolUseId: string;
   inputQuality: number;
+  toolInvocations?: CodexAppHistoryBlock["toolInvocations"];
   approvalPolicy?: string;
   approvalDecision?: string;
   sandboxPolicy?: string;
@@ -523,6 +526,8 @@ export interface CodexLiveNormalizeContext {
   parentThreadId?: string;
   toolNames?: Map<string, string>;
   toolInputs?: Map<string, unknown>;
+  toolScriptStore?: Map<string, string>;
+  toolScriptItems?: Map<string, { source: string; invocation: CodexWrappedToolInvocation }>;
   toolStartedAt?: Map<string, string>;
   userMessageIdsByTurn?: Map<string, Set<string>>;
   previousTotalTokenUsage?: CodexAppTokenUsage;
@@ -1317,7 +1322,12 @@ export function codexLiveToolUseFromEvent(
       : codexEventToolInput(event.params);
   const normalizedTool =
     item?.type === "custom_tool_call"
-      ? codexWrappedToolInvocation(toolName, rawToolInput)
+      ? codexWrappedToolInvocation(
+          stringField(item, "name") === "exec" ? "exec" : toolName,
+          rawToolInput,
+          context,
+          itemId,
+        )
       : { name: toolName, input: rawToolInput };
   codexLiveToolNameMap(context).set(itemId, normalizedTool.name);
   const id = `${normalizedTool.name === "file change" ? "codex-file" : "codex-tool"}-${itemId}`;
@@ -1347,6 +1357,7 @@ export function codexLiveToolUseFromEvent(
     toolInput,
     toolUseId: itemId,
     inputQuality: codexToolInputQuality(toolInput),
+    ...(normalizedTool.invocations ? { toolInvocations: normalizedTool.invocations } : {}),
     ...approvalFields,
     ...subagentFields,
     ...(mediaBlock ? { mediaBlock } : {}),
@@ -1679,10 +1690,10 @@ export function codexLiveMessagesFromEvent(
           approvalPolicy: liveToolUse.approvalPolicy,
           approvalDecision: liveToolUse.approvalDecision,
           sandboxPolicy: liveToolUse.sandboxPolicy,
-          extraFields: codexSubagentBlockFromToolUse(
-            liveToolUse.toolName,
-            liveToolUse.toolInput,
-          ),
+          extraFields: {
+            ...codexSubagentBlockFromToolUse(liveToolUse.toolName, liveToolUse.toolInput),
+            ...(liveToolUse.toolInvocations ? { toolInvocations: liveToolUse.toolInvocations } : {}),
+          },
           extraBlocks: liveToolUse.mediaBlock ? [liveToolUse.mediaBlock] : [],
         }),
       );
@@ -1757,6 +1768,7 @@ export function codexLiveMessagesFromEvent(
 export function codexAppHistoryMessagesFromThread(
   thread: unknown,
   context: CodexLiveNormalizeContext = {},
+  options?: { seedToolScripts?: boolean },
 ): CodexAppHistoryMessage[] {
   if (!thread || typeof thread !== "object") return [];
   const turns = (thread as Record<string, unknown>).turns;
@@ -1828,6 +1840,9 @@ export function codexAppHistoryMessagesFromThread(
       ),
     );
   }
+  if (options?.seedToolScripts && usageContext.toolScriptStore?.size) {
+    context.toolScriptStore ??= usageContext.toolScriptStore;
+  }
   // A resumed history page may already contain the latest cumulative usage.
   // Seed an unobserved live stream. Later refreshes may advance only a proven
   // current epoch; older pages and pre-reset checkpoints must not rewind it.
@@ -1881,6 +1896,7 @@ export function codexAppThreadStartedAt(
 export function codexAppHistoryMessagesFromTurnPage(
   thread: unknown,
   context: CodexLiveNormalizeContext = {},
+  options?: { seedToolScripts?: boolean },
 ): CodexAppHistoryMessage[] {
   if (!thread || typeof thread !== "object") return [];
   const record = thread as Record<string, unknown>;
@@ -1891,6 +1907,7 @@ export function codexAppHistoryMessagesFromTurnPage(
       turns: turns.reverse(),
     },
     context,
+    options,
   );
 }
 
@@ -2313,17 +2330,16 @@ function codexAppMessagesFromThreadItem(
   }
   if (itemType === "function_call" || itemType === "custom_tool_call") {
     const callId = stringField(item, "call_id") ?? itemId;
-    const rawTool = canonicalCodexToolName(
-      stringField(item, "name") ??
-        (itemType === "custom_tool_call" ? "custom_tool" : "function_call"),
-    );
+    const reportedName = stringField(item, "name") ??
+      (itemType === "custom_tool_call" ? "custom_tool" : "function_call");
+    const rawTool = canonicalCodexToolName(reportedName, stringField(item, "namespace"));
     const rawToolInput =
       itemType === "function_call"
         ? codexToolArguments(item.arguments)
         : (item.input ?? item.arguments);
     const normalized =
       itemType === "custom_tool_call"
-        ? codexWrappedToolInvocation(rawTool, rawToolInput)
+        ? codexWrappedToolInvocation(reportedName === "exec" ? reportedName : rawTool, rawToolInput, usageContext)
         : { name: rawTool, input: rawToolInput };
     const tool = normalized.name;
     const toolInput = normalized.input;
@@ -2718,12 +2734,17 @@ function codexCommandExecutionResultText(
   );
 }
 
+function codexGenericToolName(item: Record<string, unknown>): string {
+  const tool = stringField(item, "tool") ?? stringField(item, "type") ?? "tool";
+  return codexComputerUseToolName(tool, stringField(item, "server")) ?? tool;
+}
+
 function codexGenericToolMessages(
   item: Record<string, unknown>,
   itemId: string,
   timestamp: string | undefined,
 ): CodexAppHistoryMessage[] {
-  const tool = stringField(item, "tool") ?? stringField(item, "type") ?? "tool";
+  const tool = codexGenericToolName(item);
   const toolInput = codexToolArguments(item.arguments);
   const viewImageMedia =
     tool === "view_image" ? codexViewImageMediaBlock(toolInput) : null;
@@ -3233,20 +3254,32 @@ interface CodexWrappedToolInvocation {
 function codexWrappedToolInvocation(
   name: string,
   input: unknown,
+  context: CodexLiveNormalizeContext,
+  liveItemId?: string,
 ): CodexWrappedToolInvocation {
   const canonicalName = canonicalCodexToolName(name);
   if (typeof input !== "string" || canonicalName !== "exec_command") {
     return { name: canonicalName, input };
   }
-  const invocations = parseCodexToolScriptInvocations(input);
-  const invocation = invocations[0];
-  return invocation
+  const cached = liveItemId && context.toolScriptItems?.get(liveItemId);
+  if (cached && cached.source === input) return cached.invocation;
+  context.toolScriptStore ??= new Map();
+  const invocations = parseCodexToolScriptInvocations(input, context.toolScriptStore);
+  const invocation = primaryCodexToolScriptInvocation(invocations);
+  const normalized = invocation
     ? {
         name: invocation.toolName,
         input: invocation.toolInput,
         ...(invocations.length > 1 ? { invocations } : {}),
       }
-    : { name: canonicalName, input };
+    : { name: name === "exec" ? "codex_tool_script" : canonicalName, input };
+  if (liveItemId && input.length <= 128 * 1024) {
+    const items = context.toolScriptItems ??= new Map();
+    items.delete(liveItemId);
+    if (items.size >= 32) items.delete(items.keys().next().value!);
+    items.set(liveItemId, { source: input, invocation: normalized });
+  }
+  return normalized;
 }
 
 function codexReasoningText(item: Record<string, unknown>): string | undefined {
@@ -3373,10 +3406,10 @@ function codexEventToolName(
   if (item?.type === "fileChange") return "file change";
   if (item?.type === "imageGeneration") return "image_generation_call";
   if (item?.type === "mcpToolCall" || item?.type === "dynamicToolCall") {
-    return stringField(item, "tool") ?? item.type;
+    return codexGenericToolName(item);
   }
   if (item?.type === "function_call" || item?.type === "custom_tool_call") {
-    return canonicalCodexToolName(stringField(item, "name") ?? item.type);
+    return canonicalCodexToolName(stringField(item, "name") ?? item.type, stringField(item, "namespace"));
   }
   if (method === "item/tool/call" && params) {
     return stringField(params, "tool") ?? "dynamicToolCall";

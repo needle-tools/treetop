@@ -1,4 +1,5 @@
 import { test, expect, describe, beforeEach } from "bun:test";
+import { visualToolIconNameForPreview, visualToolPreviewText } from "@treetop/nicifier";
 import { createHash } from "node:crypto";
 import { getSessionAgentUsage } from "../src/session-usage";
 import {
@@ -743,6 +744,49 @@ describe("parseClaudeJsonl with interrupt markers", () => {
 });
 
 describe("parseCodexJsonl", () => {
+  test("recovers commands and tool arguments from recorded Functions helpers", () => {
+    const scripts = [
+      'store("runner", `async (cmd, opts = {}) => { const r = await tools.exec_command({ cmd, ...opts }); text(r.output); }`);',
+      'store("check", `git status --short`); await eval(load("runner"))(load("check"), {workdir: "/repo"});',
+      'text(await tools.exec_command({cmd: `npm run check`, max_output_tokens: 80}));',
+      'store("runner", "not a tool adapter"); await eval(load("runner"))("must not become a shell command");',
+      'store("reader", `async (file) => (async (cmd) => tools.exec_command({cmd}))("cat " + file)`); await eval(load("reader"))("report.txt");',
+    ];
+    const parse = (records: string[]) => parseCodexJsonl(records.map((input, index) => JSON.stringify({
+      type: "response_item", payload: { type: "custom_tool_call", name: "exec", call_id: `call-${index}`, input },
+    })).join("\n")).messages.flatMap(message => message.blocks);
+    const blocks = parse(scripts);
+    expect(blocks[1]).toMatchObject({ toolName: "exec_command", toolInput: { cmd: "git status --short", workdir: "/repo" } });
+    expect(visualToolPreviewText(blocks[1])).toBe("Check git status");
+    expect(blocks[2]).toMatchObject({ toolName: "exec_command", toolInput: { cmd: "npm run check" } });
+    expect(blocks[3]?.toolInput).toBe(scripts[3]);
+    expect(visualToolPreviewText(blocks[3])).toBe("Run saved helper “runner”");
+    expect(visualToolPreviewText(blocks[4])).toBe("Read report.txt");
+    const unresolved = parse([scripts[1]!])[0];
+    expect(unresolved?.toolInput).toBe(scripts[1]);
+    expect(unresolved?.toolName).toBe("codex_tool_script");
+  });
+
+  test("nicifies namespaced Computer Use calls from saved Codex transcripts", () => {
+    const transcript = [
+      { type: "function_call", namespace: "mcp__cua_repl", name: "js", call_id: "cua-1",
+        arguments: JSON.stringify({ title: "Checking the player", code: `// await app.click(99);
+const example = 'await app.click(98)';
+await app.click(23);
+await app.getAXState();` }) },
+      { type: "function_call", name: "mcp__cua_repl__js", call_id: "cua-2",
+        arguments: JSON.stringify({ code: "await app.drag([10, 20], [30, 40]); await app.paste(secret);" }) },
+      { type: "function_call", namespace: "mcp__cua_repl", name: "js_reset", call_id: "cua-3", arguments: "{}" },
+    ].map(payload => JSON.stringify({ type: "response_item", payload })).join("\n");
+    const calls = parseCodexJsonl(transcript).messages.flatMap(({ blocks }) => blocks);
+    expect(calls.map(block => visualToolIconNameForPreview(block))).toEqual(Array(3).fill("computer_use"));
+    expect(calls.map(block => visualToolPreviewText(block))).toEqual([
+      "Checking the player · Click element #23 · Inspect app",
+      "Drag (10, 20) to (30, 40) · Paste text",
+      "Reset Computer Use",
+    ]);
+  });
+
   test("excludes question reply control records from user messages", () => {
     const userRow = (text: string) =>
       JSON.stringify({
@@ -2607,6 +2651,26 @@ describe("getSessionResponseJson cache", () => {
       contextPhase: "reapplied",
     });
     expect(result.messages.find((message) => message.tokenUsage)?.model).toBe("gpt-current");
+  });
+
+  test("recovers a recorded Functions helper before the normal Codex tail lookback", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "supergit-session-tool-script-"));
+    const path = join(dir, "stored-tool-helper.jsonl");
+    const wrapper = (id: string, input: string) => JSON.stringify({
+      type: "response_item", payload: { type: "custom_tool_call", name: "exec", call_id: id, input },
+    });
+    const filler = JSON.stringify({ type: "response_item", payload: { type: "message", role: "assistant",
+      content: [{ type: "output_text", text: "Filler ".repeat(600) }] } });
+    await writeFile(path, [
+      wrapper("define", 'store("scan", `async (cmd) => tools.exec_command({cmd})`)'),
+      filler,
+      wrapper("use", 'await eval(load("scan"))("git status --short")'),
+      "",
+    ].join("\n"));
+    const parsed = await tailParseSessionFile("codex", path, 512, 96);
+    const block = parsed.messages.flatMap(message => message.blocks).find(block => block.toolUseId === "use");
+    expect(visualToolPreviewText(block)).toBe("Check git status");
+    expect(parsed.messages.flatMap(message => message.blocks).some(block => block.toolUseId === "define")).toBe(false);
   });
 
   test("normalizes the Codex record crossing the tail boundary exactly once", async () => {

@@ -956,6 +956,61 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
     } finally {await page.close();}
   },60_000);
 
+  test("shows Computer Use actions and batched tool calls in the session timeline", async () => {
+    let page: Page | undefined;
+    try {
+      usageHistoryItems = [
+        { id: "cua-action", type: "mcpToolCall", server: "cua_repl", tool: "js",
+          arguments: { title: "Saving the report", code: [
+            "await app.click(23);",
+            "await app.pressKey('super+s');",
+            "await app.getAXState();",
+            "await app.getScreenshot();",
+          ].join("\n") },
+          status: "completed", result: { content: [{ type: "text", text: "Report saved" }] } },
+        { id: "batch-actions", call_id: "batch-actions", type: "custom_tool_call", name: "exec", input: [
+          'await tools.exec_command({ cmd: "git status --short" });',
+          'await tools.exec_command({ cmd: "head -20 src/report.ts" });',
+        ].join("\n") },
+        { id: "cua-reply", type: "agentMessage", text: "The report is saved." },
+      ];
+      page = await openHarness();
+      await page.getByText("The report is saved.", { exact: true }).waitFor({ timeout: 5000 });
+      const viewport = (await page.locator(".messages").boundingBox())!;
+      await page.mouse.move(viewport.x + 4, viewport.y + 4);
+      await page.mouse.wheel(0, -100);
+      await page.getByRole("button", { name: "Jump to latest transcript message", exact: true }).waitFor({ timeout: 5000 });
+      const round = page.locator(".work-foldout").last();
+      async function openDetails(details: ReturnType<Page["locator"]>) {
+        if (await details.evaluate(el => (el as HTMLDetailsElement).open)) return;
+        await details.locator(":scope > summary").click({ position: { x: 4, y: 4 }, timeout: 5000 });
+      }
+      await openDetails(round);
+      const steps = round.locator(".work-detail-toggle");
+      if (await steps.getAttribute("aria-expanded") !== "true") await steps.click({ timeout: 5000 });
+      const group = round.locator(".work-action-group").filter({ has: page.locator('[title="1 computer use action"]') });
+      await group.waitFor({ timeout: 5000 });
+      await openDetails(group);
+      const entry = group.locator('details.work-entry[data-visual-scroll-anchor*="cua-action"]');
+      const summary = entry.locator(":scope > summary");
+      await summary.getByText("Computer Use", { exact: true }).waitFor({ timeout: 5000 });
+      await summary.getByText("Saving the report · Click element #23 · Press super+s · Inspect app · +1 more", { exact: true }).waitFor({ timeout: 5000 });
+      assert.equal(await summary.locator("svg use").first().getAttribute("href"), "#supergit-tool-icon-computer_use");
+      await openDetails(entry);
+      await entry.getByRole("listitem").filter({ hasText: "Capture screenshot" }).waitFor({ timeout: 5000 });
+      await entry.getByText("Report saved", { exact: true }).waitFor({ timeout: 5000 });
+      const batch = group.locator('details.work-entry[data-visual-scroll-anchor*="batch-actions"]');
+      await batch.locator(":scope > summary").getByText("+1 call", { exact: true }).waitFor({ timeout: 5000 });
+      await openDetails(batch);
+      const calls = batch.getByRole("listitem");
+      await calls.filter({ hasText: "Read report.ts:1-20" }).waitFor({ timeout: 5000 });
+      assert.deepEqual(await calls.allTextContents(), ["Check git status", "Read report.ts:1-20"]);
+    } finally {
+      usageHistoryItems = [];
+      await page?.close();
+    }
+  }, 30000);
+
   test("keeps offscreen image subscriptions stable through text updates and loads on entry", async () => {
     let currentPage: Page | undefined;
     let requests = 0;

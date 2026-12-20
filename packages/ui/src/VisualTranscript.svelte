@@ -27,10 +27,17 @@
   import ToolIcon from "./ToolIcon.svelte";
   import { formatAbsoluteTimeTitle } from "./display-helpers";
   import type {
+    AgentTranscriptBlock,
     ContextCompactionDetails,
     ModelsDevPricingSnapshot,
   } from "@treetop/nicifier";
-  import { visualWorkWithSubagentUsage, type SessionAgentUsage } from "@treetop/nicifier";
+  import {
+    isComputerUseToolName,
+    visualComputerUseActions,
+    visualToolInvocationBlocks,
+    visualWorkWithSubagentUsage,
+    type SessionAgentUsage,
+  } from "@treetop/nicifier";
   import {
     buildVisualWorkDisplayEntries,
     buildVisibleVisualWorkDisplayEntries,
@@ -160,6 +167,7 @@
     streaming?: boolean;
     toolName?: string;
     toolInput?: unknown;
+    toolInvocations?: AgentTranscriptBlock["toolInvocations"];
     toolUseId?: string;
     approvalPolicy?: string;
     approvalDecision?: string;
@@ -1411,6 +1419,11 @@
       name.includes("bash") ||
       name.includes("shell") ||
       name.includes("exec") ||
+      name === "codex_tool_script" ||
+      name === "clock.curr_time" ||
+      name === "send_message_to_user_async" ||
+      name === "sleep" ||
+      (name === "wait" && workEntryToolPreview(block) === "Wait for background tool") ||
       name.includes("evaluate_script") ||
       name.includes("navigate_page") ||
       name.includes("new_page") ||
@@ -1441,10 +1454,16 @@
     result: ReturnType<typeof cleanVisualToolResultText>,
     toolName?: string,
   ): string {
-    const parts = [toolName ? `${toolName} result` : result.title];
+    const parts = [toolName ? `${toolDisplayName(toolName)} result` : result.title];
     const duration = formatToolWallTime(result.wallTimeSeconds);
     if (duration) parts.push(duration);
     return parts.join(" · ");
+  }
+
+  function toolDisplayName(toolName?: string): string {
+    if (toolName && isComputerUseToolName(toolName)) return "Computer Use";
+    if (toolName === "codex_tool_script") return "Tool script";
+    return toolName ?? "tool";
   }
 
   function toolResultMeta(
@@ -2829,6 +2848,8 @@
     {:else if b.type === "tool_use"}
       {@const remoteHost = visualToolRemoteHostLabel(b)}
       {@const subagent = visualSubagentMetaFromBlock(b)}
+      {@const preview = isComputerUseToolName(b.toolName ?? "") || b.toolName === "codex_tool_script"
+        ? workEntryToolPreview(b) : inputPreview(b.toolInput)}
       <div class="block tool-use">
         {#if subagent}
           {@render renderSubagentBadge(subagent)}
@@ -2843,9 +2864,9 @@
           {@render renderRemoteHostBadge(remoteHost)}
           {@render renderToolEnvBadges(b)}
           {@render renderToolConfigBadges(b)}
-          <span class="tool-name">{b.toolName ?? "tool"}</span>
-          <code class="tool-input" title={inputPreview(b.toolInput)}>
-            {inputPreview(b.toolInput)}
+          <span class="tool-name">{toolDisplayName(b.toolName)}</span>
+          <code class="tool-input" title={preview}>
+            {preview}
           </code>
         {/if}
       </div>
@@ -3061,6 +3082,8 @@
     {:else if b.type === "tool_use"}
       {@const inputCode = visualToolCallPayloadText(b)}
       {@const inlineScript = visualToolInlineScript(b)}
+      {@const computerUseActions = visualComputerUseActions(b)}
+      {@const batch = (b.toolInvocations?.length ?? 0) > 1 ? visualToolInvocationBlocks(b) : []}
       {@const subagent = visualSubagentMetaFromBlock(b)}
       {#if subagent}
         <div class="work-step-detail subagent-detail">
@@ -3071,10 +3094,30 @@
           {/if}
         </div>
       {/if}
+      {#if computerUseActions.length}
+        <div class="md work-tool-code">
+          <div class="work-tool-output-label">Computer Use actions</div>
+          <ol>
+            {#each computerUseActions as action}
+              <li>{action}</li>
+            {/each}
+          </ol>
+        </div>
+      {/if}
+      {#if batch.length}
+        <div class="md work-tool-code">
+          <div class="work-tool-output-label">Tool calls</div>
+          <ol>
+            {#each batch as call}
+              <li>{visualToolPreviewText(call) || toolDisplayName(call.toolName)}</li>
+            {/each}
+          </ol>
+        </div>
+      {/if}
       {#if inputCode}
         <div class="md work-tool-code">
           <div class="work-tool-output-label">
-            {b.toolName ?? "tool"} input
+            {toolDisplayName(b.toolName)} input
           </div>
           {@html markdownCodeBlockHtml(
             inputCode,
@@ -3083,7 +3126,7 @@
         </div>
       {:else}
         <div class="work-tool-empty-text">
-          {b.toolName ?? "tool"} input: no payload
+          {toolDisplayName(b.toolName)} input: no payload
         </div>
       {/if}
       {#if inlineScript}
@@ -3555,7 +3598,7 @@
                                       )}
                                       {#if !toolUsesInlineCommandLabel(toolBlock)}
                                         <span
-                                          >{toolBlock.toolName ?? "tool"}</span
+                                          >{toolDisplayName(toolBlock.toolName)}</span
                                         >
                                       {/if}
                                     </span>
@@ -3602,6 +3645,10 @@
                                     )}
                                   {/if}
                                   {@render renderToolApprovalBadge(toolBlock)}
+                                  {#if (toolBlock.toolInvocations?.length ?? 0) > 1}
+                                    {@const extraCalls = toolBlock.toolInvocations!.length - 1}
+                                    <span class="work-tool-meta">+{extraCalls} {extraCalls === 1 ? "call" : "calls"}</span>
+                                  {/if}
                                   {#each commandResultBadges as badge}
                                     <span
                                       class="work-tool-meta"

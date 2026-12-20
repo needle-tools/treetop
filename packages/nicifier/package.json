@@ -19,6 +19,9 @@
     "build": "bun build src/index.ts --outdir dist --target node --format esm",
     "prepack": "bun run build"
   },
+  "dependencies": {
+    "acorn": "^8.16.0"
+  },
   "publishConfig": {
     "access": "public"
   }

@@ -7,6 +7,7 @@ import type {
 } from "./core/index.js";
 import {
   cleanVisualToolResultText,
+  isComputerUseToolName,
   visualFileEditSummaryForBlock,
   visualFileEditTotals,
   visualToolInlineScriptLanguageLabel,
@@ -267,7 +268,10 @@ const projectedToolInvocations = new WeakMap<MessageBlock, readonly MessageBlock
 
 function toolUseBlocks(entry: VisualWorkDisplayEntryLike): readonly MessageBlock[] {
   const block = toolUseBlock(entry);
-  if (!block) return [];
+  return block ? visualToolInvocationBlocks(block) : [];
+}
+
+export function visualToolInvocationBlocks(block: MessageBlock): readonly MessageBlock[] {
   if (!block.toolInvocations?.length) return [block];
   const cached = projectedToolInvocations.get(block);
   if (cached) return cached;
@@ -292,8 +296,10 @@ function toolResultBlock(
 }
 
 function inferToolCategory(toolBlock: MessageBlock | undefined): string {
-  const preview = visualToolPreviewText(toolBlock).toLowerCase();
   const name = (toolBlock?.toolName ?? "").toLowerCase();
+  if (isComputerUseToolName(name)) return "computer_use";
+  if (name === "codex_tool_script") return "codex_tool_script";
+  const preview = visualToolPreviewText(toolBlock).toLowerCase();
   if (visualFileEditSummaryForBlock(toolBlock)) return "edit";
   if (name.includes("image") || preview.includes("image")) return "image";
   if (name.includes("browser") || name.includes("page")) return "browser";
@@ -353,6 +359,10 @@ function categoryLabel(category: string): string {
       return "test";
     case "browser":
       return "browser action";
+    case "computer_use":
+      return "computer use action";
+    case "codex_tool_script":
+      return "tool script";
     case "docker":
       return "docker action";
     case "database":
@@ -382,6 +392,10 @@ function categoryIconName(category: string): string {
       return "test";
     case "browser":
       return "list_pages";
+    case "computer_use":
+      return "computer_use";
+    case "codex_tool_script":
+      return "codex_tool_script";
     case "docker":
       return "docker";
     case "database":

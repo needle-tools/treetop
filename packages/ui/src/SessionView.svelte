@@ -2554,6 +2554,7 @@
       const historyMessages = codexAppHistoryMessagesFromTurnPage(
         body.thread,
         codexLiveNormalizeContext,
+        { seedToolScripts: !cursor && codexAppLiveTurnIds.size === 0 },
       ) as NormalizedMessage[];
       const threadStartedAt = codexAppThreadStartedAt(body.thread);
       const historyTurnIds = codexAppHistoryTurnIds(body.thread);

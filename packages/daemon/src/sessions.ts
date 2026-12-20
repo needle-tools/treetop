@@ -1871,6 +1871,7 @@ const MAX_TAIL_BYTES = 64 * 1024 * 1024; // 64 MB
  *  an intermediate cd-into-subdir line, the wrong cwd propagates to the
  *  resume PTY → "No conversation found with session ID". */
 const HEAD_META_BYTES = 64 * 1024;
+const MAX_TOOL_SCRIPT_PREFIX_BYTES = 4 * 1024 * 1024;
 
 /** Scan up to HEAD_META_BYTES from the start of a session JSONL and
  *  return the first cwd / sessionId / timestamp. Cheap line walk;
@@ -1883,6 +1884,7 @@ async function readSessionHeadMeta(
   cwd?: string;
   sessionId?: string;
   startedAt?: string;
+  forked?: boolean;
 }> {
   if (fileSize === 0) return {};
   const size = Math.min(headBytes, fileSize);
@@ -1892,6 +1894,7 @@ async function readSessionHeadMeta(
   let cwd: string | undefined;
   let sessionId: string | undefined;
   let startedAt: string | undefined;
+  let forked: boolean | undefined;
   for (const line of text.split("\n")) {
     if (!line) continue;
     let obj: Record<string, unknown>;
@@ -1903,13 +1906,13 @@ async function readSessionHeadMeta(
     if (!cwd && typeof obj.cwd === "string") cwd = obj.cwd;
     // Codex 0.130+ puts cwd under payload.cwd on a session_meta event.
     if (
-      !cwd &&
       obj.type === "session_meta" &&
       obj.payload &&
       typeof obj.payload === "object"
     ) {
       const p = obj.payload as Record<string, unknown>;
-      if (typeof p.cwd === "string") cwd = p.cwd;
+      forked = typeof p.forked_from_id === "string";
+      if (!cwd && typeof p.cwd === "string") cwd = p.cwd;
       if (!sessionId && typeof p.id === "string") sessionId = p.id;
     }
     if (!sessionId && typeof obj.sessionId === "string")
@@ -1918,7 +1921,38 @@ async function readSessionHeadMeta(
       startedAt = obj.timestamp;
     if (cwd && sessionId && startedAt) break;
   }
-  return { cwd, sessionId, startedAt };
+  return { cwd, sessionId, startedAt, forked };
+}
+
+async function primeCodexToolScriptPrefix(
+  fh: Awaited<ReturnType<typeof open>>,
+  tailStart: number,
+  seamBytes: number,
+  context: CodexParseContext,
+): Promise<void> {
+  const buffer = Buffer.alloc(tailStart);
+  await fh.read(buffer, 0, buffer.length, 0);
+  const normalize = codexTranscriptNormalizer(context);
+  const firstSeamNewline = buffer.indexOf(0x0a, tailStart - seamBytes);
+  const prefixEnd = firstSeamNewline === -1 ? buffer.length : firstSeamNewline + 1;
+  // Select only complete tool call records. The prefix contains no messages
+  // to render and may contain large image or command result records.
+  let cursor = 0;
+  while (true) {
+    const match = buffer.indexOf('"custom_tool_call"', cursor);
+    if (match === -1 || match >= prefixEnd) return;
+    const end = buffer.indexOf(0x0a, match);
+    if (end === -1) return;
+    const start = buffer.lastIndexOf(0x0a, match) + 1;
+    cursor = end + 1;
+    const line = buffer.subarray(start, end);
+    if (!line.includes("store")) continue;
+    try {
+      normalize.primeToolScriptContext(JSON.parse(line.toString("utf8")));
+    } catch {
+      // A malformed prefix record can't supply tool context.
+    }
+  }
 }
 
 async function primeCodexNormalizerBeforeTail(
@@ -1990,11 +2024,18 @@ export async function tailParseSessionFile(
     const headMeta = await readSessionHeadMeta(fh, st.size, headBytes);
     const readSize = Math.min(tailBytes, st.size);
     const startPos = st.size - readSize;
+    const buf = Buffer.alloc(readSize);
+    await fh.read(buf, 0, readSize, startPos);
+    // Older definitions are useful only when we can check the complete
+    // prefix for redefinitions. Keep the extra read bounded and on demand.
+    if (agent === "codex" && !headMeta.forked && headBytes > 0 && startPos > headBytes &&
+        startPos <= MAX_TOOL_SCRIPT_PREFIX_BYTES && buf.includes('"custom_tool_call"') &&
+        buf.includes("load")) {
+      await primeCodexToolScriptPrefix(fh, startPos, headBytes, context);
+    }
     const codexSeam = agent === "codex"
       ? await primeCodexNormalizerBeforeTail(fh, startPos, headBytes, context)
       : undefined;
-    const buf = Buffer.alloc(readSize);
-    await fh.read(buf, 0, readSize, startPos);
     let text: string;
     // Drop the first (potentially partial) line if we didn't start at offset 0.
     if (startPos > 0) {

@@ -63,9 +63,9 @@ export interface VisualToolEnvAssignment {
 }
 
 export type VisualCommandSummary =
-  | { kind: "read"; targets: string[] }
+  | { kind: "read"; targets: string[]; firstBytes?: number }
   | { kind: "directory"; targets: string[] }
-  | { kind: "logs"; targets: string[]; tailLines?: number }
+  | { kind: "logs"; targets: string[]; tailLines?: number; columnLimit?: number }
   | { kind: "search"; pattern: string; paths: string[]; source?: string }
   | { kind: "find"; root: string; patterns: string[] }
   | { kind: "batch-files"; tool: string; targets: string[] }

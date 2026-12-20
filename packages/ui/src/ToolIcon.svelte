@@ -23,6 +23,8 @@
     | "reload"
     | "wait"
     | "click"
+    | "computer_use"
+    | "codex_tool_script"
     | "screenshot"
     | "snapshot"
     | "image"
@@ -33,6 +35,8 @@
 
   function kindFor(toolName: string): IconKind {
     const n = toolName.toLowerCase();
+    if (n === "computer_use" || n === "computer_use_reset") return "computer_use";
+    if (n === "codex_tool_script") return "codex_tool_script";
     if (n === "agent_response" || n === "assistant_response")
       return "message";
     if (n.includes("cmake") || n.includes("configure")) return "configure";
@@ -175,6 +179,13 @@
     <symbol id="${ICON_PREFIX}-click" viewBox="0 0 24 24">
       <path d="M5 3l12 11-5.2 1.1 2.3 5.1-2.7 1.2-2.3-5.1L5 20V3z" />
       <path d="M16 4h3v3" />
+    </symbol>
+    <symbol id="${ICON_PREFIX}-computer_use" viewBox="0 0 24 24">
+      <rect x="3" y="3" width="18" height="14" rx="2" />
+      <path d="M8 21h8m-4-4v4M8 7l7 4-3 1-1 3z" />
+    </symbol>
+    <symbol id="${ICON_PREFIX}-codex_tool_script" viewBox="0 0 24 24">
+      <path d="m8 7-5 5 5 5m8-10 5 5-5 5m-2-12-4 14" />
     </symbol>
     <symbol id="${ICON_PREFIX}-screenshot" viewBox="0 0 24 24">
       <path d="M4 7h4l1.4-2h5.2L16 7h4v12H4z" />

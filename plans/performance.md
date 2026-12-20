@@ -1373,6 +1373,24 @@ script. Package manager names in test previews agree with the runner badge.
 A package script owns its arguments, so they do not count as a runtime or
 source preview. Separately invoked code in the same shell chain still does.
 
+Codex Computer Use rows retain the MCP tool namespace in both app-server
+and JSONL history. The nicifier extracts literal action targets from bounded
+JavaScript and caches the preview alongside other tool previews. Typed and
+pasted values stay in the expandable tool details.
+
+Functions tool summaries project literal arguments from recorded helper
+definitions without running JavaScript. Live call snapshots preserve the
+summary assigned at start. The Codex tail loader reads earlier definitions
+only when the tail references stored values and the complete preceding prefix
+fits in the lookback budget. Prefix priming reads tool calls without replaying
+prior messages or results.
+
+Unresolved Functions helpers have a JavaScript preview with their recorded
+helper name. The expanded batch reuses the work overview's cached invocations
+and retains unresolved helper calls alongside resolved ones. Bounded file
+read summaries preserve the source path and visible line, byte, or column
+limits.
+
 Older-history paging now starts within 2.5 viewports of the top (with a 600px
 minimum lead) and shows a geometry-preserving loading skeleton while a backing
 request is outstanding. The single shared session scroll controller publishes

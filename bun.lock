@@ -28,6 +28,9 @@
     "packages/nicifier": {
       "name": "@treetop/nicifier",
       "version": "0.0.0",
+      "dependencies": {
+        "acorn": "^8.16.0",
+      },
     },
     "packages/site": {
       "name": "@supergit/site",

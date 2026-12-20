@@ -5,6 +5,7 @@ import {
   codexCollabAgentToolCallFields,
   parseCodexImageWrapper,
   parseCodexToolScriptInvocations,
+  primaryCodexToolScriptInvocation,
   visualFileEditSummaryForBlock,
 } from "./tool-preview.js";
 import {
@@ -748,6 +749,7 @@ export function createCodexTranscriptNormalizer(options: CodexTranscriptNormaliz
   const clip = clipTranscriptText;
   const clipInput = clipTranscriptValue;
   const toolNames = new Map<string, string>();
+  const toolScriptStore = new Map<string, string>();
   const normalizeContext = createCodexContextUpdateNormalizer();
   const usageState: CodexTranscriptUsageState = {};
   let latestContextTokens: number | undefined;
@@ -794,6 +796,17 @@ export function createCodexTranscriptNormalizer(options: CodexTranscriptNormaliz
   };
 
   return {
+    primeToolScriptContext(value: unknown): void {
+      const row = object(value);
+      if (row?.type !== "response_item") return;
+      const payload = object(row.payload);
+      if (payload?.type !== "custom_tool_call" ||
+          canonicalCodexToolName(string(payload, "name") ?? "") !== "exec_command") return;
+      const input = string(payload, "input");
+      if (input && /\bstore\s*\(/.test(input)) {
+        parseCodexToolScriptInvocations(input, toolScriptStore);
+      }
+    },
     ingestTruncatedPrefix(prefix: string): CodexTranscriptRecordResult {
       const isCompaction = /"type"\s*:\s*"compacted"/.test(prefix) ||
         /"type"\s*:\s*"compact_context"/.test(prefix);
@@ -1101,12 +1114,21 @@ export function createCodexTranscriptNormalizer(options: CodexTranscriptNormaliz
       }
       if (payloadType === "function_call" || payloadType === "custom_tool_call") {
         const id = string(payload, "call_id") ?? string(payload, "id");
-        const rawName = canonicalCodexToolName(string(payload, "name") ?? (payloadType === "custom_tool_call" ? "custom_tool" : "function_call"));
+        const reportedName = string(payload, "name") ??
+          (payloadType === "custom_tool_call" ? "custom_tool" : "function_call");
+        const rawName = canonicalCodexToolName(
+          reportedName,
+          string(payload, "namespace"),
+        );
         let input: unknown = payloadType === "function_call" ? payload.arguments : payload.input;
         if (typeof input === "string") { try { input = JSON.parse(input); } catch {} }
-        const invocations = rawName === "exec_command" && typeof input === "string" ? parseCodexToolScriptInvocations(input) : [];
-        const primary = invocations[0];
-        const name = primary?.toolName ?? rawName;
+        const invocations = rawName === "exec_command" && typeof input === "string"
+          ? parseCodexToolScriptInvocations(input, toolScriptStore) : [];
+        const primary = primaryCodexToolScriptInvocation(invocations);
+        const name = primary?.toolName ?? (
+          payloadType === "custom_tool_call" && reportedName === "exec" && typeof input === "string"
+            ? "codex_tool_script" : rawName
+        );
         const fullInput = primary?.toolInput ?? input;
         input = clipInput(fullInput);
         rememberTool(id, name);

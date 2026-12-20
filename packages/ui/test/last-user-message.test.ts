@@ -4272,6 +4272,22 @@ describe("visual tool payload display helpers", () => {
     ).toEqual(["logs/storm.log"]);
   });
 
+  it("makes bounded file reads readable through tight pipelines", () => {
+    const cases = [
+      ["head -185 src/App.svelte", "Read App.svelte:1-185"],
+      ["head -c 700 src/app.js", "Read app.js first 700 bytes"],
+      ["cat 'src/my file.ts'|head -85", "Read my file.ts:1-85"],
+      ["cat target/build.log|tail -45", "Read logs build.log last 45"],
+      ["tail -40 target/test.log|cut -c1-200", "Read logs test.log last 40 · first 200 columns"],
+    ];
+    for (const [command, label] of cases) {
+      expect(nicifyCommand(command!).text).toBe(label!);
+      expect(nicifyCommand(command!).fullyNicified).toBe(true);
+    }
+    expect(nicifyCommand("head -n -3 src/app.js").fullyNicified).toBe(false);
+    expect(nicifyCommand("cat a.ts b.ts|head -3").fullyNicified).toBe(false);
+  });
+
   it("keeps standalone environment commands separate at shell boundaries", () => {
     for (const command of [
       "env\nrg --files src",

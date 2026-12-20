@@ -1,3 +1,4 @@
+import { parse, type AnyNode, type CallExpression, type Expression } from "acorn";
 import type {
   VisualFileEdit,
   VisualFileEditSummary,
@@ -150,12 +151,212 @@ function subagentStringField(value: unknown): string | undefined {
 export function parseCodexToolScriptInvocation(
   source: string,
 ): CodexToolScriptInvocation | undefined {
-  return parseCodexToolScriptInvocations(source)[0];
+  return primaryCodexToolScriptInvocation(parseCodexToolScriptInvocations(source));
+}
+
+export function primaryCodexToolScriptInvocation(
+  invocations: readonly CodexToolScriptInvocation[],
+): CodexToolScriptInvocation | undefined {
+  const resolved = invocations.filter(call => call.toolName !== "codex_tool_script");
+  return resolved.find(call => call.toolName !== "write_stdin") ?? resolved[0];
 }
 
 export function parseCodexToolScriptInvocations(
   source: string,
+  stored = new Map<string, string>(),
 ): CodexToolScriptInvocation[] {
+  const tree = codexScriptTree(source);
+  if (!tree) return parsePartialCodexToolScript(source);
+  const bindings = new Map<string, unknown>();
+  const invocations: CodexToolScriptInvocation[] = [];
+  walkCodexScript(tree, node => {
+    if (node.type === "VariableDeclarator" && node.id.type === "Identifier") {
+      bindings.set(node.id.name, codexScriptValue(node.init, bindings, stored));
+    }
+    if (node.type !== "CallExpression") return;
+    const [arg, value] = node.arguments;
+    if (node.callee.type === "Identifier" && node.callee.name === "store") {
+      const key = codexScriptValue(arg, bindings, stored);
+      if (typeof key !== "string" || key.length > 128) return;
+      const data = codexScriptValue(value, bindings, stored);
+      stored.delete(key);
+      if (typeof data === "string" && data.length <= 16 * 1024) {
+        if (stored.size >= 32) stored.delete(stored.keys().next().value!);
+        stored.set(key, data);
+      }
+      return;
+    }
+    const toolName = codexScriptToolName(node);
+    if (toolName) {
+      const input = codexScriptValue(arg, bindings, stored);
+      invocations.push({ toolName, toolInput: input ?? (arg ? source.slice(arg.start, arg.end) : undefined) });
+      return;
+    }
+    const adapter = node.callee;
+    if (adapter.type !== "CallExpression" || adapter.callee.type !== "Identifier" ||
+        adapter.callee.name !== "eval" || !isCodexScriptLoad(adapter.arguments[0])) return;
+    const definition = codexScriptValue(adapter.arguments[0], bindings, stored);
+    const input = node.arguments.map(value => codexScriptValue(value, bindings, stored));
+    const invocation = typeof definition === "string" ? codexStoredToolInvocation(definition, input, stored) : undefined;
+    invocations.push(invocation ?? { toolName: "codex_tool_script", toolInput: source.slice(node.start, node.end) });
+  });
+  return invocations.some(call => call.toolName !== "codex_tool_script") ? invocations : [];
+}
+
+function codexScriptTree(source: string) {
+  if (source.length > 128 * 1024) return undefined;
+  try {
+    return parse(source, {
+      ecmaVersion: "latest",
+      sourceType: "module",
+      allowReturnOutsideFunction: true,
+    });
+  } catch {
+    return undefined;
+  }
+}
+
+function walkCodexScript(
+  value: unknown,
+  visit: (node: AnyNode) => void,
+  skipFunctionBodies = false,
+): void {
+  if (!value || typeof value !== "object") return;
+  if (Array.isArray(value)) {
+    for (const child of value) walkCodexScript(child, visit, skipFunctionBodies);
+    return;
+  }
+  const node = value as Record<string, unknown>;
+  if (typeof node.type !== "string") return;
+  if (skipFunctionBodies && (node.type === "ArrowFunctionExpression" ||
+      node.type === "FunctionExpression" || node.type === "FunctionDeclaration")) return;
+  for (const child of Object.values(node)) walkCodexScript(child, visit, skipFunctionBodies);
+  visit(value as AnyNode);
+}
+
+function isCodexScriptLoad(node: unknown): node is CallExpression {
+  const call = node as CallExpression | undefined;
+  return call?.type === "CallExpression" && call.callee.type === "Identifier" &&
+    call.callee.name === "load";
+}
+
+function codexScriptToolName(call: CallExpression): string | undefined {
+  const callee = call.callee;
+  if (callee.type !== "MemberExpression" || callee.object.type !== "Identifier" ||
+      callee.object.name !== "tools" || callee.computed || callee.property.type !== "Identifier") return undefined;
+  return canonicalCodexToolName(callee.property.name.replace(/__/g, "."));
+}
+
+function codexScriptValue(
+  node: CallExpression["arguments"][number] | null | undefined,
+  bindings: ReadonlyMap<string, unknown>,
+  stored: ReadonlyMap<string, string>,
+): unknown {
+  if (isCodexScriptLoad(node)) {
+    const key = codexScriptValue(node.arguments[0], bindings, stored);
+    return typeof key === "string" ? stored.get(key) : undefined;
+  }
+  switch (node?.type) {
+    case "Literal":
+      return typeof node.value === "string" || typeof node.value === "number" ||
+        typeof node.value === "boolean" || node.value === null ? node.value : undefined;
+    case "Identifier":
+      return bindings.get(node.name);
+    case "TemplateLiteral": {
+      let value = node.quasis[0]?.value.cooked;
+      if (typeof value !== "string") return undefined;
+      for (const [index, expression] of node.expressions.entries()) {
+        const part = codexScriptValue(expression, bindings, stored);
+        const suffix = node.quasis[index + 1]?.value.cooked;
+        if ((typeof part !== "string" && typeof part !== "number") || typeof suffix !== "string") return undefined;
+        if (value.length + String(part).length + suffix.length > 128 * 1024) return undefined;
+        value += String(part) + suffix;
+      }
+      return value;
+    }
+    case "BinaryExpression": {
+      if (node.operator !== "+" || node.left.type === "PrivateIdentifier") return undefined;
+      const left = codexScriptValue(node.left, bindings, stored);
+      const right = codexScriptValue(node.right, bindings, stored);
+      return typeof left === "string" && (typeof right === "string" || typeof right === "number") &&
+        left.length + String(right).length <= 128 * 1024 ? left + String(right) : undefined;
+    }
+    case "ObjectExpression": {
+      const fields: Record<string, unknown> = Object.create(null);
+      for (const property of node.properties) {
+        if (property.type === "SpreadElement") {
+          const spread = codexScriptValue(property.argument, bindings, stored);
+          if (spread === undefined) return undefined;
+          if (spread && typeof spread === "object") Object.assign(fields, spread);
+        } else if (property.kind === "init" && !property.computed) {
+          const key = property.key.type === "Identifier" ? property.key.name :
+            codexScriptValue(property.key, bindings, stored);
+          if (typeof key === "string") fields[key] = codexScriptValue(property.value as Expression, bindings, stored);
+        }
+      }
+      return fields;
+    }
+    case "ArrayExpression":
+      return node.elements.map(value => codexScriptValue(value, bindings, stored));
+    case "UnaryExpression": {
+      if (node.operator !== "-") return undefined;
+      const value = codexScriptValue(node.argument, bindings, stored);
+      return typeof value === "number" ? -value : undefined;
+    }
+  }
+  return undefined;
+}
+
+/** Project the arguments of a single direct tool adapter recorded as text.
+ * The helper body itself is never executed. */
+function codexStoredToolInvocation(
+  definition: string,
+  values: unknown[],
+  stored: ReadonlyMap<string, string>,
+): CodexToolScriptInvocation | undefined {
+  const tree = codexScriptTree(definition);
+  const statement = tree?.body[0];
+  if (tree?.body.length !== 1 || statement?.type !== "ExpressionStatement") return undefined;
+  return codexToolAdapterInvocation(statement.expression, values, stored, 0);
+}
+
+function codexToolAdapterInvocation(
+  adapter: CallExpression["callee"],
+  values: unknown[],
+  stored: ReadonlyMap<string, string>,
+  depth: number,
+): CodexToolScriptInvocation | undefined {
+  if (depth >= 4 || values.some(value => value === undefined)) return undefined;
+  if (adapter.type !== "ArrowFunctionExpression" && adapter.type !== "FunctionExpression") return undefined;
+  const bindings = new Map<string, unknown>();
+  for (const [index, param] of adapter.params.entries()) {
+    if (param.type === "Identifier") bindings.set(param.name, values[index]);
+    else if (param.type === "AssignmentPattern" && param.left.type === "Identifier") {
+      const value = index < values.length ? values[index] : codexScriptValue(param.right, bindings, stored);
+      bindings.set(param.left.name, value);
+    } else return undefined;
+  }
+  const invocations: CodexToolScriptInvocation[] = [];
+  walkCodexScript(adapter.body, node => {
+    if (node.type !== "CallExpression") return;
+    const toolName = codexScriptToolName(node);
+    if (toolName) {
+      invocations.push({ toolName, toolInput: codexScriptValue(node.arguments[0], bindings, stored) });
+      return;
+    }
+    if (node.callee.type === "ArrowFunctionExpression" || node.callee.type === "FunctionExpression") {
+      const inputs = node.arguments.map(arg => codexScriptValue(arg, bindings, stored));
+      const nested = codexToolAdapterInvocation(node.callee, inputs, stored, depth + 1);
+      if (nested) invocations.push(nested);
+    }
+  }, true);
+  const invocation = invocations[0];
+  if (invocations.length !== 1 || invocation?.toolInput === undefined) return undefined;
+  if (invocation.toolName === "exec_command" && !stringFromToolInputField(invocation.toolInput, "cmd")) return undefined;
+  return invocation;
+}
+
+function parsePartialCodexToolScript(source: string): CodexToolScriptInvocation[] {
   const invocations: CodexToolScriptInvocation[] = [];
   const pattern = /tools\.([A-Za-z_$][\w$]*)\s*\(/g;
   let call: RegExpExecArray | null;
@@ -177,12 +378,25 @@ export function parseCodexToolScriptInvocations(
   return invocations;
 }
 
-export function canonicalCodexToolName(name: string): string {
+export function canonicalCodexToolName(name: string, namespace?: string): string {
   if (name === "exec") return "exec_command";
   if (name === "image_gen.imagegen" || name === "imagegen.imagegen") {
     return "image_generation_call";
   }
-  return name;
+  return codexComputerUseToolName(name, namespace) ?? name;
+}
+
+export function codexComputerUseToolName(name: string, namespace?: string): string | undefined {
+  const computerTool = /^(?:mcp__)?cua_repl$/.test(namespace ?? "")
+    ? name
+    : /^(?:mcp__)?cua_repl(?:\.|__)(js|js_reset)$/.exec(name)?.[1];
+  if (computerTool === "js") return "computer_use";
+  if (computerTool === "js_reset") return "computer_use_reset";
+  return undefined;
+}
+
+export function isComputerUseToolName(name: string): boolean {
+  return name === "computer_use" || name === "computer_use_reset";
 }
 
 export interface CodexImageWrapper {
@@ -693,6 +907,7 @@ export function visualToolCallPayloadLanguage(
   block: MessageBlock | undefined,
 ): string {
   if (!block || block.type !== "tool_use") return "text";
+  if (block.toolName === "codex_tool_script") return "js";
   return typeof block.toolInput === "string" ? "text" : "json";
 }
 
@@ -782,6 +997,10 @@ export function visualToolIconNameForPreview(
   preview = visualToolPreviewText(block),
 ): string | undefined {
   const toolName = (block?.toolName ?? "").toLowerCase();
+  if (isComputerUseToolName(toolName)) return "computer_use";
+  if (toolName === "codex_tool_script") return "codex_tool_script";
+  if (toolName === "clock.curr_time" || toolName === "sleep") return "wait_for";
+  if (toolName === "send_message_to_user_async") return "agent_response";
   const commandLikeTool =
     toolName === "exec_command" ||
     toolName === "bash" ||
@@ -2074,6 +2293,12 @@ function computeVisualToolPreviewParts(
   if (!block || block.type !== "tool_use") return [];
   const name = (block.toolName ?? "").toLowerCase();
   const input = block.toolInput;
+  if (isComputerUseToolName(name)) {
+    return textPreviewParts(computerUsePreview(block, name));
+  }
+  if (name === "codex_tool_script" && typeof input === "string") {
+    return textPreviewParts(codexToolScriptPreview(input));
+  }
   const webPreview = visualWebRunPreviewParts(name, input);
   if (webPreview) return webPreview;
   const structuredInlineScript = inlineScriptFromStructuredTool(
@@ -2106,7 +2331,9 @@ export function visualToolPreviewParts(
   block: MessageBlock | undefined,
   context?: VisualToolPreviewContext,
 ): VisualToolPreviewPart[] {
-  if (!block || context) return computeVisualToolPreviewParts(block, context);
+  if (!block || (context && block.toolName !== "codex_tool_script")) {
+    return computeVisualToolPreviewParts(block, context);
+  }
   const cached = visualToolPreviewPartsCache.get(block);
   if (cached) return cached;
   const parts = computeVisualToolPreviewParts(block);
@@ -2444,15 +2671,259 @@ function textPreviewParts(text: string): VisualToolPreviewPart[] {
   return text ? [{ kind: "text", text }] : [];
 }
 
+function codexToolScriptPreview(source: string): string {
+  const helpers = new Set<string>();
+  const saved = new Set<string>();
+  walkCodexScript(codexScriptTree(source), node => {
+    if (node.type !== "CallExpression") return;
+    const callee = node.callee;
+    if (callee.type === "CallExpression" && callee.callee.type === "Identifier" &&
+        callee.callee.name === "eval" && isCodexScriptLoad(callee.arguments[0])) {
+      const key = callee.arguments[0].arguments[0];
+      if (key?.type === "Literal" && typeof key.value === "string") {
+        helpers.add(key.value.slice(0, 64));
+      }
+    } else if (callee.type === "Identifier" && callee.name === "store") {
+      const key = node.arguments[0];
+      if (key?.type === "Literal" && typeof key.value === "string") {
+        saved.add(key.value.slice(0, 64));
+      }
+    }
+  }, true);
+  const names = helpers.size ? helpers : saved;
+  if (!names.size) return "Run JavaScript tool script";
+  const labels = [...names].slice(0, 2).map(name => `“${name}”`);
+  const extra = names.size > labels.length ? ` · +${names.size - labels.length} more` : "";
+  const action = helpers.size ? "Run saved helper" : "Store tool value";
+  return `${action}${names.size === 1 ? "" : "s"} ${labels.join(", ")}${extra}`;
+}
+
+function computerUsePreview(block: MessageBlock, name: string): string {
+  if (name === "computer_use_reset") return "Reset Computer Use";
+  const title = stringFromToolInputField(block.toolInput, "title");
+  const actions = visualComputerUseActions(block);
+  const preview = actions.slice(0, 3);
+  if (actions.length > preview.length) {
+    preview.push(`+${actions.length - preview.length} more`);
+  }
+  if (title) preview.unshift(title.replace(/\s+/g, " "));
+  return preview.join(" · ") || "Run Computer Use script";
+}
+
+const computerUseActionsCache = new WeakMap<MessageBlock, readonly string[]>();
+
+export function visualComputerUseActions(block: MessageBlock): readonly string[] {
+  if (block.toolName !== "computer_use") return [];
+  const cached = computerUseActionsCache.get(block);
+  if (cached) return cached;
+  const code = stringFromToolInputField(block.toolInput, "code");
+  const actions: string[] = [];
+  // REPL calls can contain arbitrary JavaScript. Only describe literal
+  // targets and never evaluate expressions or expose typed/pasted values.
+  if (code && code.length <= 16_384) {
+    walkCodexScript(codexScriptTree(code), node => {
+      if (node.type !== "CallExpression") return;
+      const action = computerUseAction(node);
+      if (action) actions.push(action);
+    });
+  }
+  computerUseActionsCache.set(block, actions);
+  return actions;
+}
+
+function computerUseLiteral(node?: Expression | null): string | number | undefined {
+  if (node?.type === "UnaryExpression" && node.operator === "-" &&
+      node.argument.type === "Literal" && typeof node.argument.value === "number") {
+    return -node.argument.value;
+  }
+  if (node?.type !== "Literal") return undefined;
+  if (typeof node.value === "number") return node.value;
+  if (typeof node.value === "string" && node.value.trim()) {
+    const text = node.value.trim().replace(/\s+/g, " ");
+    return text.length > 64 ? `${text.slice(0, 63)}…` : text;
+  }
+  return undefined;
+}
+
+function computerUseObjectField(node: Expression | undefined, field: string) {
+  if (node?.type !== "ObjectExpression") return undefined;
+  for (const property of node.properties) {
+    if (property.type !== "Property") continue;
+    const key = !property.computed && property.key.type === "Identifier"
+      ? property.key.name : computerUseLiteral(property.key);
+    if (key === field) return computerUseLiteral(property.value as Expression);
+  }
+  return undefined;
+}
+
+function computerUsePoint(node?: Expression): string | undefined {
+  if (node?.type === "ArrayExpression") {
+    const [x, y] = node.elements;
+    if (x?.type === "SpreadElement" || y?.type === "SpreadElement") return undefined;
+    const point = [computerUseLiteral(x), computerUseLiteral(y)];
+    if (point.every(value => typeof value === "number")) return `(${point.join(", ")})`;
+    return undefined;
+  }
+  const x = computerUseObjectField(node, "x");
+  const y = computerUseObjectField(node, "y");
+  if (typeof x === "number" && typeof y === "number") return `(${x}, ${y})`;
+  return undefined;
+}
+
+function computerUseMemberName(node: CallExpression["callee"]): string | number | undefined {
+  if (node.type !== "MemberExpression" || node.property.type === "PrivateIdentifier") return undefined;
+  return !node.computed && node.property.type === "Identifier"
+    ? node.property.name : computerUseLiteral(node.property);
+}
+
+function computerUseLocator(node: CallExpression["callee"]): string | undefined {
+  if (node.type !== "CallExpression") return undefined;
+  const method = computerUseMemberName(node.callee);
+  if (node.callee.type === "MemberExpression" &&
+      (method === "first" || method === "last" || method === "nth" || method === "filter")) {
+    return computerUseLocator(node.callee.object);
+  }
+  const [target, options] = node.arguments;
+  if (target?.type === "SpreadElement") return undefined;
+  if (method === "getByRole") {
+    const name = options?.type === "SpreadElement" ? undefined : computerUseObjectField(options, "name");
+    const role = computerUseLiteral(target);
+    return name ? `“${name}”` : typeof role === "string" ? `the ${role}` : undefined;
+  }
+  if (method === "locator" || method === "getByText" || method === "getByLabel" ||
+      method === "getByTestId" || method === "getByPlaceholder") {
+    const value = computerUseLiteral(target);
+    if (typeof value === "string") return `“${value}”`;
+  }
+  return undefined;
+}
+
+function computerUsePage(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  try {
+    const url = new URL(value);
+    if (url.protocol === "https:" || url.protocol === "http:") {
+      return shortUrlForPreview(url.host + (url.pathname === "/" ? "" : url.pathname));
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+function computerUseAction(call: CallExpression): string | undefined {
+  if (call.callee.type !== "MemberExpression") return undefined;
+  const method = computerUseMemberName(call.callee);
+  const [first, second] = call.arguments;
+  const arg = first?.type === "SpreadElement" ? undefined : first;
+  const next = second?.type === "SpreadElement" ? undefined : second;
+  const literal = computerUseLiteral(arg);
+  const object = call.callee.object;
+  switch (method) {
+    case "click":
+    case "dblclick":
+    case "doubleClick":
+    case "hover": {
+      const verb = method === "click" ? "Click" : method === "hover" ? "Hover over" : "Double-click";
+      const node = computerUseObjectField(arg, "node_id") ?? literal;
+      const point = computerUsePoint(arg);
+      const target = computerUseLocator(object) ?? point ??
+        (typeof node === "number" || (typeof node === "string" && /^\d+$/.test(node)) ? `element #${node}` : undefined);
+      return target ? `${verb} ${target}` : verb;
+    }
+    case "pressKey":
+    case "keypress":
+    case "press": {
+      const key = literal ?? computerUseObjectField(arg, "key");
+      return typeof key === "string" ? `Press ${key}` : "Press key";
+    }
+    case "drag": {
+      const from = computerUsePoint(arg);
+      const to = computerUsePoint(next);
+      return from && to ? `Drag ${from} to ${to}` : "Drag";
+    }
+    case "scroll": {
+      const vertical = computerUseObjectField(arg, "scrollY") ?? computerUseObjectField(arg, "deltaY");
+      const horizontal = computerUseObjectField(arg, "scrollX") ?? computerUseObjectField(arg, "deltaX");
+      if (typeof vertical === "number" && vertical !== 0) {
+        return `Scroll ${vertical > 0 ? "down" : "up"} ${Math.abs(vertical)} px`;
+      }
+      if (typeof horizontal === "number" && horizontal !== 0) {
+        return `Scroll ${horizontal > 0 ? "right" : "left"} ${Math.abs(horizontal)} px`;
+      }
+      return "Scroll";
+    }
+    case "fill":
+    case "type":
+    case "typeText": {
+      const target = computerUseLocator(object);
+      return target ? `Enter text in ${target}` : "Enter text";
+    }
+    case "setValue": return typeof literal === "number" ? `Set value on element #${literal}` : "Set value";
+    case "paste": return "Paste text";
+    case "getAXState": return "Inspect app";
+    case "getAXStateAndScreenshot": return "Inspect app and capture screenshot";
+    case "getScreenshot":
+    case "screenshot": return "Capture screenshot";
+    case "domSnapshot":
+    case "get_visible_dom": return "Inspect page";
+    case "getApp": return typeof literal === "string" ? `Select app ${literal}` : "Select app";
+    case "getTab": {
+      const page = computerUsePage(computerUseObjectField(arg, "url"));
+      return page ? `Select tab ${page}` : "Select browser tab";
+    }
+    case "createBrowserTab": {
+      const page = computerUsePage(computerUseLiteral(next));
+      return page ? `Open tab ${page}` : "Open browser tab";
+    }
+    case "goto": {
+      const page = computerUsePage(literal);
+      return page ? `Navigate to ${page}` : "Navigate browser tab";
+    }
+    case "waitFor": {
+      const target = computerUseLocator(object);
+      const state = computerUseObjectField(arg, "state");
+      return target ? `Wait for ${target}${state ? ` to be ${state}` : ""}` : "Wait for page element";
+    }
+    case "reload": return "Reload page";
+    case "markDeliverable": return "Mark tab as deliverable";
+    case "rewriteDocumentation": return "Read Computer Use controls";
+    case "logs":
+      if (computerUseMemberName(object) === "dev") return "Read browser console";
+      break;
+    case "performSecondaryAction": {
+      const action = computerUseLiteral(next);
+      return typeof action === "string" && typeof literal === "number"
+        ? `${action} on element #${literal}` : "Use app element action";
+    }
+    case "getState": return "Inspect computer";
+    case "listApps": return "List apps";
+  }
+  return undefined;
+}
+
 function visualStructuredToolPreviewParts(
   toolName: string,
   input: unknown,
   context?: VisualToolPreviewContext,
 ): VisualToolPreviewPart[] | undefined {
+  if (toolName === "clock.curr_time") return textPreviewParts("Check current time");
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     return undefined;
   }
   const obj = input as Record<string, unknown>;
+  if (toolName === "wait" && typeof obj.cell_id === "string") return textPreviewParts("Wait for background tool");
+  if (toolName === "sleep" && typeof obj.duration_ms === "number" && Number.isFinite(obj.duration_ms) && obj.duration_ms >= 0) {
+    return textPreviewParts(`Wait ${obj.duration_ms / 1000}s`);
+  }
+  if (toolName === "send_message_to_user_async") {
+    const line = stringField(obj, "message")?.split(/\r?\n/, 1)[0]?.replace(/\*\*(.+?)\*\*/g, "$1");
+    const preview = line && (line.length <= 120 ? line : `${line.slice(0, 119)}…`);
+    return textPreviewParts(preview ? `Update user · ${preview}` : "Update user");
+  }
+  if (toolName === "write_stdin" && (typeof obj.session_id === "number" || typeof obj.session_id === "string")) {
+    const action = typeof obj.chars === "string" && obj.chars.length ? "Send input to terminal" : "Wait for terminal output";
+    return textPreviewParts(`${action} #${obj.session_id}`);
+  }
   if (isImageGenerationToolName(toolName)) {
     return textPreviewParts("Generate image");
   }
@@ -3370,7 +3841,7 @@ function visualCommandPreview(
     };
   }
 
-  if (summaries.every((summary) => summary.kind === "read")) {
+  if (summaries.every((summary) => summary.kind === "read" && !summary.firstBytes)) {
     const parts = readPreviewParts(
       summaries.flatMap((summary) =>
         summary.kind === "read" ? summary.targets : [],
@@ -3599,7 +4070,7 @@ function normalizeCommandSummaries(
   );
   if (directoryTargets.size === 0) return summaries;
   return summaries.filter((summary) => {
-    if (summary.kind !== "read" || summary.targets.length === 0) return true;
+    if (summary.kind !== "read" || summary.firstBytes || summary.targets.length === 0) return true;
     return !summary.targets.every((target) =>
       directoryTargets.has(normalizedSummaryTarget(target)),
     );
@@ -4764,6 +5235,9 @@ function summarizeShellCommand(
     return summarizeCopyMove(tokens);
   if (lowerName === "curl" || lowerName === "wget")
     return summarizeFetch(tokens);
+  if (lowerName === "head" && splitShellPipeline(command).length === 1) {
+    return summarizeHeadRead(fileReadWindow(tokens));
+  }
   if (lowerName === "tail") return summarizeTailRead(tokens);
   if (lowerName === "du") return summarizeDu(tokens);
   if (lowerName === "wc") return summarizeWc(tokens);
@@ -4787,6 +5261,7 @@ function summarizeShellCommand(
     return summarizeGetContentRead(tokens.map(cleanPowerShellBoundaryToken));
   }
   if (name === "cat" || name.toLowerCase() === "type") {
+    if (splitShellPipeline(command).length > 1) return undefined;
     return summarizeCatRead(tokens);
   }
   if (isSearchCommandName(name)) {
@@ -5706,7 +6181,50 @@ function lsofListenerTerms(command: string): string[] {
     });
 }
 
-function summarizeTailRead(tokens: string[]): VisualCommandSummary | undefined {
+interface FileReadWindow {
+  unit: "lines" | "bytes";
+  count: number;
+  paths: string[];
+}
+
+function fileReadWindow(tokens: string[]): FileReadWindow | undefined {
+  const paths: string[] = [];
+  let count = 10;
+  let unit: FileReadWindow["unit"] = "lines";
+  let positional = false;
+  for (let index = 1; index < tokens.length; index += 1) {
+    const token = tokens[index]!;
+    if (!positional && token === "--") {
+      positional = true;
+      continue;
+    }
+    if (!positional && token.startsWith("-")) {
+      const option = /^(?:(-n|-c)(\d*)|(--lines|--bytes)(?:=(\d+))?|-([0-9]+))$/.exec(token);
+      if (!option) return undefined;
+      const value = option[2] || option[4] || option[5] || tokens[++index];
+      if (!value || !/^\d+$/.test(value)) return undefined;
+      count = Number(value);
+      if (!Number.isSafeInteger(count) || count === 0) return undefined;
+      unit = option[1] === "-c" || option[3] === "--bytes" ? "bytes" : "lines";
+      continue;
+    }
+    if (/[<>|]/.test(token)) return undefined;
+    paths.push(token);
+  }
+  return { unit, count, paths };
+}
+
+function summarizeHeadRead(window: FileReadWindow | undefined):
+  Extract<VisualCommandSummary, { kind: "read" }> | undefined {
+  if (!window?.paths.length || window.paths.some(path => path === "-")) return undefined;
+  if (window.unit === "bytes") return { kind: "read", targets: window.paths, firstBytes: window.count };
+  return {
+    kind: "read",
+    targets: window.paths.map(path => `${path}:1${window.count > 1 ? `-${window.count}` : ""}`),
+  };
+}
+
+function summarizeTailRead(tokens: string[]): Extract<VisualCommandSummary, { kind: "logs" }> | undefined {
   const targets: string[] = [];
   let tailLines: number | undefined;
   const optionsWithValue = new Set([
@@ -6820,13 +7338,33 @@ function summarizePipeCommand(
 
 function summarizePipeRead(
   command: string,
-): Extract<VisualCommandSummary, { kind: "read" }> | undefined {
+): Extract<VisualCommandSummary, { kind: "read" | "logs" }> | undefined {
   const parts = splitShellPipeline(command);
   if (parts.length !== 2) return undefined;
   const left = shellTokens(parts[0]!);
   const right = shellTokens(parts[1]!);
   const leftName = left[0]?.split("/").pop();
   const rightName = right[0]?.split("/").pop();
+  if (leftName === "cat" && (rightName === "head" || rightName === "tail")) {
+    const delimiter = left[1] === "--";
+    const paths = left.slice(delimiter ? 2 : 1);
+    const path = paths[0];
+    if (paths.length !== 1 || !path || path === "-" || /[<>|]/.test(path) ||
+        (!delimiter && path.startsWith("-"))) return undefined;
+    const window = fileReadWindow(right);
+    if (!window || window.paths.length) return undefined;
+    if (rightName === "head") return summarizeHeadRead({ ...window, paths });
+    if (window.unit === "lines") return { kind: "logs", targets: paths, tailLines: window.count };
+    return undefined;
+  }
+  if (leftName === "tail" && rightName === "cut") {
+    const columns = /^(?:-c\s*|--characters=)1-([1-9]\d*)$/.exec(right.slice(1).join(" "));
+    const columnLimit = Number(columns?.[1]);
+    const window = fileReadWindow(left);
+    if (Number.isSafeInteger(columnLimit) && window?.paths.length && window.unit === "lines") {
+      return { kind: "logs", targets: window.paths, tailLines: window.count, columnLimit };
+    }
+  }
   if (leftName !== "nl" || rightName !== "sed") return undefined;
   const path = left.slice(1).find((token) => !token.startsWith("-"));
   if (!path) return undefined;
@@ -7501,7 +8039,11 @@ function commandSummaryParts(
   summary: VisualCommandSummary,
   context?: VisualToolPreviewContext,
 ): VisualToolPreviewPart[] {
-  if (summary.kind === "read") return readPreviewParts(summary.targets);
+  if (summary.kind === "read") {
+    const parts = readPreviewParts(summary.targets);
+    if (summary.firstBytes) parts.push({ kind: "text", text: ` first ${summary.firstBytes} bytes` });
+    return parts;
+  }
   if (summary.kind === "directory") {
     return directoryPreviewParts(summary.targets);
   }
@@ -7511,6 +8053,9 @@ function commandSummaryParts(
       ...interspersePathParts(summary.targets),
       ...(summary.tailLines
         ? [{ kind: "text" as const, text: ` last ${summary.tailLines}` }]
+        : []),
+      ...(summary.columnLimit
+        ? [{ kind: "text" as const, text: ` · first ${summary.columnLimit} columns` }]
         : []),
     ];
   }
@@ -8516,6 +9061,10 @@ function inlineScriptFromStructuredTool(
     return undefined;
   }
   const name = toolName.toLowerCase();
+  if (name === "computer_use") {
+    const code = stringField(input as Record<string, unknown>, "code");
+    return code ? { language: "js", title: "Computer Use script", code } : undefined;
+  }
   if (!name.includes("evaluate_script")) return undefined;
   const fn = stringField(input as Record<string, unknown>, "function");
   return fn ? inlineScriptDisplay("node", fn) : undefined;
