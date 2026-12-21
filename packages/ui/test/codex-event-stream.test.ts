@@ -213,6 +213,51 @@ describe("codex event stream hub", () => {
     });
   });
 
+  test("normalizes browser completion as a titled status in history and live events", () => {
+    const item = { type: "agentMessage", id: "browser-status", phase: "commentary",
+      text: '::browser-complete{title="Task complete in the browser"}' };
+    const history = codexAppHistoryMessagesFromThread({ turns: [{ id: "turn", items: [item] }] });
+    const live = codexLiveMessagesFromEvent({
+      kind: "notification", method: "item/completed", turnId: "turn",
+      receivedAt: "2026-12-20T20:00:00Z", params: { item },
+    }, {});
+    for (const messages of [history, live]) {
+      expect(messages[0]?.id).toBe("codex-agent-browser-status");
+      expect(messages[0]?.blocks).toEqual([
+        { type: "marker", text: "[Codex browser complete]", title: "Task complete in the browser" },
+      ]);
+      expect(codexLiveMessagesEndTurn(messages)).toBe(false);
+    }
+    const prose = { ...item, phase: "final_answer", text: `Example syntax: \`${item.text}\`` };
+    expect(codexAppHistoryMessagesFromThread({ turns: [{ id: "turn", items: [prose] }] })[0]?.blocks)
+      .toEqual([{ type: "text", text: prose.text }]);
+  });
+
+  test("normalizes Git activity in a reply while preserving code examples", () => {
+    const example = '::git-commit{cwd="/example"}';
+    const code = ["```text", example, "```"].join("\n");
+    const draft = [':::writing{variant="standard" id="example"}', example, ":::"].join("\n");
+    const item = { type: "agentMessage", id: "git-status-reply", phase: "final_answer",
+      text: [code, "", draft, "", '::git-create-branch{cwd="/repo" branch="work/review"}',
+        '::git-commit{cwd="/repo"}', '::git-push{cwd="/repo" branch="work/review"}',
+        "", "The review is ready."].join("\n") };
+    const history = codexAppHistoryMessagesFromThread({ turns: [{ id: "turn", items: [item] }] });
+    const live = codexLiveMessagesFromEvent({
+      kind: "notification", method: "item/completed", turnId: "turn",
+      receivedAt: "2026-12-20T20:00:00Z", params: { item },
+    }, {});
+    for (const messages of [history, live]) {
+      expect(messages[0]?.blocks).toEqual([
+        { type: "text", text: code + "\n\n" + draft + "\n" },
+        { type: "marker", text: "[Codex git create branch: work/review]" },
+        { type: "marker", text: "[Codex git commit]" },
+        { type: "marker", text: "[Codex git push: work/review]" },
+        { type: "text", text: "\nThe review is ready." },
+      ]);
+      expect(codexLiveMessagesEndTurn(messages)).toBe(false);
+    }
+  });
+
   test("nicifies Computer Use consistently in app-server history and live items", () => {
     const args = {
       title: "Saving the draft",

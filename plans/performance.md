@@ -1378,6 +1378,15 @@ and JSONL history. The nicifier extracts literal action targets from bounded
 JavaScript and caches the preview alongside other tool previews. Typed and
 pasted values stay in the expandable tool details.
 
+Standalone Codex browser completion commentary uses a titled status marker.
+It renders between action groups and does not create an assistant response
+or complete the turn. Saved and live messages share the same decoder.
+Known Git directives use the same event path and keep their original position
+in the surrounding reply. Fenced examples remain literal text.
+Streaming keeps partial directive lines out of the visible reply while retaining
+raw deltas for reconciliation. Draft contents remain literal. Copying a badge
+with surrounding Markdown includes its displayed label in that position.
+
 Functions tool summaries project literal arguments from recorded helper
 definitions without running JavaScript. Live call snapshots preserve the
 summary assigned at start. The Codex tail loader reads earlier definitions

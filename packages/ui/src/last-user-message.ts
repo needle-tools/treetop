@@ -1,4 +1,7 @@
 import {
+  CODEX_BROWSER_COMPLETION_MARKER,
+  codexGitActivityLabel,
+  codexStreamingActivityBlocks,
   isVisualObservedProcessOutput,
   visualPathPreviewTargets,
   visualSnapshotUidLabelsFromToolResult,
@@ -68,6 +71,7 @@ export {
 export interface MessageBlock {
   type: string;
   text?: string;
+  title?: string;
   questionId?: string;
   questionSecret?: boolean;
   questionOptions?: readonly { label: string; description?: string }[];
@@ -271,6 +275,8 @@ export type VisualMarkerKind =
   | "warning"
   | "failed"
   | "aborted"
+  | "browser-complete"
+  | "git-action"
   | "other";
 
 export interface VisualWorkDisplayEntry<
@@ -1353,7 +1359,10 @@ function visualMarkerBlock<B extends MessageBlock>(
     : undefined;
 }
 
-export function visualMarkerLabel(text: string | undefined): string {
+export function visualMarkerLabel(text: string | undefined, title?: string): string {
+  if (text === CODEX_BROWSER_COMPLETION_MARKER) return title || "Browser work completed";
+  const gitActivity = codexGitActivityLabel(text);
+  if (gitActivity) return gitActivity;
   const cleaned = (text ?? "").replace(/^\[|\]$/g, "").trim();
   if (/context window exceeded|context window full/i.test(cleaned)) {
     return "Context window full";
@@ -1369,6 +1378,8 @@ export function visualMarkerLabel(text: string | undefined): string {
 }
 
 export function visualMarkerKind(text: string | undefined): VisualMarkerKind {
+  if (text === CODEX_BROWSER_COMPLETION_MARKER) return "browser-complete";
+  if (codexGitActivityLabel(text)) return "git-action";
   const cleaned = text ?? "";
   if (/context window exceeded|context window full/i.test(cleaned)) {
     return "failed";
@@ -1551,7 +1562,7 @@ export function buildVisualWorkDisplayEntries<
         entry,
         markerBlock,
         markerKind: visualMarkerKind(markerBlock.text),
-        markerLabel: visualMarkerLabel(markerBlock.text),
+        markerLabel: visualMarkerLabel(markerBlock.text, markerBlock.title),
       });
       continue;
     }
@@ -1639,6 +1650,10 @@ function isResponseBlock(block: MessageBlock): boolean {
   return block.type === "text" || block.type === "media";
 }
 
+function belongsInFinalResponse(block: MessageBlock): boolean {
+  return isResponseBlock(block) || (block.type === "marker" && !!codexGitActivityLabel(block.text));
+}
+
 function isGeneratedMediaBlock(block: MessageBlock): boolean {
   return (
     block.type === "media" &&
@@ -1720,7 +1735,7 @@ export function visualWorkSummary<B extends MessageBlock, M extends Message<B>>(
     }
   }
   const subagents = new Set<string>();
-  let boundaryMarkers = 0;
+  let lifecycleMarkers = 0;
   let accountingCheckpoints = 0;
   for (const entry of entries) {
     if (userMessageIntent(entry.message) === "steer") {
@@ -1733,9 +1748,11 @@ export function visualWorkSummary<B extends MessageBlock, M extends Message<B>>(
       markerKind === "started" ||
       markerKind === "complete" ||
       markerKind === "aborted" ||
-      markerKind === "failed"
+      markerKind === "failed" ||
+      markerKind === "browser-complete" ||
+      markerKind === "git-action"
     ) {
-      boundaryMarkers += 1;
+      lifecycleMarkers += 1;
       continue;
     }
     if (markerKind === "compacted") {
@@ -1770,7 +1787,7 @@ export function visualWorkSummary<B extends MessageBlock, M extends Message<B>>(
       compactions -
       warnings -
       steerings -
-      boundaryMarkers -
+      lifecycleMarkers -
       accountingCheckpoints -
       subagents.size,
     compactions,
@@ -1780,18 +1797,19 @@ export function visualWorkSummary<B extends MessageBlock, M extends Message<B>>(
   };
 }
 
-function compactionMarkerEntry<B extends MessageBlock, M extends Message<B>>(
+function standaloneMarkerEntry<B extends MessageBlock, M extends Message<B>>(
   entry: VisualWorkEntry<B, M>,
 ): VisualTranscriptItem<B, M> | undefined {
   const markerBlock = visualMarkerBlock(entry);
-  if (!markerBlock || visualMarkerKind(markerBlock.text) !== "compacted")
-    return undefined;
+  if (!markerBlock) return undefined;
+  const markerKind = visualMarkerKind(markerBlock.text);
+  if (markerKind !== "compacted" && markerKind !== "browser-complete" && markerKind !== "git-action") return undefined;
   return {
     kind: "marker",
     entry,
     markerBlock,
-    markerKind: "compacted",
-    markerLabel: visualMarkerLabel(markerBlock.text),
+    markerKind,
+    markerLabel: visualMarkerLabel(markerBlock.text, markerBlock.title),
   };
 }
 
@@ -2329,6 +2347,9 @@ export function applyVisualTranscriptDeltaPatches<
       ...(!base.toolUseId && blockFields.toolUseId
         ? { toolUseId: blockFields.toolUseId }
         : {}),
+      ...(patch.type === "text" && blockFields.streaming !== undefined
+        ? { streaming: blockFields.streaming }
+        : {}),
       text:
         patch.maxTextChars === undefined
           ? appendedText
@@ -2584,12 +2605,32 @@ export function reuseStableVisualTranscriptItems<
   });
 }
 
+const streamingActivityCache = new WeakMap<MessageBlock, readonly MessageBlock[] | null>();
+
 function displayBlocks<B extends MessageBlock>(
   message: Message<B> | undefined,
 ): B[] {
-  const blocks = (message?.blocks ?? []).filter(
-    (block) => block.type !== "goal",
-  );
+  const blocks: B[] = [];
+  for (const block of message?.blocks ?? []) {
+    if (block.type === "goal") continue;
+    if (message?.role === "assistant" && block.type === "text" && block.streaming && block.text) {
+      let projected = streamingActivityCache.get(block);
+      if (projected === undefined) {
+        projected = codexStreamingActivityBlocks(block.text)?.map(activity => ({
+          ...block,
+          type: activity.type,
+          text: activity.text,
+          title: activity.title,
+        })) ?? null;
+        streamingActivityCache.set(block, projected);
+      }
+      if (projected) {
+        blocks.push(...projected as readonly B[]);
+        continue;
+      }
+    }
+    blocks.push(block);
+  }
   return isAssistantRoleLabelOnlyBlocks(message, blocks) ? [] : blocks;
 }
 
@@ -2638,7 +2679,7 @@ export function buildVisualTranscriptItems<
   }
 
   function pushMarker(entry: VisualWorkEntry<B, M>): boolean {
-    const marker = compactionMarkerEntry(entry);
+    const marker = standaloneMarkerEntry(entry);
     if (!marker) return false;
     out.push(marker);
     return true;
@@ -2773,13 +2814,13 @@ export function buildVisualTranscriptItems<
     entries.forEach((entry, entryIndex) => {
       const blocks =
         entryIndex === finalResponseIndex
-          ? entry.blocks.filter((block) => !isResponseBlock(block))
+          ? entry.blocks.filter((block) => !belongsInFinalResponse(block))
           : entry.blocks;
       if (blocks.length > 0 || isTokenOnlyUsageMessage(entry.message)) {
         workEntries.push({ ...entry, blocks });
       }
     });
-    const responseBlocks = finalResponse.blocks.filter(isResponseBlock);
+    const responseBlocks = finalResponse.blocks.filter(belongsInFinalResponse);
     const generatedMediaBlocks = generatedMediaBlocksForFinalResponse(
       workEntries,
       responseBlocks,

@@ -4092,7 +4092,7 @@
         "assistant",
         "text",
         String(event.params.delta ?? ""),
-        {},
+        { streaming: true },
         eventTurnId,
       );
       return;

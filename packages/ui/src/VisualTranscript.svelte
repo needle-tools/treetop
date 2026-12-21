@@ -32,6 +32,7 @@
     ModelsDevPricingSnapshot,
   } from "@treetop/nicifier";
   import {
+    codexGitActivityLabel,
     isComputerUseToolName,
     visualComputerUseActions,
     visualToolInvocationBlocks,
@@ -1166,8 +1167,9 @@
   ): boolean {
     return (
       entry.message.role === "assistant" &&
-      entry.blocks.length > 0 &&
-      entry.blocks.every((block) => block.type === "text")
+      entry.blocks.some((block) => block.type === "text") &&
+      entry.blocks.every((block) => block.type === "text" ||
+        (block.type === "marker" && !!codexGitActivityLabel(block.text)))
     );
   }
 
@@ -2955,7 +2957,12 @@
         <span class="tag-body">{b.text}</span>
       </div>
     {:else if b.type === "marker"}
-      <div class="block marker">{b.text}</div>
+      {@const gitActivity = codexGitActivityLabel(b.text)}
+      {#if gitActivity}
+        {@render renderGitActivityBadge(gitActivity)}
+      {:else}
+        <div class="block marker">{b.text}</div>
+      {/if}
     {/if}
   {/each}
 {/snippet}
@@ -3209,11 +3216,33 @@
         <span class="tag-body">{b.text}</span>
       </div>
     {:else if b.type === "marker"}
-      <div class="work-step-detail">{b.text}</div>
+      {@const gitActivity = codexGitActivityLabel(b.text)}
+      {#if gitActivity}
+        {@render renderGitActivityBadge(gitActivity)}
+      {:else}
+        <div class="work-step-detail">{b.text}</div>
+      {/if}
     {/if}
   {/each}
 {/snippet}
 
+
+{#snippet renderGitActivityBadge(label: string)}
+  <div class="work-marker-pill git-activity inline-git-activity" title={label} data-supergit-markdown-source={label}>
+    {@render renderTimelineMarkerIcon("git-action")}
+    <span>{label}</span>
+  </div>
+{/snippet}
+
+{#snippet renderTimelineMarkerIcon(kind: VisualMarkerKind | undefined)}
+  {#if kind === "browser-complete"}
+    <ToolIcon name="computer_use" />
+  {:else if kind === "git-action"}
+    <ToolIcon name="git" />
+  {:else}
+    <span class="work-marker-icon" aria-hidden="true">{workMarkerIcon(kind)}</span>
+  {/if}
+{/snippet}
 
 {#snippet renderWorkDisplayEntry(
   displayEntry: VisualWorkDisplayEntry<NormalizedBlock, NormalizedMessage>,
@@ -3263,13 +3292,15 @@
                             class:failed={displayEntry.markerKind === "failed"}
                             class:aborted={displayEntry.markerKind ===
                               "aborted"}
-                            title={[markerBlock.text, ...compactionDetails]
+                            class:browser-completion={displayEntry.markerKind === "browser-complete"}
+                            class:git-activity={displayEntry.markerKind === "git-action"}
+                            data-supergit-markdown-source={displayEntry.markerKind === "browser-complete" || displayEntry.markerKind === "git-action"
+                              ? displayEntry.markerLabel : undefined}
+                            title={[markerBlock.title ?? markerBlock.text, ...compactionDetails]
                               .filter(Boolean)
                               .join(" · ")}
                           >
-                            <span class="work-marker-icon" aria-hidden="true">
-                              {workMarkerIcon(displayEntry.markerKind)}
-                            </span>
+                            {@render renderTimelineMarkerIcon(displayEntry.markerKind)}
                             <span>{displayEntry.markerLabel}</span>
                             {#if compactionDetails.length > 0}
                               <span class="marker-details">
@@ -4170,13 +4201,15 @@
           class:warning={item.markerKind === "warning"}
           class:failed={item.markerKind === "failed"}
           class:aborted={item.markerKind === "aborted"}
-          title={[item.markerBlock.text, ...compactionDetails]
+          class:browser-completion={item.markerKind === "browser-complete"}
+          class:git-activity={item.markerKind === "git-action"}
+          data-supergit-markdown-source={item.markerKind === "browser-complete" || item.markerKind === "git-action"
+            ? item.markerLabel : undefined}
+          title={[item.markerBlock.title ?? item.markerBlock.text, ...compactionDetails]
             .filter(Boolean)
             .join(" · ")}
         >
-          <span class="work-marker-icon" aria-hidden="true">
-            {workMarkerIcon(item.markerKind)}
-          </span>
+          {@render renderTimelineMarkerIcon(item.markerKind)}
           <span>{item.markerLabel}</span>
           {#if compactionDetails.length > 0}
             <span class="marker-details">
@@ -5143,6 +5176,14 @@
     border-color: color-mix(in srgb, var(--ok) 38%, var(--surface-3));
     background: color-mix(in srgb, var(--ok) 13%, transparent);
     color: color-mix(in srgb, var(--ok) 78%, var(--text-1));
+  }
+  .work-marker-pill.browser-completion,
+  .work-marker-pill.git-activity {
+    color: var(--text-1);
+    overflow-wrap: anywhere;
+  }
+  .work-marker-pill.inline-git-activity {
+    margin-inline: 0 0.35rem;
   }
   .work-marker-pill.started {
     color: var(--text-faint);

@@ -1618,6 +1618,25 @@ await app.getAXState();` }) },
     ]);
   });
 
+  test("preserves the title of a standalone browser completion and leaves quoted examples as text", () => {
+    const title = 'Checked the "Save" button';
+    const directive = `::browser-complete{title=${JSON.stringify(title)}}`;
+    const record = (role: "user" | "assistant", text: string, phase?: string) =>
+      JSON.stringify({ type: "response_item", payload: {
+        type: "message", role, phase, content: [{ type: "output_text", text }],
+      } });
+    const parsed = parseCodexJsonl([
+      record("assistant", directive, "commentary"),
+      record("assistant", `\`\`\`text\n${directive}\n\`\`\``, "final_answer"),
+      record("user", directive),
+    ].join("\n"));
+    expect(parsed.messages[0]?.blocks).toEqual([
+      { type: "marker", text: "[Codex browser complete]", title },
+    ]);
+    expect(parsed.messages[1]?.blocks[0]).toMatchObject({ type: "text", text: expect.stringContaining(directive) });
+    expect(parsed.messages[2]?.blocks).toEqual([{ type: "text", text: directive }]);
+  });
+
   test("splits Codex protocol markers out of assistant output text", () => {
     const text = JSON.stringify({
       type: "response_item",

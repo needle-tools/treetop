@@ -740,6 +740,57 @@ describe("visual plan extraction", () => {
 });
 
 describe("buildVisualTranscriptItems", () => {
+  it("keeps Git badges in their reply without promoting a standalone badge to a response", () => {
+    const user = msg("user", "Please commit the change.");
+    const badge = { type: "marker", text: "[Codex git commit]" };
+    const reply: Message = { role: "assistant", blocks: [
+      { type: "text", text: "Updated the changelog." }, badge,
+      { type: "text", text: "The workspace is ready." },
+    ] };
+    const items = buildVisualTranscriptItems([user, reply]);
+    expect(items.at(-1)).toMatchObject({ kind: "message", blocks: reply.blocks });
+    const standalone = buildVisualTranscriptItems([user, { role: "assistant", blocks: [badge] }]);
+    expect(standalone.at(-1)?.kind).toBe("work");
+  });
+
+  it("keeps an in-flight browser status envelope out of assistant prose", () => {
+    const pending: Message = { role: "assistant", blocks: [
+      { type: "text", text: '::browser-complete{title="Stopped', streaming: true },
+    ] };
+    const usual: Message = { role: "assistant", blocks: [
+      { type: "text", text: "Checking the browser.", streaming: true },
+    ] };
+    expect(buildVisualTranscriptItems([pending, usual])).toEqual([
+      expect.objectContaining({ kind: "message", message: usual }),
+    ]);
+  });
+
+  it("holds an unfinished Git directive while keeping streamed prose and code examples visible", () => {
+    const example = ["```text", '::git-commit{cwd="/example"}', "```"].join("\n");
+    const snapshot: Message = { id: "stream", role: "assistant", blocks: [
+      { type: "text", text: example + "\n\nThe changelog is ready.\n::git-com" },
+    ] };
+    const [pending] = applyVisualTranscriptDeltaPatches([snapshot], [{
+      id: "stream", role: "assistant", type: "text", blockFields: { streaming: true }, delta: "mit{cwd=",
+    }]);
+    const held = buildVisualTranscriptItems([pending!]).at(-1);
+    expect(held).toMatchObject({ kind: "message", blocks: [
+      { type: "text", text: example + "\n\nThe changelog is ready.\n" },
+    ] });
+    const [ready] = applyVisualTranscriptDeltaPatches([pending!], [{
+      id: "stream", role: "assistant", type: "text", blockFields: { streaming: true },
+      delta: '"/repo"}\nReview can start.',
+    }]);
+    expect(buildVisualTranscriptItems([ready!]).at(-1)).toMatchObject({
+      kind: "message", blocks: [
+        { type: "text", text: example + "\n\nThe changelog is ready.\n" },
+        { type: "marker", text: "[Codex git commit]" },
+        { type: "text", text: "Review can start." },
+      ],
+    });
+    expect(ready?.blocks[0]?.text).toContain('::git-commit{cwd="/repo"}');
+  });
+
   it("uses app-server turn boundaries when canonical turns omit user rows", () => {
     const messages: Message[] = [
       {

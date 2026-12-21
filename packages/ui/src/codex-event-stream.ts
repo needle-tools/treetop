@@ -43,6 +43,7 @@ export function resolveTerminalWorking(
 }
 import {
   canonicalCodexToolName,
+  codexActivityTextBlocks,
   codexComputerUseToolName,
   asyncQuestionBlocksFromPayload,
   codexSubagentActivityFields,
@@ -2274,13 +2275,14 @@ function codexAppMessagesFromThreadItem(
       }];
     }
     const text = stringField(item, "text");
+    const activity = text ? codexActivityTextBlocks(text, stringField(item, "phase")) : undefined;
     return text
       ? [
           {
             id: `codex-agent-${itemId}`,
             role: "assistant",
             timestamp,
-            blocks: [{ type: "text", text }],
+            blocks: activity ?? [{ type: "text", text }],
           },
         ]
       : [];

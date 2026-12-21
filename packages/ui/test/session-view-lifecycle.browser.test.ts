@@ -4168,6 +4168,124 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
     }
   }, 30_000);
 
+  for (const delivery of ["history", "live"] as const) {
+    test(`shows ${delivery} browser completion as a Computer Use badge`, async () => {
+      const title = "Stopped browser work";
+      const item = { id: "browser-complete-status", type: "agentMessage", phase: "commentary",
+        text: `::browser-complete{title="${title}"}` };
+      usageHistoryItems = delivery === "history" ? [item] : [];
+      let page: Page | undefined;
+      try {
+        page = await openHarness();
+        if (delivery === "live") {
+          const event = { kind: "notification", threadId, turnId: latestTurnId, receivedAt: new Date().toISOString() };
+          emitCodexEvents([
+            { ...event, method: "turn/started", params: { turn: { id: latestTurnId } } },
+            { ...event, method: "item/completed", params: { item } },
+          ]);
+        }
+        const round = page.locator(".work-foldout").last();
+        if (!(await round.evaluate(el => (el as HTMLDetailsElement).open))) {
+          await round.locator(":scope > summary").press("Enter");
+        }
+        const steps = round.locator(".work-detail-toggle");
+        if (await steps.getAttribute("aria-expanded") !== "true") await steps.click({ timeout: 5000 });
+        const badge = round.locator(".browser-completion").getByText(title, { exact: true });
+        await badge.waitFor({ timeout: 5000 });
+        const status = round.locator(".browser-completion").filter({ hasText: title });
+        assert.equal(await status.locator("svg use").getAttribute("href"), "#supergit-tool-icon-computer_use");
+        assert.equal(await status.locator("xpath=ancestor::details[contains(@class, 'work-action-group')]").count(), 0);
+        assert(!(await page.locator(".messages").innerText()).includes("::browser-complete"));
+        if (delivery === "live") {
+          await page.getByRole("button", { name: "Stop Codex", exact: true }).waitFor({ timeout: 5000 });
+        }
+      } finally {
+        usageHistoryItems = [];
+        await page?.close();
+      }
+    }, 30_000);
+  }
+
+  test("shows Git activity badges in reply order with the shared Git icon", async () => {
+    let page: Page | undefined;
+    try {
+      usageHistoryItems = [{ id: "git-activity-reply", type: "agentMessage", phase: "final_answer",
+        text: [
+          "**The changelog is ready.**",
+          '::git-create-branch{cwd="/tmp/worktree" branch="work/review"}',
+          '::git-commit{cwd="/tmp/worktree"}',
+          '::git-push{cwd="/tmp/worktree" branch="work/review"}',
+          "Review can start.",
+        ].join("\n") }];
+      page = await openHarness();
+      const reply = page.locator(".assistant-response").filter({ hasText: "The changelog is ready." });
+      await reply.getByText("Review can start.", { exact: true }).waitFor({ timeout: 5000 });
+      const badges = reply.locator(".git-activity");
+      assert.deepEqual((await badges.allTextContents()).map(text => text.trim()),
+        ["Created branch work/review", "Committed changes", "Pushed work/review"]);
+      assert.deepEqual(await badges.locator("svg use").evaluateAll(icons => icons.map(icon => icon.getAttribute("href"))),
+        Array(3).fill("#supergit-tool-icon-git"));
+      assert.match(await reply.innerText(), /The changelog is ready\.[\s\S]*Committed changes[\s\S]*Review can start\./);
+      assert(!(await page.locator(".messages").innerText()).includes("::git-"));
+      const copied = await reply.evaluate(async node => {
+        const { installMarkdownSelectionContextMenu } = await import("/src/selection-markdown.ts");
+        const uninstall = installMarkdownSelectionContextMenu();
+        const selection = document.getSelection()!;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        try {
+          const clipboard = new DataTransfer();
+          node.dispatchEvent(new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData: clipboard }));
+          return clipboard.getData("text/markdown");
+        } finally {
+          selection.removeAllRanges();
+          uninstall();
+        }
+      });
+      assert.equal(copied, [
+        "**The changelog is ready.**", "Created branch work/review", "Committed changes",
+        "Pushed work/review", "Review can start.",
+      ].join("\n\n"));
+    } finally {
+      usageHistoryItems = [];
+      await page?.close();
+    }
+  }, 30_000);
+
+  test("streams Git badges without exposing the pending directive or duplicating the final badge", async () => {
+    const page = await openHarness();
+    try {
+      const event = { kind: "notification", threadId, turnId: latestTurnId, receivedAt: new Date().toISOString() };
+      const itemId = "streamed-git-status";
+      const first = "The notes are ready.\n::git-com";
+      const remainder = 'mit{cwd="/tmp/worktree"}\nReview can start.';
+      emitCodexEvents([
+        { ...event, method: "turn/started", params: { turn: { id: latestTurnId } } },
+        { ...event, method: "item/agentMessage/delta", params: { itemId, delta: first } },
+      ]);
+      const round = page.locator(".work-foldout").last();
+      if (!(await round.evaluate(el => (el as HTMLDetailsElement).open))) {
+        await round.locator(":scope > summary").press("Enter");
+      }
+      const steps = round.locator(".work-detail-toggle");
+      if (await steps.getAttribute("aria-expanded") !== "true") await steps.click({ timeout: 5000 });
+      await round.getByText("The notes are ready.", { exact: true }).waitFor({ timeout: 5000 });
+      assert(!(await round.innerText()).includes("::git-com"));
+
+      emitCodexEvents([{ ...event, method: "item/agentMessage/delta", params: { itemId, delta: remainder } }]);
+      await round.locator(".git-activity").getByText("Committed changes", { exact: true }).waitFor({ timeout: 5000 });
+      await round.getByText("Review can start.", { exact: true }).waitFor({ timeout: 5000 });
+
+      emitCodexEvents([{ ...event, method: "item/completed", params: { item: {
+        id: itemId, type: "agentMessage", phase: "final_answer", text: first + remainder + " The draft is attached.",
+      } } }]);
+      await round.getByText("Review can start. The draft is attached.", { exact: true }).waitFor({ timeout: 5000 });
+      assert.equal(await round.locator(".git-activity").count(), 1);
+    } finally { await page.close(); }
+  }, 30_000);
+
   test("renders shared writing, review, and realtime directives in live messages", async () => {
     const currentPage = await openHarness();
     try {

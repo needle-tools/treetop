@@ -388,7 +388,126 @@ function visibleUserText(value: string): string {
   return visible;
 }
 
-function protocolTextBlocks(value: string, clip: (text: string) => string): CodexTranscriptBlock[] {
+export const CODEX_BROWSER_COMPLETION_PREFIX = "::browser-complete{";
+export const CODEX_BROWSER_COMPLETION_MARKER = "[Codex browser complete]";
+
+/** Codex emits browser activity endings as standalone commentary. */
+export function codexBrowserCompletionBlock(text: string, phase?: string): AgentTranscriptBlock | undefined {
+  if (phase !== undefined && phase !== "commentary") return undefined;
+  const marker = /^::browser-complete\{[ \t]*title[ \t]*=[ \t]*("(?:\\[^\r\n]|[^"\\\r\n])*")[ \t]*\}$/.exec(text.trim());
+  if (!marker?.[1]) return undefined;
+  try {
+    const title = (JSON.parse(marker[1]) as string).trim().replace(/\s+/g, " ");
+    return { type: "marker", text: CODEX_BROWSER_COMPLETION_MARKER, title: clipTranscriptText(title) };
+  } catch {
+    return undefined;
+  }
+}
+
+function codexGitActivityBlock(line: string): AgentTranscriptBlock | undefined {
+  const directive = /^::git-(create-branch|commit|push)\{((?:[^}"\r\n]|"(?:\\[^\r\n]|[^"\\\r\n])*")*)\}[ \t]*\r?$/.exec(line);
+  if (!directive) return undefined;
+  const action = directive[1]!.replace("-", " ");
+  const attributes = directive[2]!;
+  let branch: string | undefined;
+  let end = 0;
+  for (const match of attributes.matchAll(/([\w-]+)[ \t]*=[ \t]*("(?:\\[^\r\n]|[^"\\\r\n])*")/g)) {
+    if (attributes.slice(end, match.index).trim()) return undefined;
+    end = match.index + match[0].length;
+    try {
+      const value = JSON.parse(match[2]!) as string;
+      if (match[1] === "branch" && action !== "commit") branch = value.trim().replace(/\s+/g, " ");
+    } catch {
+      return undefined;
+    }
+  }
+  if (attributes.slice(end).trim()) return undefined;
+  return { type: "marker", text: `[Codex git ${action}${branch ? `: ${clipTranscriptText(branch)}` : ""}]` };
+}
+
+export function codexGitActivityLabel(text: string | undefined): string | undefined {
+  if (text === "[Codex git commit]") return "Committed changes";
+  const operation = /^\[Codex git (create branch|push)(?:: (.+))?\]$/.exec(text ?? "");
+  if (!operation) return undefined;
+  if (operation[1] === "create branch") return operation[2] ? `Created branch ${operation[2]}` : "Created branch";
+  return operation[2] ? `Pushed ${operation[2]}` : "Pushed changes";
+}
+
+/** Split presentation controls out of prose without consuming examples in code. */
+export function codexActivityTextBlocks(
+  value: string,
+  phase?: string,
+  clip: (text: string) => string = text => text,
+): AgentTranscriptBlock[] | undefined {
+  const completion = codexBrowserCompletionBlock(value, phase);
+  if (completion) return [completion];
+  return codexGitActivityTextBlocks(value, clip);
+}
+
+export function codexStreamingActivityBlocks(value: string): AgentTranscriptBlock[] | undefined {
+  if (value.trimStart().startsWith(CODEX_BROWSER_COMPLETION_PREFIX)) return [];
+  return codexGitActivityTextBlocks(value, text => text, true);
+}
+
+const gitActivityPrefixes = ["::git-create-branch{", "::git-commit{", "::git-push{"];
+
+function codexGitActivityTextBlocks(
+  value: string,
+  clip: (text: string) => string,
+  streaming = false,
+): AgentTranscriptBlock[] | undefined {
+  if (!value.includes("::git-")) return undefined;
+  const blocks: AgentTranscriptBlock[] = [];
+  let pending = "";
+  let fence: string | undefined;
+  let writing = false;
+  let found = false;
+  const flush = () => {
+    if (pending.trim()) blocks.push({ type: "text", text: clip(pending.replace(/\n{2,}$/g, "\n")) });
+    pending = "";
+  };
+  const lines = value.split("\n");
+  for (const [index, line] of lines.entries()) {
+    const fenceLine = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fenceLine) {
+      const delimiter = fenceLine[1]!;
+      if (!fence) fence = delimiter;
+      else if (delimiter.startsWith(fence) && !fenceLine[2]!.trim()) fence = undefined;
+    }
+    if (!fenceLine && !fence) {
+      if (line.startsWith(":::writing{")) writing = true;
+      else if (writing && /^:::[ \t]*\r?$/.test(line)) writing = false;
+    }
+    const canRenderActivity = !fenceLine && !fence && !writing;
+    if (canRenderActivity && streaming && index === lines.length - 1 &&
+        line.startsWith("::git-") &&
+        gitActivityPrefixes.some(prefix => prefix.startsWith(line) || line.startsWith(prefix))) {
+      // Until the line ends it can still turn into literal prose.
+      found = true;
+      continue;
+    }
+    const marker = canRenderActivity ? codexGitActivityBlock(line) : undefined;
+    if (marker) {
+      flush();
+      blocks.push(marker);
+      found = true;
+    } else {
+      pending += line + (index < lines.length - 1 ? "\n" : "");
+    }
+  }
+  if (!found) return undefined;
+  flush();
+  return blocks;
+}
+
+function protocolTextBlocks(
+  value: string,
+  clip: (text: string) => string,
+  role?: CodexTranscriptRole,
+  phase?: string,
+): CodexTranscriptBlock[] {
+  const activity = role === "assistant" ? codexActivityTextBlocks(value, phase, clip) : undefined;
+  if (activity) return activity;
   const blocks: CodexTranscriptBlock[] = [];
   let pending = "";
   const flush = () => {
@@ -399,18 +518,9 @@ function protocolTextBlocks(value: string, clip: (text: string) => string): Code
   const lines = value.split("\n");
   lines.forEach((line, index) => {
     const marker = line.match(/^::([A-Za-z][\w-]*)\{(.*)\}$/);
-    if (marker) {
+    if (marker && !/^(?:browser-complete|git-(?:create-branch|commit|push))$/.test(marker[1]!)) {
       flush();
-      const attrs = Object.fromEntries(
-        [...marker[2]!.matchAll(/([A-Za-z_][\w-]*)="([^"]*)"/g)]
-          .map((match) => [match[1]!, match[2]!]),
-      );
-      const name = marker[1]!;
-      const label = name === "git-create-branch" && attrs.branch
-        ? `git create branch: ${attrs.branch}`
-        : name === "git-push" && attrs.branch
-          ? `git push: ${attrs.branch}`
-          : name.replace(/^git-/, "git ").replace(/-/g, " ");
+      const label = marker[1]!.replace(/^git-/, "git ").replace(/-/g, " ");
       blocks.push({ type: "marker", text: `[Codex ${label}]` });
     } else {
       pending += line + (index < lines.length - 1 ? "\n" : "");
@@ -1031,6 +1141,7 @@ export function createCodexTranscriptNormalizer(options: CodexTranscriptNormaliz
         const mentioned: { title: string; path: string }[] = [];
         let pendingImagePath: string | undefined;
         const contents = Array.isArray(payload.content) ? payload.content : [payload.content];
+        const phase = string(payload, "phase");
         const delivery = role === "user" ? codexInterAgentMessageBlock(contents) : undefined;
         if (delivery) {
           if (delivery.text) delivery.text = clip(delivery.text);
@@ -1042,7 +1153,7 @@ export function createCodexTranscriptNormalizer(options: CodexTranscriptNormaliz
           if (typeof raw === "string") {
             if (delivery) continue;
             const text = role === "user" ? visibleUserText(raw) : raw;
-            if (text) blocks.push(...protocolTextBlocks(text, clip));
+            if (text) blocks.push(...protocolTextBlocks(text, clip, role, phase));
             continue;
           }
           const part = object(raw);
@@ -1083,7 +1194,7 @@ export function createCodexTranscriptNormalizer(options: CodexTranscriptNormaliz
             if (notification) blocks.push(notification);
             else {
               const visible = role === "user" ? visibleUserText(text) : text;
-              if (visible) blocks.push(...protocolTextBlocks(visible, clip));
+              if (visible) blocks.push(...protocolTextBlocks(visible, clip, role, phase));
             }
           } else {
             const media = contentMedia(part, options.resolveInlineData);

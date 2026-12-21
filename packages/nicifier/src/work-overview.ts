@@ -26,6 +26,7 @@ import {
   estimateModelTokenCost,
   type ModelsDevPricingSnapshot,
 } from "./model-pricing.js";
+import { codexGitActivityLabel } from "./codex-transcript.js";
 
 interface VisualWorkEntryLike {
   message: {
@@ -178,7 +179,7 @@ export interface VisualWorkOverviewOptions {
 
 export interface VisualWorkDetailGroup<T extends VisualWorkDisplayEntryLike> {
   id: string;
-  kind: "actions" | "response" | "user";
+  kind: "actions" | "response" | "status" | "user";
   entries: T[];
   /** Includes non-rendered token checkpoints attributed to this visible step. */
   overviewEntries: T[];
@@ -626,7 +627,7 @@ function isAgentResponseEntry(entry: VisualWorkDisplayEntryLike): boolean {
   if (
     firstBlockOfType(entry.entry, "tool_use") ||
     firstBlockOfType(entry.entry, "tool_result") ||
-    firstBlockOfType(entry.entry, "marker") ||
+    entry.entry.blocks.some(block => block.type === "marker" && !codexGitActivityLabel(block.text)) ||
     firstBlockOfType(entry.entry, "thinking") ||
     firstBlockOfType(entry.entry, "plan") ||
     firstBlockOfType(entry.entry, "subagent")
@@ -1477,15 +1478,17 @@ export function visualWorkDetailGroups<T extends VisualWorkDisplayEntryLike>(
   }
 
   for (const entry of entries) {
-    const userMessage = entry.entry.message.role === "user";
-    if (!userMessage && !isAgentResponseEntry(entry)) {
+    const kind = entry.entry.message.role === "user" ? "user"
+      : entry.markerKind === "browser-complete" || entry.markerKind === "git-action" ? "status"
+      : isAgentResponseEntry(entry) ? "response" : undefined;
+    if (!kind) {
       pendingActions.push(entry);
       continue;
     }
     flushActions();
     groups.push({
-      id: `${userMessage ? "user" : "response"}:${visualWorkDisplayEntryGroupKey(entry)}`,
-      kind: userMessage ? "user" : "response",
+      id: `${kind}:${visualWorkDisplayEntryGroupKey(entry)}`,
+      kind,
       entries: [entry],
       overviewEntries: [entry],
     });
