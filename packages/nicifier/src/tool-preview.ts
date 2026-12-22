@@ -1034,7 +1034,7 @@ export function visualToolIconNameForPreview(
   if (/^Count\b/.test(preview)) return "read";
   if (/^Query JSON\b/.test(preview)) return "read";
   if (/^Process text\b/.test(preview)) return "read";
-  if (/^(?:Check disk space|Check file metadata|Identify file|Resolve link|Checksum)\b/.test(preview))
+  if (/^(?:Check disk space|Check file metadata|Check default file permissions|Identify file|Resolve link|Checksum)\b/.test(preview))
     return "read";
   if (/^Find command\b/.test(preview)) return "process_check";
   if (/^Check listeners\b/.test(preview)) return "port_check";
@@ -3763,21 +3763,21 @@ function visualCommandPreview(
       !hasNonSetupPart ||
       (!isShellSetupWaitCommand(part) && !isShellSetupProbeCommand(part)),
   );
-  if (meaningfulParts.length === 0) {
+  const normalizedParts = meaningfulParts.flatMap((part) => {
+    const next = normalizeLaunchedCommand(part);
+    env.push(...next.env);
+    return next.command ? [next.command] : [];
+  });
+  if (normalizedParts.length === 0) {
     return {
       text: "",
       parts: [],
       launcher: normalized.launcher,
       remoteHost: normalized.remoteHost,
-      env: normalized.env,
+      env,
       summaries: [],
     };
   }
-  const normalizedParts = meaningfulParts.map((part) => {
-    const next = normalizeLaunchedCommand(part);
-    env.push(...next.env);
-    return next.command;
-  });
   const summaryPairs = normalizedParts.map((part) => ({
     part,
     summary: applyRemoteContextCwdToSummary(
@@ -3786,30 +3786,23 @@ function visualCommandPreview(
       remoteContextCwd,
     ),
   }));
+  // A leading permission mask configures the shell for the commands that
+  // follow. Keep it in the full payload, and summarize it when it is itself
+  // the operation or asks the shell to report its current mask.
+  const firstAction = summaryPairs.findIndex(({ summary }) =>
+    summary?.kind !== "umask" || summary.mask === undefined,
+  );
+  if (firstAction > 0 && summaryPairs[firstAction]?.summary?.kind !== "umask") {
+    summaryPairs.splice(0, firstAction);
+  }
   const rawSummaries = summaryPairs
     .map((pair) => pair.summary)
     .filter((summary): summary is VisualCommandSummary => !!summary);
   const summaries = normalizeCommandSummaries(rawSummaries);
   if (
     rawSummaries.length > 0 &&
-    rawSummaries.length !== meaningfulParts.length
+    rawSummaries.length !== summaryPairs.length
   ) {
-    if (rawSummaries.length === summaryPairs.length) {
-      const parts = summaries.flatMap(
-        (summary, index): VisualToolPreviewPart[] => [
-          ...(index === 0 ? [] : [{ kind: "text" as const, text: " · " }]),
-          ...commandSummaryParts(summary, context),
-        ],
-      );
-      return {
-        text: parts.map((part) => part.text).join(""),
-        parts,
-        launcher: normalized.launcher,
-        remoteHost: normalized.remoteHost,
-        env,
-        summaries,
-      };
-    }
     const parts = summaryPairs.flatMap(
       (pair, index): VisualToolPreviewPart[] => [
         ...(index === 0 ? [] : [{ kind: "text" as const, text: " · " }]),
@@ -3830,7 +3823,7 @@ function visualCommandPreview(
         .map((pair) => pair.part),
     };
   }
-  if (rawSummaries.length !== meaningfulParts.length) {
+  if (rawSummaries.length !== summaryPairs.length) {
     return {
       text: "",
       parts: [],
@@ -5175,6 +5168,22 @@ function summarizeShellCommand(
   const name =
     cleanPowerShellBoundaryToken(tokens[0]!).split("/").pop() ?? tokens[0]!;
   const lowerName = shellLauncherName(name);
+  if (tokens[0] === "umask") {
+    const mode = tokens[1];
+    if (
+      tokens.length === 1 ||
+      (tokens.length === 2 && (mode === "-S" || mode === "-p"))
+    ) {
+      return { kind: "umask" };
+    }
+    if (
+      tokens.length === 2 &&
+      mode &&
+      /^(?:0?[0-7]{1,3}|[ugoa]*[=+-][rwx]*(?:,[ugoa]*[=+-][rwx]*)*)$/.test(mode)
+    ) {
+      return { kind: "umask", mask: mode };
+    }
+  }
   if (isPythonRuntime(lowerName)) return summarizePythonCommand(tokens);
   const sshTunnel = summarizeSshTunnel(tokens);
   if (sshTunnel) return sshTunnel;
@@ -8142,6 +8151,12 @@ function commandSummaryParts(
       return [{ kind: "text", text: "Check system info" }];
     }
     return [{ kind: "text", text: "Check GPU info" }];
+  }
+  if (summary.kind === "umask") {
+    const text = summary.mask
+      ? `Set default file permissions (umask ${summary.mask})`
+      : "Check default file permissions";
+    return [{ kind: "text", text }];
   }
   if (summary.kind === "system-probe") {
     if (summary.action === "find-command") {

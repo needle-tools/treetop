@@ -151,6 +151,7 @@ export type VisualCommandSummary =
     }
   | { kind: "process-end"; pids: string[] }
   | { kind: "system-info"; action: "host" | "kernel" | "gpu" }
+  | { kind: "umask"; mask?: string }
   | {
       kind: "system-probe";
       action:

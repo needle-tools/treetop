@@ -1373,6 +1373,10 @@ script. Package manager names in test previews agree with the runner badge.
 A package script owns its arguments, so they do not count as a runtime or
 source preview. Separately invoked code in the same shell chain still does.
 
+Command previews omit leading file creation masks followed by other work.
+Standalone mask queries and changes get explicit labels. Export-only
+segments retain their ENV details without adding a blank command summary.
+
 Codex Computer Use rows retain the MCP tool namespace in both app-server
 and JSONL history. The nicifier extracts literal action targets from bounded
 JavaScript and caches the preview alongside other tool previews. Typed and

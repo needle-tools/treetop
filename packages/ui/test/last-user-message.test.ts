@@ -5544,6 +5544,48 @@ describe("visual tool payload display helpers", () => {
     expect(visualToolCallPayloadText(block)).toContain("set -euo pipefail");
   });
 
+  it("summarizes the work after a file creation mask and exported shell setup", () => {
+    const cmd = `/bin/zsh -lc 'umask 077; export PATH="$HOME/bin:$PATH"; work="$HOME/work"; git status --short; sed -n "1,20p" AGENTS.md; rg -n "preview" src'`;
+    const block = { type: "tool_use", toolName: "exec_command", toolInput: { cmd } } as const;
+    expect(visualToolPreviewText(block)).toBe(
+      'Check git status · Read AGENTS.md:1-20 · Search src for "preview"',
+    );
+    expect(visualToolIconNameForPreview(block)).toBe("git");
+    expect(visualToolEnvSummaryLabel(block)).toBe("ENV");
+    expect(visualToolEnvTooltipText(block)).toContain("PATH=");
+    expect(visualToolCallPayloadText(block)).toContain("umask 077");
+    expect(nicifyCommand(cmd)).toMatchObject({
+      fullyNicified: true,
+      unnicifiedParts: [],
+    });
+  });
+
+  it("keeps a permission query or a permission change that is itself the work", () => {
+    expect(nicifyCommand("umask -S; git status").text).toBe(
+      "Check default file permissions · Check git status",
+    );
+    expect(nicifyCommand("set -e; umask 027").text).toBe(
+      "Set default file permissions (umask 027)",
+    );
+    expect(nicifyCommand("git status; umask 027").text).toBe(
+      "Check git status · Set default file permissions (umask 027)",
+    );
+    expect(nicifyCommand("umask 027; umask").text).toBe(
+      "Set default file permissions (umask 027) · Check default file permissions",
+    );
+    expect(nicifyCommand("umask 089; git status").unnicifiedParts).toEqual(["umask 089"]);
+  });
+
+  it("keeps exported values available without empty segments in a command preview", () => {
+    const cmd = "git status; export COUNT=2; sed -n '5,10p' src/App.svelte";
+    expect(nicifyCommand(cmd)).toMatchObject({
+      text: "Check git status · Read App.svelte:5-10",
+      env: [{ name: "COUNT", value: "2" }],
+      fullyNicified: true,
+      unnicifiedParts: [],
+    });
+  });
+
   it("summarizes file copy and move commands with file-count badges", () => {
     const copyBlock = {
       type: "tool_use",
