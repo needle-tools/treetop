@@ -629,6 +629,52 @@ describe("installBrowserResponsivenessTracking", () => {
     __resetBrowserResponsivenessTrackingForTests();
   });
 
+  test("does not request frames during the part of cooldown that cannot produce a report", () => {
+    const savedFrame = globalThis.requestAnimationFrame;
+    const savedTimeout = globalThis.setTimeout;
+    const savedNow = performance.now;
+    let frame: FrameRequestCallback | undefined;
+    let wake: (() => void) | undefined;
+    let now = 1;
+    globalThis.requestAnimationFrame = (callback) => {
+      frame = callback;
+      return 1;
+    };
+    globalThis.setTimeout = ((callback: () => void, delay?: number) => {
+      if (delay === 40_000) {
+        wake = callback;
+        return 0;
+      }
+      return savedTimeout(callback, delay);
+    }) as typeof setTimeout;
+    Object.defineProperty(performance, "now", { configurable: true, value: () => now });
+    const samplePressure = (frameMs: number) => {
+      for (let elapsed = 0; elapsed < 20_000; elapsed += frameMs) {
+        const callback = frame;
+        frame = undefined;
+        now += frameMs;
+        callback?.(now);
+      }
+    };
+    try {
+      installBrowserResponsivenessTracking();
+      samplePressure(40);
+      expect(getErrors().filter(entry => entry.message.startsWith("browser-render-pressure"))).toHaveLength(1);
+      expect(frame).toBeUndefined();
+      expect(wake).toBeDefined();
+      now += 40_000;
+      wake?.();
+      expect(frame).toBeDefined();
+      samplePressure(50);
+      expect(getErrors().filter(entry => entry.message.startsWith("browser-render-pressure"))).toHaveLength(2);
+    } finally {
+      __resetBrowserResponsivenessTrackingForTests();
+      globalThis.requestAnimationFrame = savedFrame;
+      globalThis.setTimeout = savedTimeout;
+      Object.defineProperty(performance, "now", { configurable: true, value: savedNow });
+    }
+  });
+
   test("records browser long tasks as diagnostics", () => {
     let callback:
       | ((list: {

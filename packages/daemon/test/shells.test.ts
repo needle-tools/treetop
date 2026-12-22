@@ -1,5 +1,5 @@
 import { test, expect, describe } from "bun:test";
-import { mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, writeFile, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ShellsLog } from "../src/shells";
@@ -88,6 +88,26 @@ describe("ShellsLog", () => {
     expect(all.map((h) => h.termId).sort()).toEqual(["a", "b"]);
   });
 
+  test("shell picker summaries track appends, replacements, and removals after a warm read", async () => {
+    const log = await ShellsLog.open(await tempWorkspace());
+    const header = { kind: "header", termId: "picker", wt: "/work", spawnCwd: "/work", createdAt: "t0" } as const;
+    const path = join(log.dir, "picker.jsonl");
+    const list = () => log.listSummaries();
+    await log.writeHeader(header);
+    expect(await list()).toEqual([{ header, summary: { count: 0 } }]);
+    await log.append(header.termId, { kind: "cmd", ts: "t1", line: "npm run dev", cwd: "/work" });
+    const populated = [{ header, summary: { count: 1, lastLine: "npm run dev", lastTs: "t1" } }];
+    expect(await list()).toEqual(populated);
+    expect(await list()).toEqual(populated);
+    const replacement = { ...header, wt: "/next", spawnCwd: "/next" };
+    await writeFile(path, JSON.stringify(replacement) + "\n");
+    expect(await list()).toEqual([{ header: replacement, summary: { count: 0 } }]);
+    await unlink(path);
+    expect(await list()).toEqual([]);
+    await log.writeHeader(header);
+    expect(await list()).toEqual([{ header, summary: { count: 0 } }]);
+  });
+
   test("listHeaders ignores files whose first line isn't a valid header", async () => {
     const ws = await tempWorkspace();
     const log = await ShellsLog.open(ws);
@@ -95,6 +115,7 @@ describe("ShellsLog", () => {
     await (
       await import("node:fs/promises")
     ).writeFile(join(log.dir, "garbage.jsonl"), "not json\n");
+    await writeFile(join(log.dir, "invalid..name.jsonl"), "not json\n");
     expect(await log.listHeaders()).toEqual([]);
   });
 

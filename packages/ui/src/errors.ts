@@ -922,6 +922,7 @@ let longAnimationFrameObserver: PerformanceObserver | null = null;
 let eventLoopStallTimer: ReturnType<typeof setInterval> | null = null;
 let lastEventLoopStallRecordedAtMs = -Infinity;
 let renderPressureFrame: number | null = null;
+let renderPressureWakeTimer: ReturnType<typeof setTimeout> | null = null;
 let rendererMutationObserver: MutationObserver | null = null;
 let lastRenderPressureRecordedAtMs = -Infinity;
 let lastLongAnimationFrameRecordedAtMs = -Infinity;
@@ -1135,6 +1136,16 @@ function rendererPressureFrameTick(atMs: number): void {
         stopRendererMutationTracking();
       }
       resetRendererFrameWindow(atMs);
+      if (diagnostic) {
+        // Two fresh sample windows suffice on the next report boundary.
+        // Avoid keeping WebKit's rendering loop awake during the gap.
+        renderPressureFrame = null;
+        renderPressureWakeTimer = setTimeout(() => {
+          renderPressureWakeTimer = null;
+          startRendererPressureTracking();
+        }, RENDER_PRESSURE_COOLDOWN_MS - 2 * RENDER_PRESSURE_WINDOW_MS);
+        return;
+      }
     }
   }
   renderPressureFrame = globalThis.requestAnimationFrame?.(
@@ -1164,6 +1175,10 @@ export function __resetBrowserResponsivenessTrackingForTests(): void {
   if (renderPressureFrame !== null) {
     globalThis.cancelAnimationFrame?.(renderPressureFrame);
     renderPressureFrame = null;
+  }
+  if (renderPressureWakeTimer !== null) {
+    clearTimeout(renderPressureWakeTimer);
+    renderPressureWakeTimer = null;
   }
   stopRendererMutationTracking();
   lastRenderPressureRecordedAtMs = -Infinity;

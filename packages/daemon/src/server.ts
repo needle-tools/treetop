@@ -5606,43 +5606,35 @@ const server = Bun.serve<TermWsData, never>({
       // file is still present in `<workspace>/shells/`). The UI calls this
       // on mount to repopulate Terminal columns after a reload.
       if (url.pathname === "/api/shells" && req.method === "GET") {
-        const headers = await shells.listHeaders();
-        const recordedIds = new Set(headers.map(header => header.termId));
+        const catalog = await shells.listSummaries();
+        const recordedIds = new Set(catalog.map(({ header }) => header.termId));
         const liveIds = new Set(terminalBackend.list().filter(record => !record.exitedAt).map(record => record.id));
-        for (const header of commandShellHeaders(projectCommands.list(), liveIds)) {
-          if (!recordedIds.has(header.termId)) {
-            headers.push(header);
+        const commandRecords = await Promise.all(
+          commandShellHeaders(projectCommands.list(), liveIds).flatMap(header => {
+            if (recordedIds.has(header.termId)) return [];
             recordedIds.add(header.termId);
-          }
-        }
+            return [shells.cmdSummary(header.termId).then(summary => ({ header, summary }))];
+          }),
+        );
         // Pull manual titles keyed by `shell:<termId>` so past-shell columns
         // can show / edit a user-set name (same workspace storage the AI
         // session titles use, just a different key prefix).
         const titles = await workspace.listSessionTitles();
-        const records = await Promise.all(
-          headers.map(async (h) => {
-            const alive = terminalBackend.get(h.termId) !== undefined;
-            const summary = await shells.cmdSummary(h.termId);
-            return {
-              termId: h.termId,
-              wt: h.wt,
-              spawnCwd: h.spawnCwd,
-              createdAt: h.createdAt,
-              // The cwd sampler hasn't necessarily run yet for a freshly
-              // spawned shell — fall back to spawnCwd so the UI can show
-              // *something* immediately and refine on the next poll cycle.
-              currentCwd: shellCwds.get(h.termId) ?? h.spawnCwd,
-              alive,
-              cmdCount: summary.count,
-              // Last captured cmd line + its timestamp, so the picker can
-              // render the most recent command inline as a muted snippet
-              // (and sort/age the row by when it was actually used).
-              lastCmd: summary.lastLine,
-              lastCmdTs: summary.lastTs,
-              manualTitle: titles[`shell:${h.termId}`],
-            };
-          }),
-        );
+        const records = [...catalog, ...commandRecords].map(({ header: h, summary }) => {
+          return {
+            termId: h.termId,
+            wt: h.wt,
+            spawnCwd: h.spawnCwd,
+            createdAt: h.createdAt,
+            // Freshly spawned shells may not have a sampled cwd yet.
+            currentCwd: shellCwds.get(h.termId) ?? h.spawnCwd,
+            alive: terminalBackend.get(h.termId) !== undefined,
+            cmdCount: summary.count,
+            lastCmd: summary.lastLine,
+            lastCmdTs: summary.lastTs,
+            manualTitle: titles[`shell:${h.termId}`],
+          };
+        });
         // Newest first so the UI's restore loop renders recent shells at
         // the front of each worktree's column strip.
         records.sort((a, b) =>

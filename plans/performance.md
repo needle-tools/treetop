@@ -3152,6 +3152,21 @@ was published cannot be its broker. Startup can recover under the existing
 workspace lock while retaining the refusal for an unresponsive possible
 broker.
 
+### Terminal dock updates and shell inventory on resume
+
+The dock needs the recent-I/O state of each terminal. Its normal view now
+updates on activity transitions, while the I/O debug view can still opt into
+throughput samples. All terminals continue reporting activity and counters on
+their existing cadence.
+
+The shell picker reads the header and command preview from one snapshot per
+changed file and caps concurrent reads. A current filesystem stat validates
+each cached snapshot, so resume still picks up new, edited, and removed
+shell logs.
+
+After reporting sustained renderer pressure, the animation-frame sampler
+waits until two fresh sample windows can produce the next report. Event-loop
+stall tracking continues during the report cooldown.
 
 ## 2026-12-18: activity-tail allocation amplification
 

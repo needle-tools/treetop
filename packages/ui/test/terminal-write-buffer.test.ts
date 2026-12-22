@@ -20,6 +20,7 @@ import {
   terminalIoStats,
   terminalIoStatsByKey,
   setTerminalIoStats,
+  activeTerminalIoKeys,
   removeTerminalIoStats,
   _resetTerminalIoStatsForTests,
 } from "../src/terminal-write-buffer";
@@ -216,6 +217,28 @@ describe("splitTerminalWrite", () => {
 });
 
 describe("terminalIoStats", () => {
+  test("notifies dock activity only when a terminal crosses the activity boundary", () => {
+    const active: string[][] = [];
+    const unsubscribe = activeTerminalIoKeys.subscribe(keys => active.push([...keys]));
+    const idle = {
+      visible: true, rxBytesPerSec: 0, txBytesPerSec: 0, rxBytesTotal: 0,
+      txBytesTotal: 0, lastActivityAt: null, hiddenBufferedBytes: 0, hiddenFlushes: 0,
+    };
+    const now = Date.now();
+    try {
+      for (let i = 0; i < 63; i++) setTerminalIoStats("quiet-" + i, idle);
+      setTerminalIoStats("running", { ...idle, lastActivityAt: now, rxBytesTotal: 10 });
+      for (let i = 11; i <= 30; i++) {
+        setTerminalIoStats("running", { ...idle, lastActivityAt: now, rxBytesTotal: i });
+      }
+      expect(get(terminalIoStatsByKey).running?.rxBytesTotal).toBe(30);
+      setTerminalIoStats("running", { ...idle, lastActivityAt: now - 5_000, rxBytesTotal: 30 });
+      setTerminalIoStats("running", { ...idle, lastActivityAt: now, rxBytesTotal: 31 });
+      removeTerminalIoStats("running");
+      expect(active).toEqual([[], ["running"], [], ["running"], []]);
+    } finally { unsubscribe(); }
+  });
+
   test("exposes mounted terminal throughput by stable key", () => {
     setTerminalIoStats("session-source-a", {
       visible: false,

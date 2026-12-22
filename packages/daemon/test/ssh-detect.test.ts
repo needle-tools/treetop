@@ -2,6 +2,7 @@ import { test, expect, describe } from "bun:test";
 import {
   parseSshArgs,
   detectSshChildren,
+  sshSessionsFromPs,
   detectSshFromCmd,
 } from "../src/ssh-detect";
 
@@ -184,34 +185,54 @@ describe("detectSshChildren", () => {
     expect(result.size).toBe(0);
   });
 
-  test("returns empty map for pids with no ssh children", async () => {
-    const result = await detectSshChildren([1]);
-    expect(result.size).toBe(0);
+  if (process.platform !== "win32") {
+    test("samples a local process as both an SSH child and an exec'd PTY", async () => {
+      // Supply argv[0] on a local sleeper so the real ps query sees an SSH
+      // command line without opening a connection or needing a live login.
+      const child = Bun.spawn([process.execPath, "-e", "setTimeout(() => {}, 5000)"], {
+        argv0: "ssh dev@build.example",
+        stdio: ["ignore", "ignore", "ignore"],
+      });
+      try {
+        const sessions = await detectSshChildren([process.pid, child.pid]);
+        const expected = { sshPid: child.pid, user: "dev", host: "build.example", port: 22 };
+        expect(sessions.get(process.pid)).toEqual(expected);
+        expect(sessions.get(child.pid)).toEqual(expected);
+      } finally {
+        child.kill();
+        await child.exited;
+      }
+    });
+  }
+
+  test("ignores unrelated processes and host arguments to ordinary commands", () => {
+    const snapshot = [
+      "   23  9  ssh -p 2222 user@host",
+      "   24 11  echo ssh user@host",
+      "   30  1  bash -c ssh user@host",
+    ].join("\n");
+    expect(sshSessionsFromPs([11, 30], snapshot).size).toBe(0);
   });
 
-  test("detects ssh when it IS the pty process (sh -c ssh exec case)", async () => {
-    // When a saved command runs `sh -c "ssh user@host"`, sh exec's into
-    // ssh so the pty pid IS the ssh process. detectSshChildren must check
-    // the pid itself, not just children.
-    const { $ } = await import("bun");
-    const ps = await $`ps -ax -o pid=,ppid=,args=`.quiet().nothrow();
-    const text = ps.stdout.toString();
-    // Find any live ssh process and pretend its PID is our PTY pid
-    for (const line of text.split("\n")) {
-      const m = line.trim().match(/^\s*(\d+)\s+(\d+)\s+(.+)$/);
-      if (!m) continue;
-      const args = m[3]!;
-      if (!/\bssh\s+\S+@\S+/.test(args)) continue;
-      const sshPid = Number(m[1]);
-      // Pass the ssh pid AS the pty pid — should detect it
-      const result = await detectSshChildren([sshPid]);
-      if (result.has(sshPid)) {
-        expect(result.get(sshPid)!.sshPid).toBe(sshPid);
-        expect(result.get(sshPid)!.host).toBeTruthy();
-        return; // test passes
-      }
+  test("finds direct SSH children and PTYs that exec SSH in place", () => {
+    const snapshot = [
+      "  101   1 /bin/sh",
+      "  102 101 /usr/bin/ssh -p 2022 dev@build.example",
+      "  103   1 ssh staging.example",
+      "  105 102 git status",
+    ].join("\n");
+    expect(sshSessionsFromPs([101, 103], snapshot)).toEqual(new Map([
+      [101, { sshPid: 102, user: "dev", host: "build.example", port: 2022 }],
+      [103, { sshPid: 103, user: undefined, host: "staging.example", port: 22 }],
+    ]));
+  });
+
+  test("a child SSH process takes precedence over the same PTY's exec row in either order", () => {
+    const rows = ["  41  1 ssh outer.example", "  42 41 ssh inner.example"];
+    for (const snapshot of [rows, rows.toReversed()]) {
+      expect(sshSessionsFromPs([41], snapshot.join("\n")).get(41)).toEqual({
+        sshPid: 42, user: undefined, host: "inner.example", port: 22,
+      });
     }
-    // No live ssh process to test against — skip gracefully
-    console.log("  (no live ssh process found, skipping exec-case assertion)");
   });
 });

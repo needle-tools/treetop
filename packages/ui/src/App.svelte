@@ -45,7 +45,7 @@
     sortReposByKeys,
   } from "./repo-fanout";
   import { onMount, onDestroy, tick } from "svelte";
-  import { writable, type Writable } from "svelte/store";
+  import { derived, writable, type Writable } from "svelte/store";
   import { flip } from "svelte/animate";
   import {
     loadZenRow,
@@ -299,8 +299,8 @@
   } from "./display-helpers";
   import { parseNDJSONLines, patchWorktreeDetails } from "./ndjson-client";
   import {
+    activeTerminalIoKeys,
     formatTerminalIoRate,
-    isTerminalRecentlyActive,
     terminalIoStatsByKey,
   } from "./terminal-write-buffer";
   import {
@@ -755,6 +755,10 @@
   });
   const showGreeting = settingValue("appearance.showGreeting");
   const showTerminalIoDebug = settingValue("terminal.showIoDebug");
+  const terminalIoDebugStats = derived(
+    [showTerminalIoDebug, terminalIoStatsByKey],
+    ([show, samples]) => show === true ? samples : null,
+  );
   const backgroundSessionSummaries = settingValue(
     BACKGROUND_SESSION_SUMMARIES_KEY,
   );
@@ -7727,13 +7731,11 @@
             : undefined;
           const meta = realMeta ?? bySource.get(s.source);
           const titleSource = resolveTitleSource(s, known);
-          const terminalIoStats = $terminalIoStatsByKey[s.source];
           const reportedProgramStatus = terminalProgramStatuses[s.source];
           const programStatus = isLiveTui || (!transientWorking[s.source] && !transientAwaiting[s.source] &&
             (reportedProgramStatus?.state === "done" || reportedProgramStatus?.state === "error"))
             ? reportedProgramStatus : undefined;
-          const ioStats =
-            $showTerminalIoDebug === true ? terminalIoStats : undefined;
+          const ioStats = $terminalIoDebugStats?.[s.source];
           out.push({
             source: s.source,
             wtPath: wt.path,
@@ -7787,7 +7789,7 @@
               !programStatus &&
               s.agent !== "codex" &&
               isLiveTui &&
-              isTerminalRecentlyActive(terminalIoStats, Date.now()),
+              $activeTerminalIoKeys.has(s.source),
             finishedAt: transientFinishedAt[s.source],
             ioDebugLabel: ioStats
               ? `in ${formatTerminalIoRate(ioStats.rxBytesPerSec)}`

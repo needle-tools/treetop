@@ -33,6 +33,7 @@ import {
   createHash,
   randomBytes,
 } from "node:crypto";
+import { createLimiter } from "./concurrency";
 
 const ENC_PREFIX = "enc:v1:";
 
@@ -77,6 +78,10 @@ function decryptStr(stored: string, key: Buffer): string {
 }
 
 const SHELLS_DIR = "shells";
+
+function validShellTermId(termId: string): boolean {
+  return !termId.includes("/") && !termId.includes("\\") && !termId.includes("..");
+}
 
 /** Header entry — one per file, on the first line. */
 export interface ShellHeader {
@@ -135,21 +140,37 @@ export interface ShellRecord extends ShellHeader {
   currentCwd?: string;
 }
 
-/** In-memory cache for cmdSummary() results, keyed by termId. We hit
- *  this on every GET /api/shells (once per shell file) and the dashboard
- *  refreshes it whenever anything mutates — re-parsing each JSONL line
- *  was the dominant cost when a workspace accumulated dozens of past
- *  shells × hundreds of cmd entries each. Invalidation key is
- *  `${mtimeMs}:${size}`: any append to the file bumps both, and a full
- *  rewrite would too. The stat call itself is cheap (~microseconds) vs.
- *  reading and JSON.parse-ing the whole file. */
-interface CmdSummaryCacheEntry {
-  key: string;
-  value: { count: number; lastLine?: string; lastTs?: string };
+interface ShellCmdSummary {
+  count: number;
+  lastLine?: string;
+  lastTs?: string;
+}
+
+interface ShellSummarySnapshot {
+  header: ShellHeader | null;
+  summary: ShellCmdSummary;
+}
+
+function parseHeader(firstLine: string | undefined): ShellHeader | null {
+  if (!firstLine) return null;
+  try {
+    const obj = JSON.parse(firstLine) as Partial<ShellHeader>;
+    if (
+      obj.kind === "header" &&
+      typeof obj.termId === "string" &&
+      typeof obj.wt === "string" &&
+      typeof obj.spawnCwd === "string" &&
+      typeof obj.createdAt === "string"
+    ) return obj as ShellHeader;
+  } catch {
+    // Bad header line.
+  }
+  return null;
 }
 
 export class ShellsLog {
-  private cmdSummaryCache = new Map<string, CmdSummaryCacheEntry>();
+  private summaryCache = new Map<string, { key: string; snapshot: ShellSummarySnapshot }>();
+  private scanLimit = createLimiter(8);
 
   private constructor(
     public readonly dir: string,
@@ -172,11 +193,7 @@ export class ShellsLog {
     // Defensive: termId comes from our own backend (UUID-shaped); we still
     // refuse anything with a path separator so a malicious caller can't
     // escape the shells/ directory.
-    if (
-      termId.includes("/") ||
-      termId.includes("\\") ||
-      termId.includes("..")
-    ) {
+    if (!validShellTermId(termId)) {
       throw new Error(`invalid termId: ${termId}`);
     }
     return join(this.dir, `${termId}.jsonl`);
@@ -283,49 +300,41 @@ export class ShellsLog {
   /** Read the header line of a single shell file. Returns null if the file
    *  is missing or the first line doesn't parse as a header. */
   async readHeader(termId: string): Promise<ShellHeader | null> {
-    let text: string;
     try {
-      text = await readFile(this.pathFor(termId), "utf-8");
+      const text = await readFile(this.pathFor(termId), "utf-8");
+      return parseHeader(text.split("\n", 1)[0]);
     } catch {
       return null;
     }
-    const firstLine = text.split("\n", 1)[0];
-    if (!firstLine) return null;
-    try {
-      const obj = JSON.parse(firstLine) as Partial<ShellHeader>;
-      if (
-        obj.kind === "header" &&
-        typeof obj.termId === "string" &&
-        typeof obj.wt === "string" &&
-        typeof obj.spawnCwd === "string" &&
-        typeof obj.createdAt === "string"
-      ) {
-        return obj as ShellHeader;
-      }
-    } catch {
-      // bad line — skip
-    }
-    return null;
   }
 
   /** Enumerate every shell file under `<workspace>/shells/`, returning the
    *  parsed header for each. Files whose first line isn't a valid header
    *  are silently skipped (covers truncation / corruption). */
   async listHeaders(): Promise<ShellHeader[]> {
+    return (await this.listSummaries()).map(({ header }) => header);
+  }
+
+  /** Picker inventory and command previews share the same file snapshot.
+   *  Stat unchanged files without reopening or decoding their JSONL. */
+  async listSummaries(): Promise<{ header: ShellHeader; summary: ShellCmdSummary }[]> {
     let entries: string[];
     try {
       entries = await readdir(this.dir);
     } catch {
       return [];
     }
-    const out: ShellHeader[] = [];
-    for (const name of entries) {
-      if (!name.endsWith(".jsonl")) continue;
-      const termId = name.slice(0, -".jsonl".length);
-      const h = await this.readHeader(termId);
-      if (h) out.push(h);
+    const ids = new Set(entries
+      .filter(name => name.endsWith(".jsonl"))
+      .map(name => name.slice(0, -".jsonl".length))
+      .filter(validShellTermId));
+    for (const id of this.summaryCache.keys()) {
+      if (!ids.has(id)) this.summaryCache.delete(id);
     }
-    return out;
+    const snapshots = await Promise.all([...ids].map(id =>
+      this.scanLimit(() => this.readSummary(id)),
+    ));
+    return snapshots.flatMap(({ header, summary }) => header ? [{ header, summary }] : []);
   }
 
   /** Summarise the `kind: "cmd"` entries of a shell's JSONL in a single
@@ -334,35 +343,32 @@ export class ShellsLog {
    *  commands" shells (count === 0) and to render the most recent
    *  command inline under each surviving shell row. Returns
    *  `{ count: 0 }` when the file is missing or unreadable. */
-  async cmdSummary(termId: string): Promise<{
-    count: number;
-    lastLine?: string;
-    lastTs?: string;
-  }> {
+  async cmdSummary(termId: string): Promise<ShellCmdSummary> {
+    return (await this.scanLimit(() => this.readSummary(termId))).summary;
+  }
+
+  private async readSummary(termId: string): Promise<ShellSummarySnapshot> {
     const path = this.pathFor(termId);
-    let key: string | null = null;
-    try {
-      const st = await stat(path);
-      key = `${st.mtimeMs}:${st.size}`;
-      const cached = this.cmdSummaryCache.get(termId);
-      if (cached && cached.key === key) return cached.value;
-    } catch {
-      // file missing — drop any stale cache entry and return empty.
-      this.cmdSummaryCache.delete(termId);
-      return { count: 0 };
-    }
+    let key: string;
     let text: string;
     try {
+      const st = await stat(path);
+      key = `${st.ino}:${st.ctimeMs}:${st.mtimeMs}:${st.size}`;
+      const cached = this.summaryCache.get(termId);
+      if (cached?.key === key) return cached.snapshot;
       text = await readFile(path, "utf-8");
     } catch {
-      this.cmdSummaryCache.delete(termId);
-      return { count: 0 };
+      this.summaryCache.delete(termId);
+      return { header: null, summary: { count: 0 } };
     }
     const encKey = await getEncryptionKey(this.workspacePath);
     let count = 0;
     let lastLine: string | undefined;
     let lastTs: string | undefined;
-    for (const line of text.split("\n")) {
+    const lines = text.split("\n");
+    const header = parseHeader(lines[0]);
+    for (let i = header ? 1 : 0; i < lines.length; i++) {
+      const line = lines[i]!;
       if (line.length === 0) continue;
       try {
         const obj = JSON.parse(line) as {
@@ -379,9 +385,9 @@ export class ShellsLog {
         // skip malformed
       }
     }
-    const value = { count, lastLine, lastTs };
-    if (key !== null) this.cmdSummaryCache.set(termId, { key, value });
-    return value;
+    const snapshot = { header, summary: { count, lastLine, lastTs } };
+    this.summaryCache.set(termId, { key, snapshot });
+    return snapshot;
   }
 
   /** Read the full transcript of a shell: header, every command, and the

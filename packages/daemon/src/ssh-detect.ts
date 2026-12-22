@@ -132,50 +132,42 @@ export function detectSshFromCmd(cmd: string[]): SshSession | null {
 export async function detectSshChildren(
   ptyPids: number[],
 ): Promise<Map<number, SshSession>> {
-  const result = new Map<number, SshSession>();
-  if (ptyPids.length === 0) return result;
-  if (process.platform === "win32") return result;
+  if (ptyPids.length === 0 || process.platform === "win32") return new Map();
 
+  let snapshot: string;
   try {
     const ps = await $`ps -ax -o pid=,ppid=,args=`.quiet().nothrow();
-    const text = ps.stdout.toString();
-    const ptySet = new Set(ptyPids);
-
-    for (const line of text.split("\n")) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      const m = trimmed.match(/^\s*(\d+)\s+(\d+)\s+(.+)$/);
-      if (!m) continue;
-      const pid = Number(m[1]);
-      const ppid = Number(m[2]);
-      const args = m[3]!;
-
-      const parsed = parseSshArgs(args);
-      if (!parsed) continue;
-
-      // Case 1: ssh is a child of the PTY (user typed `ssh` in a shell)
-      if (ptySet.has(ppid)) {
-        result.set(ppid, {
-          sshPid: pid,
-          user: parsed.user,
-          host: parsed.host,
-          port: parsed.port,
-        });
-      }
-
-      // Case 2: ssh IS the PTY process (`sh -c "ssh ..."` exec'd into ssh)
-      if (ptySet.has(pid) && !result.has(pid)) {
-        result.set(pid, {
-          sshPid: pid,
-          user: parsed.user,
-          host: parsed.host,
-          port: parsed.port,
-        });
-      }
-    }
-  } catch {
-    // best-effort
+    snapshot = ps.stdout.toString();
+  } catch (error) {
+    console.warn("Could not sample processes for SSH detection", error);
+    return new Map();
   }
+  return sshSessionsFromPs(ptyPids, snapshot);
+}
 
+/** Match a single process snapshot against the live PTYs. */
+export function sshSessionsFromPs(
+  ptyPids: number[],
+  snapshot: string,
+): Map<number, SshSession> {
+  const result = new Map<number, SshSession>();
+  const ptySet = new Set(ptyPids);
+  for (const line of snapshot.split("\n")) {
+    const m = /^\s*(\d+)\s+(\d+)\s+/.exec(line);
+    if (!m) continue;
+    const pid = Number(m[1]);
+    const ppid = Number(m[2]);
+    // Most process arguments do not belong to one of our terminals. Avoid
+    // splitting every shell, editor and browser command line on every poll.
+    if (!ptySet.has(pid) && !ptySet.has(ppid)) continue;
+    const parsed = parseSshArgs(line.slice(m[0].length));
+    if (!parsed) continue;
+
+    if (ptySet.has(ppid)) result.set(ppid, { sshPid: pid, ...parsed });
+    // sh -c may exec SSH in place. Prefer a direct child where both exist.
+    if (ptySet.has(pid) && !result.has(pid)) {
+      result.set(pid, { sshPid: pid, ...parsed });
+    }
+  }
   return result;
 }

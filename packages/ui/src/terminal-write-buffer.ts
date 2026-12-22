@@ -71,6 +71,23 @@ const emptyTerminalIoStats: TerminalIoStatsTotals = {
 export const TERMINAL_ACTIVITY_RECENT_MS = 4_000;
 
 const terminalIoStatsById = writable<Record<string, TerminalIoStatsSample>>({});
+let activeIoKeys: ReadonlySet<string> = new Set();
+const activeIoKeyStore = writable(activeIoKeys);
+
+/** The dock's normal view only needs activity edges. Throughput and counters
+ * can change on every tick without invalidating the full session list. */
+export const activeTerminalIoKeys: Readable<ReadonlySet<string>> = {
+  subscribe: activeIoKeyStore.subscribe,
+};
+
+function setTerminalIoActive(id: string, active: boolean): void {
+  if (activeIoKeys.has(id) === active) return;
+  const next = new Set(activeIoKeys);
+  if (active) next.add(id);
+  else next.delete(id);
+  activeIoKeys = next;
+  activeIoKeyStore.set(next);
+}
 
 export const terminalIoStatsByKey: Readable<
   Record<string, TerminalIoStatsSample>
@@ -108,10 +125,12 @@ export function setTerminalIoStats(
   id: string,
   sample: TerminalIoStatsSample,
 ): void {
+  setTerminalIoActive(id, isTerminalRecentlyActive(sample, Date.now()));
   terminalIoStatsById.update((byId) => ({ ...byId, [id]: sample }));
 }
 
 export function removeTerminalIoStats(id: string): void {
+  setTerminalIoActive(id, false);
   terminalIoStatsById.update((byId) => {
     if (!(id in byId)) return byId;
     const next = { ...byId };
@@ -121,6 +140,8 @@ export function removeTerminalIoStats(id: string): void {
 }
 
 export function _resetTerminalIoStatsForTests(): void {
+  activeIoKeys = new Set();
+  activeIoKeyStore.set(activeIoKeys);
   terminalIoStatsById.set({});
 }
 
