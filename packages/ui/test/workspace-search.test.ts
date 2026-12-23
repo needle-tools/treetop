@@ -188,12 +188,12 @@ describe("workspace fuzzy search", () => {
       {
         id: "r1",
         name: "needle-engine",
-        path: "/Users/herbst/git/needle-engine",
+        path: "/Users/jordan/git/needle-engine",
         color: "#9acd32",
         addedAt: "2026-07-01T00:00:00Z",
         worktrees: [
           {
-            path: "/Users/herbst/wt/needle-engine-canary",
+            path: "/Users/jordan/wt/needle-engine-canary",
             branch: "canary",
             head: "abc",
             bare: false,
@@ -219,12 +219,12 @@ describe("workspace fuzzy search", () => {
       {
         id: "stable",
         name: "stable-fast-3d",
-        path: "/Users/herbst/git/stable-fast-3d",
+        path: "/Users/jordan/git/stable-fast-3d",
       },
       {
         id: "fastvid",
         name: "fastvid",
-        path: "/Users/herbst/git/temp/fastvid",
+        path: "/Users/jordan/git/temp/fastvid",
       },
     ]);
 
@@ -239,7 +239,7 @@ describe("workspace fuzzy search", () => {
         {
           id: "needle-cloud",
           name: "needle-cloud",
-          path: "/Users/herbst/git/needle-cloud",
+          path: "/Users/jordan/git/needle-cloud",
           color: "#33aacc",
         },
       ]),
@@ -248,7 +248,7 @@ describe("workspace fuzzy search", () => {
           id: "needle-cloud",
           repoId: "needle-cloud",
           repoName: "needle-cloud",
-          path: "/Users/herbst/git/needle-cloud/README.md",
+          path: "/Users/jordan/git/needle-cloud/README.md",
           text: "Cloud deployment and service notes",
         },
       ]),
@@ -313,7 +313,7 @@ describe("workspace fuzzy search", () => {
       [
         {
           agent: "codex",
-          cwd: "/Users/herbst/git/supergit",
+          cwd: "/Users/jordan/git/supergit",
           source: "/tmp/session.jsonl",
           lastActive: "2026-07-29T12:00:00+02:00",
           manualTitle: "Performance Testing",
@@ -326,7 +326,7 @@ describe("workspace fuzzy search", () => {
         {
           id: "repo1",
           name: "supergit",
-          path: "/Users/herbst/git/supergit",
+          path: "/Users/jordan/git/supergit",
           color: "#7fad3a",
         },
       ],
@@ -358,7 +358,7 @@ describe("workspace fuzzy search", () => {
         id: "n1",
         body: "Fix QR import\nCheck the media sidebar.",
         updatedAt: "2026-07-30T09:00:00+02:00",
-        anchors: ["worktree:/Users/herbst/git/supergit"],
+        anchors: ["worktree:/Users/jordan/git/supergit"],
       },
     ]);
     const items = [
@@ -368,7 +368,7 @@ describe("workspace fuzzy search", () => {
           id: "r1",
           repoId: "repo1",
           repoName: "Dashboard",
-          path: "/Users/herbst/git/dashboard/README.md",
+          path: "/Users/jordan/git/dashboard/README.md",
           text: "The project uses an image pipeline and live preview.",
         },
       ]),
@@ -384,7 +384,7 @@ describe("workspace fuzzy search", () => {
     ).toEqual(["readme"]);
     expect(noteItems[0]?.data).toMatchObject({
       id: "n1",
-      anchors: ["worktree:/Users/herbst/git/supergit"],
+      anchors: ["worktree:/Users/jordan/git/supergit"],
     });
   });
 

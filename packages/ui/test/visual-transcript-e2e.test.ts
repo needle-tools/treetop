@@ -969,7 +969,7 @@ describe("visual transcript provider flow", () => {
             content: [
               {
                 type: "input_text",
-                text: "<environment_context>\n  <cwd>/Users/herbst/git/pdf.js</cwd>\n</environment_context>",
+                text: "<environment_context>\n  <cwd>/Users/jordan/git/pdf.js</cwd>\n</environment_context>",
               },
             ],
           },
@@ -997,7 +997,7 @@ describe("visual transcript provider flow", () => {
             content: [
               {
                 type: "input_text",
-                text: "<environment_context>\n  <cwd>/Users/herbst/git/pdf.js</cwd>\n</environment_context>\nAudit the print feature PR.",
+                text: "<environment_context>\n  <cwd>/Users/jordan/git/pdf.js</cwd>\n</environment_context>\nAudit the print feature PR.",
               },
             ],
           },

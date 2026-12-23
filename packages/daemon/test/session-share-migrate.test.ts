@@ -453,7 +453,7 @@ describe("repairImportedSessionCwds", () => {
         agent: "claude",
         originPlatform: "win32",
         originRepoPath: "C:/git/needle-haystack",
-        localRepoPath: "/Users/marcel/git/needle-logs-view",
+        localRepoPath: "/Users/taylor/git/sample-logs-view",
         importedJsonlPath: jsonlPath,
       }),
     );
@@ -463,11 +463,11 @@ describe("repairImportedSessionCwds", () => {
 
     const out = await readFile(jsonlPath, "utf-8");
     expect(out.includes("needle-haystack")).toBe(false);
-    expect(out.includes('"cwd":"/Users/marcel/git/needle-logs-view"')).toBe(
+    expect(out.includes('"cwd":"/Users/taylor/git/sample-logs-view"')).toBe(
       true,
     );
     expect(
-      out.includes('"cwd":"/Users/marcel/git/needle-logs-view/src/app.ts"'),
+      out.includes('"cwd":"/Users/taylor/git/sample-logs-view/src/app.ts"'),
     ).toBe(true);
 
     // Pre-repair bytes parked alongside.
@@ -491,7 +491,7 @@ describe("repairImportedSessionCwds", () => {
         agent: "claude",
         originPlatform: "win32",
         originRepoPath: "C:/git/needle-haystack",
-        localRepoPath: "/Users/marcel/git/needle-logs-view",
+        localRepoPath: "/Users/taylor/git/sample-logs-view",
         importedJsonlPath: jsonlPath,
       }),
     );
@@ -509,7 +509,7 @@ describe("repairImportedSessionCwds", () => {
     const dir = join(w, "imported-sessions", "host", "claude");
     await mkdir(dir, { recursive: true });
     const jsonlPath = join(dir, "abc.jsonl");
-    const content = JSON.stringify({ cwd: "/Users/marcel/git/needle-logs-view" });
+    const content = JSON.stringify({ cwd: "/Users/taylor/git/sample-logs-view" });
     await writeFile(jsonlPath, content);
     await writeFile(
       join(dir, "abc.manifest.json"),
@@ -518,7 +518,7 @@ describe("repairImportedSessionCwds", () => {
         agent: "claude",
         originPlatform: "win32",
         originRepoPath: "C:/git/needle-haystack",
-        localRepoPath: "/Users/marcel/git/needle-logs-view",
+        localRepoPath: "/Users/taylor/git/sample-logs-view",
         importedJsonlPath: jsonlPath,
       }),
     );

@@ -56,13 +56,13 @@ describe("cachePathFor", () => {
 
 describe("isMacOSTCCProtectedPath", () => {
   test("flags Desktop under a user home", () => {
-    expect(isMacOSTCCProtectedPath("/Users/needle/Desktop")).toBe(true);
+    expect(isMacOSTCCProtectedPath("/Users/runner/Desktop")).toBe(true);
   });
 
   test("flags subpaths inside a protected dir", () => {
-    expect(isMacOSTCCProtectedPath("/Users/needle/Desktop/projects")).toBe(true);
+    expect(isMacOSTCCProtectedPath("/Users/runner/Desktop/projects")).toBe(true);
     expect(
-      isMacOSTCCProtectedPath("/Users/needle/Documents/work/file.txt"),
+      isMacOSTCCProtectedPath("/Users/runner/Documents/work/file.txt"),
     ).toBe(true);
   });
 
@@ -73,18 +73,18 @@ describe("isMacOSTCCProtectedPath", () => {
   });
 
   test("does NOT flag arbitrary folders below the user home", () => {
-    expect(isMacOSTCCProtectedPath("/Users/needle/code")).toBe(false);
-    expect(isMacOSTCCProtectedPath("/Users/needle/projects/repo")).toBe(false);
+    expect(isMacOSTCCProtectedPath("/Users/runner/code")).toBe(false);
+    expect(isMacOSTCCProtectedPath("/Users/runner/projects/repo")).toBe(false);
   });
 
   test("does NOT flag the user home itself", () => {
-    expect(isMacOSTCCProtectedPath("/Users/needle")).toBe(false);
-    expect(isMacOSTCCProtectedPath("/Users/needle/")).toBe(false);
+    expect(isMacOSTCCProtectedPath("/Users/runner")).toBe(false);
+    expect(isMacOSTCCProtectedPath("/Users/runner/")).toBe(false);
   });
 
   test("does NOT flag /Users root or non-Users prefixes", () => {
     expect(isMacOSTCCProtectedPath("/Users")).toBe(false);
-    expect(isMacOSTCCProtectedPath("/home/needle/Desktop")).toBe(false);
+    expect(isMacOSTCCProtectedPath("/home/runner/Desktop")).toBe(false);
     expect(isMacOSTCCProtectedPath("/var/log")).toBe(false);
   });
 
@@ -97,7 +97,7 @@ describe("isMacOSTCCProtectedPath", () => {
 describe("describeRemoteListError", () => {
   test("adds a FDA hint for permission denied on a TCC-protected path", () => {
     const out = describeRemoteListError(
-      "/Users/needle/Desktop",
+      "/Users/runner/Desktop",
       "Permission denied",
     );
     expect(out.error).toBe("Permission denied");
@@ -115,7 +115,7 @@ describe("describeRemoteListError", () => {
 
   test("no hint when the path is protected but the error is unrelated", () => {
     const out = describeRemoteListError(
-      "/Users/needle/Desktop",
+      "/Users/runner/Desktop",
       "Connection reset by peer",
     );
     expect(out.error).toBe("Connection reset by peer");

@@ -6986,7 +6986,7 @@ const server = Bun.serve<TermWsData, never>({
         // fine — the dialog falls back to manual host:port.
         //
         // disambiguatePeerLabels suffixes labels in any collision group
-        // (most often "marcel@windows-pc" advertised by both the dev
+        // (most often "taylor@windows-pc" advertised by both the dev
         // daemon on 7777 and the prod daemon on 27787) so the user can
         // tell sibling daemons apart in the UI without us having to
         // teach every consumer about ports.

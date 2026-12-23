@@ -30,11 +30,11 @@ function recorder() {
 
 describe("buildIcaclsArgs", () => {
   test("strips inheritance and grants only the user read", () => {
-    expect(buildIcaclsArgs("C:\\k\\key", "marcel")).toEqual([
+    expect(buildIcaclsArgs("C:\\k\\key", "taylor")).toEqual([
       "C:\\k\\key",
       "/inheritance:r",
       "/grant:r",
-      "marcel:R",
+      "taylor:R",
     ]);
   });
 });
@@ -78,7 +78,7 @@ describe("writePrivateKey — Windows", () => {
     const r = recorder();
     await writePrivateKey("C:\\ws\\keys\\abc", "KEYDATA", {
       platform: "win32",
-      username: "marcel",
+      username: "taylor",
       write: r.write,
       runAcl: r.runAcl,
     });
@@ -89,7 +89,7 @@ describe("writePrivateKey — Windows", () => {
       "C:\\ws\\keys\\abc",
       "/inheritance:r",
       "/grant:r",
-      "marcel:R",
+      "taylor:R",
     ]);
   });
 
@@ -97,7 +97,7 @@ describe("writePrivateKey — Windows", () => {
     await expect(
       writePrivateKey("C:\\k", "KEYDATA", {
         platform: "win32",
-        username: "marcel",
+        username: "taylor",
         write: async () => {},
         runAcl: async () => 1, // icacls failure
       }),

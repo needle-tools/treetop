@@ -55,7 +55,7 @@ describe("SSH event chain", () => {
       };
 
       // Simulate sshSession state
-      const sshSession = { user: "needle", host: "100.71.105.118", port: 22 };
+      const sshSession = { user: "runner", host: "100.64.100.118", port: 22 };
 
       // This is what NewSessionCol passes to SessionHeader
       const onSshBrowse = () => dispatch("sshBrowse", sshSession);

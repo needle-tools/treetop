@@ -21,11 +21,11 @@ describe("loadOrCreatePeerIdentity", () => {
   test("creates a new identity on first call and persists it", async () => {
     const w = await ws();
     const a = await loadOrCreatePeerIdentity(w, {
-      defaultLabel: "marcel@laptop",
+      defaultLabel: "taylor@laptop",
     });
     expect(typeof a.id).toBe("string");
     expect(a.id.length).toBeGreaterThanOrEqual(8);
-    expect(a.label).toBe("marcel@laptop");
+    expect(a.label).toBe("taylor@laptop");
     // Reading the file directly confirms it landed on disk.
     const raw = await readFile(join(w, "peer-identity.json"), "utf-8");
     const parsed = JSON.parse(raw);

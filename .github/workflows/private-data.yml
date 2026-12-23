@@ -1,0 +1,36 @@
+name: private data
+
+# The hooks in .githooks check this before a commit. This finds what was
+# committed without them. The log is public, so it only says where.
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Look at the new commits
+        env:
+          PRIVATE_NAMES: ${{ secrets.PRIVATE_NAMES }}
+          BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          AFTER: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          # A new branch or a force push has nothing to start from.
+          if ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            BEFORE=$(git merge-base origin/main "$AFTER")
+          fi
+          bun scripts/check-private.ts --range "$BEFORE..$AFTER"

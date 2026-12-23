@@ -55,12 +55,12 @@ function manifest(
     title: "Refactor PTY env scrub",
     agent: "claude",
     turnCount: 4,
-    originMachine: "marcels-laptop",
-    originMachineLabel: "Marcel's MBP",
+    originMachine: "taylors-laptop",
+    originMachineLabel: "Taylor's MBP",
     originPlatform: "darwin",
     originRepoRemote: "https://github.com/foo/bar",
     originRepoName: "bar",
-    originRepoPath: "/Users/marcel/git/bar",
+    originRepoPath: "/Users/taylor/git/bar",
     createdAt: "2026-05-21T10:14:00Z",
     sentAt: "2026-05-21T14:02:00Z",
     bytes: 100,
@@ -176,7 +176,7 @@ describe("acceptOffer", () => {
         join(
           ws,
           "imported-sessions",
-          "marcels-laptop",
+          "taylors-laptop",
           "claude",
           "sid-aaa.manifest.json",
         ),
@@ -419,7 +419,7 @@ describe("acceptOffer", () => {
     const ws = await tempWorkspace();
     const cpd = await tempClaudeProjects();
     const m = manifest({
-      originWorktreePath: "/Users/marcel/git/bar/.worktrees/feat-x",
+      originWorktreePath: "/Users/taylor/git/bar/.worktrees/feat-x",
     });
     const j = JSON.stringify({
       cwd: m.originWorktreePath,
@@ -466,15 +466,15 @@ describe("acceptOffer", () => {
     const ws = await tempWorkspace();
     const cpd = await tempClaudeProjects();
     const m = manifest({
-      originRepoPath: "/Users/marcel/git/engine/js/package~/",
-      originWorktreePath: "/Users/marcel/git/engine",
+      originRepoPath: "/Users/taylor/git/engine/js/package~/",
+      originWorktreePath: "/Users/taylor/git/engine",
     });
     const j = [
       // Mentions the worktree path (parent of repo) — the line that
       // used to slip through unrewritten.
-      JSON.stringify({ cwd: "/Users/marcel/git/engine", uuid: "u1" }),
+      JSON.stringify({ cwd: "/Users/taylor/git/engine", uuid: "u1" }),
       // Also mentions the repo path — rewritten by the first pass.
-      JSON.stringify({ cwd: "/Users/marcel/git/engine/js/package~", uuid: "u2" }),
+      JSON.stringify({ cwd: "/Users/taylor/git/engine/js/package~", uuid: "u2" }),
     ].join("\n");
     await storePendingOffer(ws, m, j);
 
@@ -490,7 +490,7 @@ describe("acceptOffer", () => {
     const written = await readFile(r.importedPath, "utf-8");
     // No Mac paths survive — both the worktree mention and the repo
     // mention now point at the receiver's filesystem.
-    expect(written.includes("/Users/marcel/")).toBe(false);
+    expect(written.includes("/Users/taylor/")).toBe(false);
     expect(written.includes("C:/local/engine")).toBe(true);
   });
 
@@ -507,7 +507,7 @@ describe("acceptOffer", () => {
     });
     if (!r.ok) throw new Error("expected ok");
     expect(r.importedPath).toBe(
-      join(ws, "imported-sessions", "marcels-laptop", "codex", "sid-aaa.jsonl"),
+      join(ws, "imported-sessions", "taylors-laptop", "codex", "sid-aaa.jsonl"),
     );
     // The shared claude projects dir stays empty for codex imports.
     expect(await readdir(cpd)).toEqual([]);
@@ -544,7 +544,7 @@ describe("acceptOffer", () => {
     if (!r.ok) throw new Error("expected ok, got " + r.error);
     // Merged in place under the codex sidecar layout, not the claude dir.
     expect(r.importedPath).toBe(
-      join(ws, "imported-sessions", "marcels-laptop", "codex", "sid-aaa.jsonl"),
+      join(ws, "imported-sessions", "taylors-laptop", "codex", "sid-aaa.jsonl"),
     );
     expect(await readdir(cpd)).toEqual([]);
     const texts = (await readFile(r.importedPath, "utf-8"))
@@ -588,7 +588,7 @@ describe("acceptOffer", () => {
         join(
           ws,
           "imported-sessions",
-          "marcels-laptop",
+          "taylors-laptop",
           "ollama",
           "sid-aaa.manifest.json",
         ),
@@ -694,7 +694,7 @@ describe("sanitizeJsonl", () => {
   });
 
   test("preserves non-message JSONL lines", () => {
-    const line = JSON.stringify({ cwd: "/Users/marcel/git/bar" });
+    const line = JSON.stringify({ cwd: "/Users/taylor/git/bar" });
     expect(sanitizeJsonl(line)).toBe(line);
   });
 

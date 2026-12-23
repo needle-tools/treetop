@@ -551,16 +551,16 @@ describe("Codex replay lab parser", () => {
         title: "Unrelated title",
         threadId: "session-a",
         transcript: {
-          path: "/Users/herbst/.codex/sessions/a.jsonl",
-          cwd: "/Users/herbst/git/Needle/fastvid",
+          path: "/Users/jordan/.codex/sessions/a.jsonl",
+          cwd: "/Users/jordan/git/Needle/fastvid",
         },
       },
       {
         title: "Another session",
         threadId: "session-b",
         transcript: {
-          path: "/Users/herbst/.codex/sessions/b.jsonl",
-          cwd: "/Users/herbst/git/supergit",
+          path: "/Users/jordan/.codex/sessions/b.jsonl",
+          cwd: "/Users/jordan/git/supergit",
         },
       },
     ];
@@ -575,10 +575,10 @@ describe("Codex replay lab parser", () => {
         (session) => session.threadId,
       ),
     ).toEqual(["session-b"]);
-    expect(codexReplayProjectLabel("/Users/herbst/git/Needle/fastvid/")).toBe(
+    expect(codexReplayProjectLabel("/Users/jordan/git/Needle/fastvid/")).toBe(
       "fastvid",
     );
-    expect(codexReplayProjectLabel("C:\\Users\\herbst\\git\\treetop")).toBe(
+    expect(codexReplayProjectLabel("C:\\Users\\jordan\\git\\treetop")).toBe(
       "treetop",
     );
   });

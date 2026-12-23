@@ -932,7 +932,7 @@ describe("transientDiscoverySources", () => {
 });
 
 describe("isForeignToWorktree", () => {
-  // The real-world bug this guards: a needle-logs-view session got filed
+  // The real-world bug this guards: a sample-logs-view session got filed
   // under the supergit worktree's open-sessions list. supergit's agent
   // snapshot doesn't list it, so it's foreign and the activity dock must
   // skip it — otherwise it renders as a phantom dot labelled with
@@ -944,7 +944,7 @@ describe("isForeignToWorktree", () => {
     ]);
     expect(
       isForeignToWorktree(
-        "/Users/me/.claude/projects/-Users-me-git-needle-logs-view/abcf1abf.jsonl",
+        "/Users/me/.claude/projects/-Users-me-git-sample-logs-view/abcf1abf.jsonl",
         known,
       ),
     ).toBe(true);

@@ -8,20 +8,20 @@ describe("importedTooltip", () => {
   });
 
   test("from only, no timestamp", () => {
-    expect(importedTooltip({ importedFrom: "Marcel's MBP" })).toBe(
-      "Imported from Marcel's MBP",
+    expect(importedTooltip({ importedFrom: "Taylor's MBP" })).toBe(
+      "Imported from Taylor's MBP",
     );
   });
 
   test("from + timestamp renders 'Imported from X at <date>'", () => {
     const tip = importedTooltip({
-      importedFrom: "marcel@DESKTOP-Marwi",
+      importedFrom: "taylor@DESKTOP-Abcde",
       importedAt: "2026-05-30T12:00:00.000Z",
     });
     // Locale/timezone-independent assertions: structure + the year. The
     // exact month/day string depends on the test runner's locale, so we
     // don't pin it.
-    expect(tip?.startsWith("Imported from marcel@DESKTOP-Marwi at ")).toBe(true);
+    expect(tip?.startsWith("Imported from taylor@DESKTOP-Abcde at ")).toBe(true);
     expect(tip).toContain("2026");
   });
 

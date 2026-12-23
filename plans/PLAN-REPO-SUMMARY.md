@@ -246,7 +246,7 @@ repo-specific keys:
 ---
 repoId: 4f3a92ec
 repoName: supergit
-repoPath: /Users/marcel/git/supergit
+repoPath: /Users/taylor/git/supergit
 model: llama3.2:3b
 lastSha: 2c7f8501a9b2e3f4
 generatedAt: 2026-05-21T08:15:42.000Z

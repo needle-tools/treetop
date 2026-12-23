@@ -7675,7 +7675,7 @@
           // with THIS worktree. A session whose JSONL belongs to another
           // repo but got filed under this worktree's open-sessions list
           // would otherwise render as a phantom dot labelled with this
-          // worktree's branch (e.g. a needle-logs-view session showing as
+          // worktree's branch (e.g. a sample-logs-view session showing as
           // "supergit main"). The sessions-strip already drops these via
           // filterToExistingSessions; this is the same per-worktree gate.
           // A live TUI is exempt: its PTY cwd is reconcile-matched to this

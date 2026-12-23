@@ -127,7 +127,7 @@ its versions remain available for manual recovery.
 ### The repo identity problem
 
 `repos.json` stores repos by local path. Paths differ across machines
-(`/Users/marcel/…` vs `/home/marcel/…`). Sync must decouple identity
+(`/Users/taylor/…` vs `/home/taylor/…`). Sync must decouple identity
 from location:
 
 - **Sync key**: the repo's primary remote URL (e.g.

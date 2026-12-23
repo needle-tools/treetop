@@ -108,6 +108,9 @@ changed; never batch-commit unrelated changes from other sessions.
 ## Anti-patterns we reject
 
 - Mocking the thing under test, or mocking the database.
+- Real session data in tests, docs or comments. This repository is public: use made-up
+  names, home folders, hosts and addresses. A commit hook checks this
+  (`scripts/check-private.ts`); don't get around it with `--no-verify`.
 - Tests that pass without asserting.
 - String assertions over source files. Tests should exercise useful behavior
   through functions, stores, routes, or components; if behavior is hard to

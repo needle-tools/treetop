@@ -1657,13 +1657,13 @@ describe("buildVisualTranscriptItems", () => {
       visualMediaPathTarget({
         type: "media",
         mediaKind: "image",
-        path: "/Users/herbst/.codex/generated_images/019fb2bd-3916-7893-87eb-22fb0eac1e6e/exec-5ecc041a-d349-42bf-9188-0f73c39570ed.png",
+        path: "/Users/jordan/.codex/generated_images/019fb2bd-3916-7893-87eb-22fb0eac1e6e/exec-5ecc041a-d349-42bf-9188-0f73c39570ed.png",
         title: "exec-5ecc041a-d349-42bf-9188-0f73c39570ed.png",
       }),
     ).toEqual({
       kind: "path",
       text: "exec-5ecc041a-d349-42bf-9188-0f73c39570ed.png",
-      path: "/Users/herbst/.codex/generated_images/019fb2bd-3916-7893-87eb-22fb0eac1e6e/exec-5ecc041a-d349-42bf-9188-0f73c39570ed.png",
+      path: "/Users/jordan/.codex/generated_images/019fb2bd-3916-7893-87eb-22fb0eac1e6e/exec-5ecc041a-d349-42bf-9188-0f73c39570ed.png",
       range: "",
     });
   });
@@ -3830,7 +3830,7 @@ describe("visual tool payload display helpers", () => {
       toolName: "exec_command",
       toolInput: {
         cmd: "bun test packages/ui/test/last-user-message.test.ts",
-        workdir: "/Users/herbst/git/supergit",
+        workdir: "/Users/jordan/git/supergit",
         yield_time_ms: 1000,
       },
     };
@@ -3840,7 +3840,7 @@ describe("visual tool payload display helpers", () => {
     );
     expect(visualToolCallPayloadLanguage(block)).toBe("json");
     expect(visualToolCallPayloadText(block)).toContain(
-      '"workdir": "/Users/herbst/git/supergit"',
+      '"workdir": "/Users/jordan/git/supergit"',
     );
   });
 
@@ -3909,19 +3909,19 @@ describe("visual tool payload display helpers", () => {
     });
 
     const commands = [
-      "rg --files -g AGENTS.md -g '*triflow*' -g pyproject.toml -g package.json",
-      "ls -d /Users/herbst/git/triflow /Users/herbst/git/AGENTS.md /Users/herbst/AGENTS.md 2>/dev/null",
-      "git clone --recursive https://github.com/DerKleineLi/triflow.git /Users/herbst/git/triflow",
+      "rg --files -g AGENTS.md -g '*toolbox*' -g pyproject.toml -g package.json",
+      "ls -d /Users/jordan/git/toolbox /Users/jordan/git/AGENTS.md /Users/jordan/AGENTS.md 2>/dev/null",
+      "git clone --recursive https://github.com/ExampleUser/toolbox.git /Users/jordan/git/toolbox",
     ];
 
     expect(visualToolPreviewText(block(commands[0]!))).toBe(
-      "Find AGENTS.md, *triflow*, pyproject.toml, package.json in .",
+      "Find AGENTS.md, *toolbox*, pyproject.toml, package.json in .",
     );
     expect(visualToolPreviewText(block(commands[1]!))).toBe(
-      "Read triflow, git/AGENTS.md, herbst/AGENTS.md",
+      "Read toolbox, git/AGENTS.md, jordan/AGENTS.md",
     );
     expect(visualToolPreviewText(block(commands[2]!))).toBe(
-      "Clone github.com/DerKleineLi/triflow.git to triflow",
+      "Clone github.com/ExampleUser/toolbox.git to toolbox",
     );
     for (const command of commands) {
       expect(visualToolCommandNicifierCoverage(block(command))).toMatchObject({
@@ -3941,14 +3941,14 @@ describe("visual tool payload display helpers", () => {
     expect(
       visualToolPreviewText(
         block(
-          "/bin/zsh -lc \"rg --files --max-depth 1 /Users/herbst/Downloads -g '*fastvid*' -g '*.jsonl'\"",
+          "/bin/zsh -lc \"rg --files --max-depth 1 /Users/jordan/Downloads -g '*fastvid*' -g '*.jsonl'\"",
         ),
       ),
     ).toBe("Find *fastvid*, *.jsonl in Downloads");
     expect(
       visualToolPreviewText(
         block(
-          "rg --files --max-depth=1 /Users/herbst/Downloads -g '*.jsonl'",
+          "rg --files --max-depth=1 /Users/jordan/Downloads -g '*.jsonl'",
         ),
       ),
     ).toBe("Find *.jsonl in Downloads");
@@ -4026,27 +4026,27 @@ describe("visual tool payload display helpers", () => {
     expect(preview("wsl --list --quiet")).toBe("List WSL distributions");
     expect(
       preview(
-        "wsl --install -d Ubuntu-22.04 --no-launch --location E:\\TriFlow\\Ubuntu",
+        "wsl --install -d Ubuntu-22.04 --no-launch --location E:\\ToolBox\\Ubuntu",
       ),
     ).toBe("Install WSL distribution Ubuntu-22.04 to Ubuntu");
     expect(
       preview(
-        "curl.exe -fL https://cdimage.ubuntu.com/ubuntu-base/releases/22.04/release/ubuntu-base-22.04.5-base-amd64.tar.gz -o E:\\TriFlow\\ubuntu-base.tar.gz",
+        "curl.exe -fL https://cdimage.ubuntu.com/ubuntu-base/releases/22.04/release/ubuntu-base-22.04.5-base-amd64.tar.gz -o E:\\ToolBox\\ubuntu-base.tar.gz",
       ),
     ).toBe(
       "Fetch cdimage.ubuntu.com/ubuntu-base/releases/22.04/release/ubuntu-base-22.04.5-base-amd64.tar.gz to ubuntu-base.tar.gz",
     );
     expect(
       preview(
-        "if ($LASTEXITCODE -eq 0) { wsl --import TriFlow E:\\TriFlow\\Ubuntu E:\\TriFlow\\ubuntu-base.tar.gz --version 2 }",
+        "if ($LASTEXITCODE -eq 0) { wsl --import ToolBox E:\\ToolBox\\Ubuntu E:\\ToolBox\\ubuntu-base.tar.gz --version 2 }",
       ),
     ).toBe(
-      "Import WSL distribution TriFlow to Ubuntu from ubuntu-base.tar.gz",
+      "Import WSL distribution ToolBox to Ubuntu from ubuntu-base.tar.gz",
     );
     expect(
       visualToolCommandNicifierCoverage(
         block(
-          "ssh felix-win 'powershell.exe -NoProfile -Command \"Get-Command git -ErrorAction SilentlyContinue | Select-Object Source | ConvertTo-Json; wsl --list --quiet\"'",
+          "ssh build-win 'powershell.exe -NoProfile -Command \"Get-Command git -ErrorAction SilentlyContinue | Select-Object Source | ConvertTo-Json; wsl --list --quiet\"'",
         ),
       ),
     ).toMatchObject({ fullyNicified: true, unnicifiedParts: [] });
@@ -4677,7 +4677,7 @@ describe("visual tool payload display helpers", () => {
       visualToolIconNameForPreview({
         type: "tool_use",
         toolName: "exec_command",
-        toolInput: { cmd: "git -C /Users/herbst/git/OpenUSD diff --check" },
+        toolInput: { cmd: "git -C /Users/jordan/git/OpenUSD diff --check" },
       }),
     ).toBe("git");
 
@@ -5002,12 +5002,12 @@ describe("visual tool payload display helpers", () => {
       type: "tool_use",
       toolName: "exec_command",
       toolInput: {
-        cmd: "pgrep -af 'ssh -N -L 45600:127.0.0.1:45600 felix-win' || true",
+        cmd: "pgrep -af 'ssh -N -L 45600:127.0.0.1:45600 build-win' || true",
       },
     };
 
     expect(visualToolPreviewText(block)).toBe(
-      'Check processes for "ssh -N -L 45600:127.0.0.1:45600 felix-win"',
+      'Check processes for "ssh -N -L 45600:127.0.0.1:45600 build-win"',
     );
     expect(visualToolIconNameForPreview(block)).toBe("process_check");
     expect(visualToolCallPayloadText(block)).toContain("pgrep -af");
@@ -5231,7 +5231,7 @@ describe("visual tool payload display helpers", () => {
         type: "tool_use",
         toolName: "exec_command",
         toolInput: {
-          cmd: "df -h /Users/herbst/git",
+          cmd: "df -h /Users/jordan/git",
         },
       }),
     ).toBe("Check disk space git");
@@ -5467,27 +5467,27 @@ describe("visual tool payload display helpers", () => {
       type: "tool_use",
       toolName: "exec_command",
       toolInput: {
-        cmd: 'powershell -NoProfile -Command "Remove-Item -Recurse -Force C:\\Users\\needle\\nextcloud-maik-test -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force C:\\Users\\needle\\nextcloud-maik-test"',
+        cmd: 'powershell -NoProfile -Command "Remove-Item -Recurse -Force C:\\Users\\runner\\nextcloud-demo-test -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force C:\\Users\\runner\\nextcloud-demo-test"',
       },
     };
 
     expect(visualToolPreviewText(block)).toBe(
-      "Delete folder nextcloud-maik-test · Create folder nextcloud-maik-test",
+      "Delete folder nextcloud-demo-test · Create folder nextcloud-demo-test",
     );
     expect(visualToolPreviewParts(block)).toEqual([
       { kind: "text", text: "Delete folder " },
       {
         kind: "path",
-        text: "nextcloud-maik-test",
-        path: "C:\\Users\\needle\\nextcloud-maik-test",
+        text: "nextcloud-demo-test",
+        path: "C:\\Users\\runner\\nextcloud-demo-test",
         range: "",
       },
       { kind: "text", text: " · " },
       { kind: "text", text: "Create folder " },
       {
         kind: "path",
-        text: "nextcloud-maik-test",
-        path: "C:\\Users\\needle\\nextcloud-maik-test",
+        text: "nextcloud-demo-test",
+        path: "C:\\Users\\runner\\nextcloud-demo-test",
         range: "",
       },
     ]);
@@ -5848,7 +5848,7 @@ describe("visual tool payload display helpers", () => {
         type: "tool_use",
         toolName: "exec_command",
         toolInput: {
-          workdir: "/Users/herbst/git/shapes",
+          workdir: "/Users/jordan/git/shapes",
           cmd: "magick input.png -crop 128x128 output.webp",
         },
       }),
@@ -5856,13 +5856,13 @@ describe("visual tool payload display helpers", () => {
       expect.objectContaining({
         type: "media",
         mediaKind: "image",
-        path: "/Users/herbst/git/shapes/input.png",
+        path: "/Users/jordan/git/shapes/input.png",
         title: "Input image",
       }),
       expect.objectContaining({
         type: "media",
         mediaKind: "image",
-        path: "/Users/herbst/git/shapes/output.webp",
+        path: "/Users/jordan/git/shapes/output.webp",
         title: "Output image",
       }),
     ]);
@@ -5872,7 +5872,7 @@ describe("visual tool payload display helpers", () => {
         type: "tool_use",
         toolName: "exec_command",
         toolInput: {
-          workdir: "/Users/herbst/git/ml-sharp",
+          workdir: "/Users/jordan/git/ml-sharp",
           cmd: "mkdir -p outputs/production-regression/interior-12 && cd outputs/production-regression/interior-12 && npx --yes agent-browser --session sharp-corpus upload source.png to @e20",
         },
       }),
@@ -5880,7 +5880,7 @@ describe("visual tool payload display helpers", () => {
       expect.objectContaining({
         type: "media",
         mediaKind: "image",
-        path: "/Users/herbst/git/ml-sharp/outputs/production-regression/interior-12/source.png",
+        path: "/Users/jordan/git/ml-sharp/outputs/production-regression/interior-12/source.png",
         title: "Uploaded image",
       }),
     ]);
@@ -5890,15 +5890,15 @@ describe("visual tool payload display helpers", () => {
         type: "tool_use",
         toolName: "exec_command",
         toolInput:
-          'const result = await tools.exec_command({"cmd":"magick input.png output.webp","workdir":"/Users/herbst/git/shapes"});',
+          'const result = await tools.exec_command({"cmd":"magick input.png output.webp","workdir":"/Users/jordan/git/shapes"});',
       }),
     ).toEqual([
       expect.objectContaining({
-        path: "/Users/herbst/git/shapes/input.png",
+        path: "/Users/jordan/git/shapes/input.png",
         title: "Input image",
       }),
       expect.objectContaining({
-        path: "/Users/herbst/git/shapes/output.webp",
+        path: "/Users/jordan/git/shapes/output.webp",
         title: "Output image",
       }),
     ]);
@@ -6066,26 +6066,26 @@ describe("visual tool payload display helpers", () => {
       type: "tool_use",
       toolName: "exec_command",
       toolInput: {
-        cmd: "curl -sS -D - -o /tmp/medikit-root.html --max-time 10 http://100.120.22.46:46100/medikit/auth/sign-in",
+        cmd: "curl -sS -D - -o /tmp/sampler-root.html --max-time 10 http://100.64.100.46:46100/sampler/auth/sign-in",
       },
     };
 
     expect(visualToolPreviewText(block)).toBe(
-      "Fetch 100.120.22.46:46100/medikit/auth/sign-in to medikit-root.html",
+      "Fetch 100.64.100.46:46100/sampler/auth/sign-in to sampler-root.html",
     );
     expect(visualToolPreviewParts(block)).toEqual([
       { kind: "text", text: "Fetch " },
       {
         kind: "resource",
         resourceKind: "url",
-        text: "100.120.22.46:46100/medikit/auth/sign-in",
-        target: "http://100.120.22.46:46100/medikit/auth/sign-in",
+        text: "100.64.100.46:46100/sampler/auth/sign-in",
+        target: "http://100.64.100.46:46100/sampler/auth/sign-in",
       },
       { kind: "text", text: " to " },
       {
         kind: "path",
-        text: "medikit-root.html",
-        path: "/tmp/medikit-root.html",
+        text: "sampler-root.html",
+        path: "/tmp/sampler-root.html",
         range: "",
       },
     ]);
@@ -6097,18 +6097,18 @@ describe("visual tool payload display helpers", () => {
       type: "tool_use",
       toolName: "exec_command",
       toolInput: {
-        cmd: "for i in {1..30}; do curl -fsS http://100.120.22.46:18088/health && exit 0; sleep 2; done; exit 1",
+        cmd: "for i in {1..30}; do curl -fsS http://100.64.100.46:18088/health && exit 0; sleep 2; done; exit 1",
       },
     };
 
     expect(visualToolPreviewText(block)).toBe(
-      "Wait for 100.120.22.46:18088/health",
+      "Wait for 100.64.100.46:18088/health",
     );
     expect(visualToolPreviewParts(block)).toContainEqual({
       kind: "resource",
       resourceKind: "url",
-      text: "100.120.22.46:18088/health",
-      target: "http://100.120.22.46:18088/health",
+      text: "100.64.100.46:18088/health",
+      target: "http://100.64.100.46:18088/health",
     });
     expect(visualToolCallPayloadText(block)).toContain("for i in {1..30}");
   });
@@ -6275,21 +6275,21 @@ describe("visual tool payload display helpers", () => {
       type: "tool_use",
       toolName: "exec_command",
       toolInput: {
-        cmd: "export AGENT_BROWSER_SESSION=medikit-path-cookie-$(date +%s) npx --yes agent-browser open 'http://localhost:5173/medikit/auth/sign-in'",
+        cmd: "export AGENT_BROWSER_SESSION=sampler-path-cookie-$(date +%s) npx --yes agent-browser open 'http://localhost:5173/sampler/auth/sign-in'",
       },
     };
 
     expect(visualToolPreviewText(block)).toBe(
-      "Open browser localhost:5173/medikit/auth/sign-in",
+      "Open browser localhost:5173/sampler/auth/sign-in",
     );
     expect(visualToolEnvSummaryLabel(block)).toBe("ENV");
     expect(visualToolEnvTooltipText(block)).toBe(
-      "AGENT_BROWSER_SESSION=medikit-path-cookie-$(date +%s)",
+      "AGENT_BROWSER_SESSION=sampler-path-cookie-$(date +%s)",
     );
     expect(visualToolEnvAssignments(block)).toEqual([
       {
         name: "AGENT_BROWSER_SESSION",
-        value: "medikit-path-cookie-$(date +%s)",
+        value: "sampler-path-cookie-$(date +%s)",
       },
     ]);
   });
@@ -6299,7 +6299,7 @@ describe("visual tool payload display helpers", () => {
       type: "tool_use",
       toolName: "exec_command",
       toolInput: {
-        cmd: "mkdir -p thumbnails && env PXR_PLUGINPATH_NAME=/Users/herbst/OpenUSD-26.05-native/plugin/usd PYTHONPATH=/Users/herbst/OpenUSD-26.05-native/lib/python usdrecord --imageWidth 420 --camera Camera usd-wasm/tests/fixtures/custom_geomprops.usdshade.usda usd-wasm/tests/fixtures/thumbnails/custom.png",
+        cmd: "mkdir -p thumbnails && env PXR_PLUGINPATH_NAME=/Users/jordan/OpenUSD-26.05-native/plugin/usd PYTHONPATH=/Users/jordan/OpenUSD-26.05-native/lib/python usdrecord --imageWidth 420 --camera Camera usd-wasm/tests/fixtures/custom_geomprops.usdshade.usda usd-wasm/tests/fixtures/thumbnails/custom.png",
       },
     };
 
@@ -6310,15 +6310,15 @@ describe("visual tool payload display helpers", () => {
     expect(visualToolEnvAssignments(block)).toEqual([
       {
         name: "PXR_PLUGINPATH_NAME",
-        value: "/Users/herbst/OpenUSD-26.05-native/plugin/usd",
+        value: "/Users/jordan/OpenUSD-26.05-native/plugin/usd",
       },
       {
         name: "PYTHONPATH",
-        value: "/Users/herbst/OpenUSD-26.05-native/lib/python",
+        value: "/Users/jordan/OpenUSD-26.05-native/lib/python",
       },
     ]);
     expect(visualToolEnvTooltipText(block)).toBe(
-      "PXR_PLUGINPATH_NAME=/Users/herbst/OpenUSD-26.05-native/plugin/usd\nPYTHONPATH=/Users/herbst/OpenUSD-26.05-native/lib/python",
+      "PXR_PLUGINPATH_NAME=/Users/jordan/OpenUSD-26.05-native/plugin/usd\nPYTHONPATH=/Users/jordan/OpenUSD-26.05-native/lib/python",
     );
     expect(visualToolPreviewParts(block)[1]).toEqual({
       kind: "path",
@@ -6410,7 +6410,7 @@ describe("visual tool payload display helpers", () => {
         type: "tool_use",
         toolName: "exec_command",
         toolInput: {
-          cmd: "npx --yes agent-browser --session mlsharp upload @e20 /Users/herbst/Downloads/round_of_57/03_lanczos_4k/06.png && npx --yes agent-browser --session mlsharp snapshot -i",
+          cmd: "npx --yes agent-browser --session mlsharp upload @e20 /Users/jordan/Downloads/round_of_57/03_lanczos_4k/06.png && npx --yes agent-browser --session mlsharp snapshot -i",
         },
       }),
     ).toBe("Upload 06.png to @e20 · Capture browser snapshot (interactive)");
@@ -6614,7 +6614,7 @@ describe("visual tool payload display helpers", () => {
       type: "tool_use",
       toolName: "exec_command",
       toolInput: {
-        cmd: "ssh -i '/Users/herbst/Library/CloudStorage/GoogleDrive-felix@needle.tools/My Drive/pw/coolify-labs-maik' -o BatchMode=yes root@labs.anhaltintelligence.com 'docker exec coolify-db psql -U coolify -d coolify -Atc \"select status,created_at,updated_at from application_deployment_queues order by created_at desc limit 5\"'",
+        cmd: "ssh -i '/Users/jordan/Library/CloudStorage/GoogleDrive-build@example.test/My Drive/xx/sample-server-key' -o BatchMode=yes root@server.internal.example.com 'docker exec coolify-db psql -U coolify -d coolify -Atc \"select status,created_at,updated_at from application_deployment_queues order by created_at desc limit 5\"'",
       },
     };
     expect(visualToolPreviewText(postgres)).toBe(
@@ -6626,7 +6626,7 @@ describe("visual tool payload display helpers", () => {
       type: "tool_use",
       toolName: "exec_command",
       toolInput: {
-        cmd: "ssh -o BatchMode=yes root@labs.anhaltintelligence.com 'for i in 1 2 3 4 5 6; do docker exec coolify-db psql -U coolify -d coolify -Atc \"select status,created_at,updated_at from application_deployment_queues order by created_at desc limit 5\"; done'",
+        cmd: "ssh -o BatchMode=yes root@server.internal.example.com 'for i in 1 2 3 4 5 6; do docker exec coolify-db psql -U coolify -d coolify -Atc \"select status,created_at,updated_at from application_deployment_queues order by created_at desc limit 5\"; done'",
       },
     };
     expect(visualToolPreviewText(loopedPostgres)).toBe(
@@ -6696,28 +6696,28 @@ describe("visual tool payload display helpers", () => {
       type: "tool_use",
       toolName: "exec_command",
       toolInput: {
-        cmd: "ssh -N -L 45101:127.0.0.1:45100 felix-win",
+        cmd: "ssh -N -L 45101:127.0.0.1:45100 build-win",
       },
     };
 
     expect(visualToolPreviewText(block)).toBe(
-      "Open tunnel localhost:45101 -> felix-win:45100",
+      "Open tunnel localhost:45101 -> build-win:45100",
     );
     expect(visualToolIconNameForPreview(block)).toBe("port_check");
     expect(visualToolCallPayloadText(block)).toContain(
-      "ssh -N -L 45101:127.0.0.1:45100 felix-win",
+      "ssh -N -L 45101:127.0.0.1:45100 build-win",
     );
 
     const boundBlock = {
       type: "tool_use",
       toolName: "exec_command",
       toolInput: {
-        cmd: "ssh -fN -L 0.0.0.0:45101:localhost:45100 user@felix-win",
+        cmd: "ssh -fN -L 0.0.0.0:45101:localhost:45100 user@build-win",
       },
     };
 
     expect(visualToolPreviewText(boundBlock)).toBe(
-      "Open tunnel *:45101 -> felix-win:45100",
+      "Open tunnel *:45101 -> build-win:45100",
     );
   });
 
@@ -6726,19 +6726,19 @@ describe("visual tool payload display helpers", () => {
       type: "tool_use",
       toolName: "exec_command",
       toolInput: {
-        cmd: "scp -q -o BatchMode=yes -o IdentitiesOnly=yes -i '/Users/herbst/Library/CloudStorage/GoogleDrive-felix@needle.tools/My Drive/pw/aitlscale/id_ed25519' /tmp/maik-auth.html root@100.127.5.67:/tmp/maik-auth.html",
+        cmd: "scp -q -o BatchMode=yes -o IdentitiesOnly=yes -i '/Users/jordan/Library/CloudStorage/GoogleDrive-build@example.test/My Drive/xx/samplekey/id_ed25519' /tmp/demo-auth.html root@100.64.10.67:/tmp/demo-auth.html",
       },
     };
 
     expect(visualToolPreviewText(uploadBlock)).toBe(
-      "Upload maik-auth.html to 100.127.5.67:maik-auth.html",
+      "Upload demo-auth.html to 100.64.10.67:demo-auth.html",
     );
-    expect(visualToolRemoteHostLabel(uploadBlock)).toBe("100.127.5.67");
+    expect(visualToolRemoteHostLabel(uploadBlock)).toBe("100.64.10.67");
     expect(visualToolIconNameForPreview(uploadBlock)).toBe("upload_file");
     expect(visualToolPreviewParts(uploadBlock)).toContainEqual({
       kind: "path",
-      text: "maik-auth.html",
-      path: "/tmp/maik-auth.html",
+      text: "demo-auth.html",
+      path: "/tmp/demo-auth.html",
       range: "",
     });
     expect(visualToolCallPayloadText(uploadBlock)).toContain(
@@ -6764,16 +6764,16 @@ describe("visual tool payload display helpers", () => {
       type: "tool_use",
       toolName: "exec_command",
       toolInput: {
-        cmd: "ssh felix-win 'cd /d E:\\git\\medikit && powershell -NoProfile -Command \"(Get-Content frontend\\src\\App.svelte -TotalCount 80)\"'",
+        cmd: "ssh build-win 'cd /d E:\\git\\sampler && powershell -NoProfile -Command \"(Get-Content frontend\\src\\App.svelte -TotalCount 80)\"'",
       },
     };
 
     expect(visualToolPreviewText(block)).toBe("Read App.svelte:1-80");
-    expect(visualToolRemoteHostLabel(block)).toBe("felix-win");
+    expect(visualToolRemoteHostLabel(block)).toBe("build-win");
     expect(visualToolPreviewParts(block)).toContainEqual({
       kind: "path",
       text: "App.svelte:1-80",
-      path: "E:\\git\\medikit\\frontend\\src\\App.svelte",
+      path: "E:\\git\\sampler\\frontend\\src\\App.svelte",
       range: ":1-80",
     });
   });
@@ -6783,17 +6783,17 @@ describe("visual tool payload display helpers", () => {
       type: "tool_use",
       toolName: "exec_command",
       toolInput: {
-        cmd: "ssh felix-win 'Get-PSDrive -PSProvider FileSystem | Format-Table -AutoSize Name,Root,Used,Free'",
+        cmd: "ssh build-win 'Get-PSDrive -PSProvider FileSystem | Format-Table -AutoSize Name,Root,Used,Free'",
       },
     };
     expect(visualToolPreviewText(drivesBlock)).toBe("Check Windows drives");
-    expect(visualToolRemoteHostLabel(drivesBlock)).toBe("felix-win");
+    expect(visualToolRemoteHostLabel(drivesBlock)).toBe("build-win");
 
     const directoriesBlock = {
       type: "tool_use",
       toolName: "exec_command",
       toolInput: {
-        cmd: "ssh felix-win 'Get-ChildItem -Path C:\\,D:\\,E:\\ -Directory -ErrorAction SilentlyContinue | Select-Object FullName'",
+        cmd: "ssh build-win 'Get-ChildItem -Path C:\\,D:\\,E:\\ -Directory -ErrorAction SilentlyContinue | Select-Object FullName'",
       },
     };
     expect(visualToolPreviewText(directoriesBlock)).toBe(
@@ -6805,7 +6805,7 @@ describe("visual tool payload display helpers", () => {
       path: "D:\\",
       range: "",
     });
-    expect(visualToolRemoteHostLabel(directoriesBlock)).toBe("felix-win");
+    expect(visualToolRemoteHostLabel(directoriesBlock)).toBe("build-win");
   });
 
   it("summarizes PowerShell process inspection after launcher normalization", () => {
@@ -6825,17 +6825,17 @@ describe("visual tool payload display helpers", () => {
       type: "tool_use",
       toolName: "exec_command",
       toolInput: {
-        cmd: "ssh felix-win 'Get-Process -Id 23836 | Select-Object Id,MainWindowTitle,StartTime,CPU,WorkingSet64 | Format-List'",
+        cmd: "ssh build-win 'Get-Process -Id 23836 | Select-Object Id,MainWindowTitle,StartTime,CPU,WorkingSet64 | Format-List'",
       },
     };
     expect(visualToolPreviewText(processByIdBlock)).toBe("Check process 23836");
-    expect(visualToolRemoteHostLabel(processByIdBlock)).toBe("felix-win");
+    expect(visualToolRemoteHostLabel(processByIdBlock)).toBe("build-win");
 
     const processWithSetupBlock = {
       type: "tool_use",
       toolName: "exec_command",
       toolInput: {
-        cmd: "ssh felix-win 'Get-Process -Id 23836 | Select-Object Id,MainWindowHandle,Responding,Path | Format-List; Add-Type -AssemblyName UIAutomationClient'",
+        cmd: "ssh build-win 'Get-Process -Id 23836 | Select-Object Id,MainWindowHandle,Responding,Path | Format-List; Add-Type -AssemblyName UIAutomationClient'",
       },
     };
     expect(visualToolPreviewText(processWithSetupBlock)).toBe(
@@ -6846,13 +6846,13 @@ describe("visual tool payload display helpers", () => {
       type: "tool_use",
       toolName: "exec_command",
       toolInput: {
-        cmd: 'ssh felix-win \'Get-CimInstance Win32_Process | Where-Object { $_.Name -like "*Licht*" -or $_.ExecutablePath -like "*Licht*" }\'',
+        cmd: 'ssh build-win \'Get-CimInstance Win32_Process | Where-Object { $_.Name -like "*Lampe*" -or $_.ExecutablePath -like "*Lampe*" }\'',
       },
     };
     expect(visualToolPreviewText(processSearchBlock)).toBe(
-      'Check processes for "Licht"',
+      'Check processes for "Lampe"',
     );
-    expect(visualToolRemoteHostLabel(processSearchBlock)).toBe("felix-win");
+    expect(visualToolRemoteHostLabel(processSearchBlock)).toBe("build-win");
   });
 
   it("summarizes host and GPU diagnostics over ssh", () => {
@@ -6860,13 +6860,13 @@ describe("visual tool payload display helpers", () => {
       type: "tool_use",
       toolName: "exec_command",
       toolInput: {
-        cmd: "ssh felix-win 'hostname && uname -a && nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader'",
+        cmd: "ssh build-win 'hostname && uname -a && nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader'",
       },
     };
     expect(visualToolPreviewText(block)).toBe(
       "Check host name · Check system info · Check GPU info",
     );
-    expect(visualToolRemoteHostLabel(block)).toBe("felix-win");
+    expect(visualToolRemoteHostLabel(block)).toBe("build-win");
     expect(visualToolIconNameForPreview(block)).toBe("process_check");
   });
 
@@ -6992,7 +6992,7 @@ describe("visual tool payload display helpers", () => {
       type: "tool_use",
       toolName: "exec_command",
       toolInput: {
-        cmd: "sed -n '1,220p' /Users/herbst/.agents/skills/agent-browser/SKILL.md",
+        cmd: "sed -n '1,220p' /Users/jordan/.agents/skills/agent-browser/SKILL.md",
       },
     };
     const routeRead = {
@@ -7018,7 +7018,7 @@ describe("visual tool payload display helpers", () => {
       {
         kind: "path",
         text: "agent-browser/SKILL.md:1-220",
-        path: "/Users/herbst/.agents/skills/agent-browser/SKILL.md",
+        path: "/Users/jordan/.agents/skills/agent-browser/SKILL.md",
         range: ":1-220",
       },
     ]);
@@ -7258,7 +7258,7 @@ describe("visual tool payload display helpers", () => {
         type: "tool_use",
         toolName: "exec_command",
         toolInput: {
-          cmd: "find /Users/herbst/OpenUSD-26.05-native -maxdepth 3 -type f \\( -name '*.py' -o -name '*.h' \\)",
+          cmd: "find /Users/jordan/OpenUSD-26.05-native -maxdepth 3 -type f \\( -name '*.py' -o -name '*.h' \\)",
         },
       }),
     ).toBe("Find *.py, *.h in OpenUSD-26.05-native");
@@ -7267,7 +7267,7 @@ describe("visual tool payload display helpers", () => {
         type: "tool_use",
         toolName: "exec_command",
         toolInput: {
-          cmd: "find /Users/herbst/OpenUSD-26.05-native -maxdepth 3 -type f \\( -name '*.py' -o -name '*.h' \\)",
+          cmd: "find /Users/jordan/OpenUSD-26.05-native -maxdepth 3 -type f \\( -name '*.py' -o -name '*.h' \\)",
         },
       }),
     ).toEqual([
@@ -7275,7 +7275,7 @@ describe("visual tool payload display helpers", () => {
       {
         kind: "path",
         text: "OpenUSD-26.05-native",
-        path: "/Users/herbst/OpenUSD-26.05-native",
+        path: "/Users/jordan/OpenUSD-26.05-native",
         range: "",
       },
     ]);
@@ -7532,7 +7532,7 @@ describe("visual tool payload display helpers", () => {
       type: "tool_use",
       toolName: "exec_command",
       toolInput: {
-        cmd: "scp tools/resume_linux.sh felix-win:E:/TriFlow/resume_linux.sh\npython3 tools/remote_ps.py <<'PS'\nwsl -d TriFlow -- bash -c 'bash /mnt/e/TriFlow/resume_linux.sh > /mnt/e/TriFlow/resume.log 2>&1'\nPS",
+        cmd: "scp tools/resume_linux.sh build-win:E:/ToolBox/resume_linux.sh\npython3 tools/remote_ps.py <<'PS'\nwsl -d ToolBox -- bash -c 'bash /mnt/e/ToolBox/resume_linux.sh > /mnt/e/ToolBox/resume.log 2>&1'\nPS",
       },
     };
 
@@ -7540,17 +7540,17 @@ describe("visual tool payload display helpers", () => {
     expect(visualToolInlineScriptLanguageLabel(block)).toBe("Python");
     expect(visualToolExecutionLayers(block)).toEqual([
       { kind: "runtime", label: "Python" },
-      { kind: "container", label: "WSL · TriFlow" },
+      { kind: "container", label: "WSL · ToolBox" },
       { kind: "shell", label: "Bash" },
     ]);
     expect(visualToolPreviewText(block)).toBe(
-      "Upload resume_linux.sh to felix-win:resume_linux.sh · Run Shell script resume_linux.sh",
+      "Upload resume_linux.sh to build-win:resume_linux.sh · Run Shell script resume_linux.sh",
     );
-    expect(visualToolRemoteHostLabel(block)).toBe("felix-win");
+    expect(visualToolRemoteHostLabel(block)).toBe("build-win");
     expect(visualToolCommandNicifierCoverage(block)).toMatchObject({
       executionLayers: [
         { kind: "runtime", label: "Python" },
-        { kind: "container", label: "WSL · TriFlow" },
+        { kind: "container", label: "WSL · ToolBox" },
         { kind: "shell", label: "Bash" },
       ],
       fullyNicified: true,
@@ -7560,12 +7560,12 @@ describe("visual tool payload display helpers", () => {
       type: "tool_use",
       toolName: "exec_command",
       toolInput: {
-        cmd: "python3 tools/remote_ps.py <<'PS'\n$ProgressPreference = 'SilentlyContinue'\nwsl -d TriFlow -- /usr/lib/wsl/lib/nvidia-smi\nPS",
+        cmd: "python3 tools/remote_ps.py <<'PS'\n$ProgressPreference = 'SilentlyContinue'\nwsl -d ToolBox -- /usr/lib/wsl/lib/nvidia-smi\nPS",
       },
     };
     expect(visualToolExecutionLayers(setupBeforeWsl)).toEqual([
       { kind: "runtime", label: "Python" },
-      { kind: "container", label: "WSL · TriFlow" },
+      { kind: "container", label: "WSL · ToolBox" },
     ]);
   });
 
@@ -7868,7 +7868,7 @@ describe("visual tool payload display helpers", () => {
       type: "tool_use",
       toolName: "exec_command",
       toolInput: {
-        cmd: "nl -ba /Users/herbst/git/three.js/examples/jsm/transpiler/Transpiler.js | sed -n '1,90p'; nl -ba /Users/herbst/git/three.js/examples/jsm/transpiler/ShaderToyDecoder.js | sed -n '20,80p'",
+        cmd: "nl -ba /Users/jordan/git/three.js/examples/jsm/transpiler/Transpiler.js | sed -n '1,90p'; nl -ba /Users/jordan/git/three.js/examples/jsm/transpiler/ShaderToyDecoder.js | sed -n '20,80p'",
       },
     };
 
@@ -8764,7 +8764,7 @@ describe("buildVisualWorkDisplayEntries", () => {
             type: "tool_use",
             toolName: "exec_command",
             toolInput: {
-              cmd: "npx --yes agent-browser --session mlsharp upload @e20 /Users/herbst/Downloads/06.png",
+              cmd: "npx --yes agent-browser --session mlsharp upload @e20 /Users/jordan/Downloads/06.png",
             },
           },
         ],
@@ -8774,7 +8774,7 @@ describe("buildVisualWorkDisplayEntries", () => {
           type: "tool_use",
           toolName: "exec_command",
           toolInput: {
-            cmd: "npx --yes agent-browser --session mlsharp upload @e20 /Users/herbst/Downloads/06.png",
+            cmd: "npx --yes agent-browser --session mlsharp upload @e20 /Users/jordan/Downloads/06.png",
           },
         },
       ],
@@ -8947,7 +8947,7 @@ describe("visualWorkOverview", () => {
               toolUseId: "read",
               toolInput: {
                 cmd: "sed -n '1,40p' packages/ui/src/VisualTranscript.svelte",
-                cwd: "/Users/herbst/git/supergit",
+                cwd: "/Users/jordan/git/supergit",
               },
             },
           ],
@@ -8959,7 +8959,7 @@ describe("visualWorkOverview", () => {
             toolUseId: "read",
             toolInput: {
               cmd: "sed -n '1,40p' packages/ui/src/VisualTranscript.svelte",
-              cwd: "/Users/herbst/git/supergit",
+              cwd: "/Users/jordan/git/supergit",
             },
           },
         ],
@@ -9086,8 +9086,8 @@ describe("visualWorkOverview", () => {
               toolName: "exec_command",
               toolUseId: "ssh",
               toolInput: {
-                cmd: "ssh felix-win 'docker ps --format \"{{.Names}}\"'",
-                cwd: "/Users/herbst/git/supergit",
+                cmd: "ssh build-win 'docker ps --format \"{{.Names}}\"'",
+                cwd: "/Users/jordan/git/supergit",
               },
             },
           ],
@@ -9098,8 +9098,8 @@ describe("visualWorkOverview", () => {
             toolName: "exec_command",
             toolUseId: "ssh",
             toolInput: {
-              cmd: "ssh felix-win 'docker ps --format \"{{.Names}}\"'",
-              cwd: "/Users/herbst/git/supergit",
+              cmd: "ssh build-win 'docker ps --format \"{{.Names}}\"'",
+              cwd: "/Users/jordan/git/supergit",
             },
           },
         ],
@@ -9194,7 +9194,7 @@ describe("visualWorkOverview", () => {
         ].join("\n"),
       },
     ]);
-    expect(overview.remoteHosts).toEqual(["felix-win"]);
+    expect(overview.remoteHosts).toEqual(["build-win"]);
     expect(overview.lines).toContain(
       "Changed 1 file (+2 −1): VisualTranscript.svelte",
     );
@@ -9202,7 +9202,7 @@ describe("visualWorkOverview", () => {
       "Ran 3 tools: 1 docker action, 1 edit, 1 read",
     );
     expect(overview.lines).not.toContain("Captured 2 agent responses");
-    expect(overview.lines).toContain("Accessed SSH: felix-win");
+    expect(overview.lines).toContain("Accessed SSH: build-win");
     expect(overview.artifacts).toMatchObject([
       {
         label: "VisualTranscript.svelte",
@@ -9630,7 +9630,7 @@ describe("visualWorkOverview", () => {
               toolUseId: "read",
               toolInput: {
                 cmd: `sed -n '1,40p' ${path}`,
-                cwd: "/Users/herbst/git/supergit",
+                cwd: "/Users/jordan/git/supergit",
               },
             },
           ],
@@ -9642,7 +9642,7 @@ describe("visualWorkOverview", () => {
             toolUseId: "read",
             toolInput: {
               cmd: `sed -n '1,40p' ${path}`,
-              cwd: "/Users/herbst/git/supergit",
+              cwd: "/Users/jordan/git/supergit",
             },
           },
         ],
@@ -10382,8 +10382,8 @@ describe("visualWorkOverview", () => {
             toolName: "exec_command",
             toolUseId: "generate-glb",
             toolInput: {
-              cmd: "node experiments/unimate-webgpu/run-seacat-three.mjs '/Users/herbst/Downloads/AI_SeaCat_optimized_rigged (2).glb' experiments/unimate-webgpu/output/AI_SeaCat_unimate_v2_three_objaverse_heun12.glb objaverse heun 12 10",
-              workdir: "/private/tmp/baker-unimate",
+              cmd: "node experiments/unimate-webgpu/run-sample-three.mjs '/Users/jordan/Downloads/AI_Sample_optimized_rigged (2).glb' experiments/unimate-webgpu/output/AI_Sample_unimate_v2_three_objaverse_heun12.glb objaverse heun 12 10",
+              workdir: "/private/tmp/mixer-unimate",
             },
           },
         ],
@@ -10394,8 +10394,8 @@ describe("visualWorkOverview", () => {
           toolName: "exec_command",
           toolUseId: "generate-glb",
           toolInput: {
-            cmd: "node experiments/unimate-webgpu/run-seacat-three.mjs '/Users/herbst/Downloads/AI_SeaCat_optimized_rigged (2).glb' experiments/unimate-webgpu/output/AI_SeaCat_unimate_v2_three_objaverse_heun12.glb objaverse heun 12 10",
-            workdir: "/private/tmp/baker-unimate",
+            cmd: "node experiments/unimate-webgpu/run-sample-three.mjs '/Users/jordan/Downloads/AI_Sample_optimized_rigged (2).glb' experiments/unimate-webgpu/output/AI_Sample_unimate_v2_three_objaverse_heun12.glb objaverse heun 12 10",
+            workdir: "/private/tmp/mixer-unimate",
           },
         },
       ],
@@ -10409,7 +10409,7 @@ describe("visualWorkOverview", () => {
           {
             type: "tool_result",
             toolUseId: "generate-glb",
-            text: "Saved /private/tmp/baker-unimate/experiments/unimate-webgpu/output/AI_SeaCat_unimate_v2_three_objaverse_heun12.glb",
+            text: "Saved /private/tmp/mixer-unimate/experiments/unimate-webgpu/output/AI_Sample_unimate_v2_three_objaverse_heun12.glb",
           },
         ],
       },
@@ -10417,7 +10417,7 @@ describe("visualWorkOverview", () => {
         {
           type: "tool_result",
           toolUseId: "generate-glb",
-          text: "Saved /private/tmp/baker-unimate/experiments/unimate-webgpu/output/AI_SeaCat_unimate_v2_three_objaverse_heun12.glb",
+          text: "Saved /private/tmp/mixer-unimate/experiments/unimate-webgpu/output/AI_Sample_unimate_v2_three_objaverse_heun12.glb",
         },
       ],
       messageIndex: 2,
@@ -10429,11 +10429,11 @@ describe("visualWorkOverview", () => {
     expect(overview.artifacts).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          path: "/Users/herbst/Downloads/AI_SeaCat_optimized_rigged (2).glb",
+          path: "/Users/jordan/Downloads/AI_Sample_optimized_rigged (2).glb",
           action: "referenced",
         }),
         expect.objectContaining({
-          path: "/private/tmp/baker-unimate/experiments/unimate-webgpu/output/AI_SeaCat_unimate_v2_three_objaverse_heun12.glb",
+          path: "/private/tmp/mixer-unimate/experiments/unimate-webgpu/output/AI_Sample_unimate_v2_three_objaverse_heun12.glb",
           action: "produced",
         }),
       ]),
@@ -10821,8 +10821,8 @@ describe("visualFileEditSummaryForBlock", () => {
               type: "update",
               unified_diff: [
                 "@@ -11 +11,2 @@",
-                " MEDIKIT_LOGTO_BOOTSTRAP_IMAGE=latest",
-                "+MEDIKIT_DOCKER_FLAVOR=remote",
+                " SAMPLER_LOGTO_BOOTSTRAP_IMAGE=latest",
+                "+SAMPLER_DOCKER_FLAVOR=remote",
                 "",
               ].join("\n"),
             },
@@ -10837,7 +10837,7 @@ describe("visualFileEditSummaryForBlock", () => {
           action: "edited",
           additions: 1,
           deletions: 0,
-          raw: "@@ -11 +11,2 @@\n MEDIKIT_LOGTO_BOOTSTRAP_IMAGE=latest\n+MEDIKIT_DOCKER_FLAVOR=remote\n",
+          raw: "@@ -11 +11,2 @@\n SAMPLER_LOGTO_BOOTSTRAP_IMAGE=latest\n+SAMPLER_DOCKER_FLAVOR=remote\n",
           writtenTokenCountEstimate: 7,
         },
       ],

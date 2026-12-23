@@ -24,7 +24,7 @@ const TARGETS = (Array.isArray(args) && args.length)
 // (good direction, not perfect): small base palette, everything else derived via
 // oklch(from ...) / color-mix(), themes override only the base.
 const CSS_ROOT = 'packages/ui/src'
-const CSS_REFERENCE = '/Users/marcelwiessler/git/webitor/packages/core.ui/src/lib/styles/styles.css'
+const CSS_REFERENCE = '~/git/webitor/packages/core.ui/src/lib/styles/styles.css'
 
 const short = (p) => p.split('/').slice(-1)[0]
 

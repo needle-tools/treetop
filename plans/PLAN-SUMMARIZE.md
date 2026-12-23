@@ -199,7 +199,7 @@ stable handle for "this file on this machine."
 
 ```markdown
 ---
-source: /Users/marcel/.claude/projects/.../session-abc.jsonl
+source: /Users/taylor/.claude/projects/.../session-abc.jsonl
 agent: claude
 sessionId: 8f12-… (when known)
 model: llama3.2:3b

@@ -73,7 +73,7 @@ describe("parseOpenSshGOutput", () => {
         [
           "host mac-mini-m4",
           "user needle",
-          "hostname 100.72.16.20",
+          "hostname 100.64.10.20",
           "port 2222",
           "identityagent /tmp/agent.sock",
         ].join("\n"),
@@ -82,7 +82,7 @@ describe("parseOpenSshGOutput", () => {
         22,
       ),
     ).toEqual({
-      host: "100.72.16.20",
+      host: "100.64.10.20",
       user: "needle",
       port: 2222,
       identityAgent: "/tmp/agent.sock",

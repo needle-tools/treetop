@@ -78,7 +78,7 @@ convenient but dangerous.
 #### CWD follow
 
 Terminal cwd tracking works by parsing the prompt output:
-- Windows cmd.exe: `C:\Users\needle\Music>`
+- Windows cmd.exe: `C:\Users\runner\Music>`
 - PowerShell: `PS C:\path>`
 - Unix bash/zsh: `user@host:/path$`
 
@@ -194,7 +194,7 @@ manifest.
 
 Restore UX: **open and prefill, don't run.**
 - On restart, open a shell terminal column for each persisted session
-- Prefill the command into the shell (e.g. `ssh needle@100.71.105.118`
+- Prefill the command into the shell (e.g. `ssh runner@100.64.100.118`
   appears at the prompt, cursor at end) but DON'T press Enter
 - User hits Enter to reconnect, or edits the command, or closes the column
 - One keystroke to restore, zero surprise connections

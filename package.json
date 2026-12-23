@@ -34,6 +34,8 @@
     "icons": "node scripts/generate-icons.mjs",
     "snapshot:ui": "node scripts/ui-snapshot.mjs",
     "notify:test": "bun run scripts/notify-discord.ts --title \"Webhook test\" --status info --details \"Test notification from supergit\" --context \"local test\"",
+    "check:private": "bun scripts/check-private.ts --staged",
+    "prepare": "node -e \"require('node:child_process').spawnSync('git',['config','core.hooksPath','.githooks'])\"",
     "postinstall": "node -e \"if(require('node:fs').existsSync('node_modules/ffmpeg-static/install.js'))require('./node_modules/ffmpeg-static/install.js')\""
   },
   "devDependencies": {

@@ -27,7 +27,7 @@ Outputs a single JSON object on stdout:
 
 ```json
 {
-  "cwd": "/Users/herbst/git/quicklook-compare",
+  "cwd": "/Users/jordan/git/quicklook-compare",
   "id": "019e3132-e493-7622-acd7-bc0912c7f070",
   "messageCount": 1230,
   "contextChars": 492436,

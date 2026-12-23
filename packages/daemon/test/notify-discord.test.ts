@@ -38,7 +38,7 @@ describe("parseArgs", () => {
   test("maps hyphenated author flags to camelCase keys", () => {
     const args = parseArgs([
       "--author",
-      "Marcel Wiessler",
+      "Taylor Wiessler",
       "--author-url",
       "https://github.com/marwie",
       "--author-icon",
@@ -46,7 +46,7 @@ describe("parseArgs", () => {
       "--commit",
       "fix: thing\n\nbody",
     ]);
-    expect(args.author).toBe("Marcel Wiessler");
+    expect(args.author).toBe("Taylor Wiessler");
     expect(args.authorUrl).toBe("https://github.com/marwie");
     expect(args.authorIcon).toBe("https://github.com/marwie.png");
     expect(args.commit).toBe("fix: thing\n\nbody");
@@ -149,12 +149,12 @@ describe("buildDiscordPayload", () => {
     const embed = buildDiscordPayload({
       title: "Tests",
       status: "success",
-      author: "Marcel Wiessler",
+      author: "Taylor Wiessler",
       authorUrl: "https://github.com/marwie",
       authorIcon: "https://github.com/marwie.png",
     }).embeds[0];
     expect(embed.author).toEqual({
-      name: "Marcel Wiessler",
+      name: "Taylor Wiessler",
       url: "https://github.com/marwie",
       icon_url: "https://github.com/marwie.png",
     });

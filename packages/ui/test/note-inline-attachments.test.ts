@@ -267,7 +267,7 @@ describe("note inline attachments", () => {
 
   test("uses image filenames instead of absolute paths for attachment labels", () => {
     const ref = makeImageAttachmentRef({
-      path: "/Users/herbst/supergit/workspaces/default/attachments/events-overlay-sheet.jpg",
+      path: "/Users/jordan/supergit/workspaces/default/attachments/events-overlay-sheet.jpg",
       mimeType: "image/jpeg",
       size: 123,
       source: { kind: "drop", types: ["Files"] },
@@ -407,9 +407,9 @@ describe("note inline attachments", () => {
         type: "command",
         value: "cmd-1",
         command: "npm run build:launch",
-        cwd: "/Users/herbst/git/supergit",
+        cwd: "/Users/jordan/git/supergit",
       }),
-    ).toBe("cd /Users/herbst/git/supergit && npm run build:launch");
+    ).toBe("cd /Users/jordan/git/supergit && npm run build:launch");
 
     expect(
       commandCopyText({
@@ -432,10 +432,10 @@ describe("note inline attachments", () => {
           id: "live",
           kind: "command",
           cmd: "npm run build:launch",
-          cwd: "/Users/herbst/git/supergit",
+          cwd: "/Users/jordan/git/supergit",
         },
       ),
-    ).toBe("cd /Users/herbst/git/supergit && npm run build:launch");
+    ).toBe("cd /Users/jordan/git/supergit && npm run build:launch");
   });
 
   test("splits command URL satellites into host and port lines", () => {

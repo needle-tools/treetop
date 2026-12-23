@@ -255,7 +255,7 @@ describe("stripToolOutputs", () => {
 
 describe("rewritePaths", () => {
   test("rewrites the repo-root prefix in every JSON line", () => {
-    const from = "/Users/marcel/git/bar";
+    const from = "/Users/taylor/git/bar";
     const to = "/home/desktop/code/bar";
     const input = [
       JSON.stringify({ cwd: `${from}/src` }),
@@ -279,8 +279,8 @@ describe("rewritePaths", () => {
   });
 
   test("Windows-origin → POSIX receiver normalises separators", () => {
-    const from = "C:\\Users\\marcel\\git\\bar";
-    const to = "/Users/marcel/git/bar";
+    const from = "C:\\Users\\taylor\\git\\bar";
+    const to = "/Users/taylor/git/bar";
     const input = JSON.stringify({
       msg: `opened ${from}\\src\\file.ts for edit`,
     });
@@ -295,7 +295,7 @@ describe("rewritePaths", () => {
   });
 
   test("POSIX-origin → Windows receiver normalises separators", () => {
-    const from = "/Users/marcel/git/bar";
+    const from = "/Users/taylor/git/bar";
     const to = "C:\\dev\\bar";
     const input = JSON.stringify({ msg: `${from}/src/file.ts` });
     const out = rewritePaths(input, {
@@ -310,11 +310,11 @@ describe("rewritePaths", () => {
   });
 
   test("does not rewrite unrelated paths that merely share a prefix substring", () => {
-    const from = "/Users/marcel/git/bar";
+    const from = "/Users/taylor/git/bar";
     const to = "/home/desktop/code/bar";
     const input = JSON.stringify({
       a: `${from}/file.ts`,
-      b: "/Users/marcel/git/barbershop/other.ts",
+      b: "/Users/taylor/git/barbershop/other.ts",
     });
     const out = rewritePaths(input, {
       from,
@@ -324,7 +324,7 @@ describe("rewritePaths", () => {
     });
     const parsed = JSON.parse(out);
     expect(parsed.a).toBe(`${to}/file.ts`);
-    expect(parsed.b).toBe("/Users/marcel/git/barbershop/other.ts");
+    expect(parsed.b).toBe("/Users/taylor/git/barbershop/other.ts");
   });
 
   test("empty input → empty output", () => {
@@ -339,11 +339,11 @@ describe("rewritePaths", () => {
   });
 
   test("trailing slash on `from` (POSIX) still rewrites both root and nested paths", () => {
-    const from = "/Users/marcel/git/bar/"; // trailing slash
+    const from = "/Users/taylor/git/bar/"; // trailing slash
     const to = "/home/desktop/code/bar";
     const input = [
-      JSON.stringify({ cwd: "/Users/marcel/git/bar" }),
-      JSON.stringify({ cwd: "/Users/marcel/git/bar/packages/daemon" }),
+      JSON.stringify({ cwd: "/Users/taylor/git/bar" }),
+      JSON.stringify({ cwd: "/Users/taylor/git/bar/packages/daemon" }),
     ].join("\n");
     const out = rewritePaths(input, {
       from,
@@ -351,15 +351,15 @@ describe("rewritePaths", () => {
       fromPlatform: "darwin",
       toPlatform: "darwin",
     });
-    expect(out.includes("/Users/marcel/git/bar")).toBe(false);
+    expect(out.includes("/Users/taylor/git/bar")).toBe(false);
     expect(out.includes(`"cwd":"${to}"`)).toBe(true);
     expect(out.includes(`"cwd":"${to}/packages/daemon"`)).toBe(true);
   });
 
   test("trailing slash on both `from` and `to` does not duplicate the separator", () => {
-    const from = "/Users/marcel/git/bar/";
+    const from = "/Users/taylor/git/bar/";
     const to = "/home/desktop/code/bar/";
-    const input = JSON.stringify({ cwd: "/Users/marcel/git/bar/sub" });
+    const input = JSON.stringify({ cwd: "/Users/taylor/git/bar/sub" });
     const out = rewritePaths(input, {
       from,
       to,
@@ -370,11 +370,11 @@ describe("rewritePaths", () => {
   });
 
   test("trailing backslash on Windows `from` still rewrites", () => {
-    const from = "C:\\Users\\marcel\\git\\bar\\"; // trailing backslash
-    const to = "/Users/marcel/git/bar";
+    const from = "C:\\Users\\taylor\\git\\bar\\"; // trailing backslash
+    const to = "/Users/taylor/git/bar";
     const input = [
-      JSON.stringify({ cwd: "C:\\Users\\marcel\\git\\bar" }),
-      JSON.stringify({ cwd: "C:\\Users\\marcel\\git\\bar\\packages\\ui" }),
+      JSON.stringify({ cwd: "C:\\Users\\taylor\\git\\bar" }),
+      JSON.stringify({ cwd: "C:\\Users\\taylor\\git\\bar\\packages\\ui" }),
     ].join("\n");
     const out = rewritePaths(input, {
       from,
@@ -398,7 +398,7 @@ describe("rewritePaths", () => {
   // `fork/exec /bin/bash: no such file or directory`.
   test("Windows `from` with forward slashes rewrites backslash data", () => {
     const from = "C:/git/needle-haystack"; // git --show-toplevel form
-    const to = "/Users/marcel/git/needle-logs-view";
+    const to = "/Users/taylor/git/sample-logs-view";
     const input = [
       JSON.stringify({ cwd: "C:\\git\\needle-haystack" }),
       JSON.stringify({ cwd: "C:\\git\\needle-haystack\\src\\app.ts" }),
@@ -416,7 +416,7 @@ describe("rewritePaths", () => {
 
   test("Windows `from` with mixed separators rewrites backslash data", () => {
     const from = "C:/git\\needle-haystack"; // mixed, as tooling sometimes emits
-    const to = "/Users/marcel/git/needle-logs-view";
+    const to = "/Users/taylor/git/sample-logs-view";
     const input = JSON.stringify({ cwd: "C:\\git\\needle-haystack" });
     const out = rewritePaths(input, {
       from,
@@ -516,7 +516,7 @@ describe("validateManifest", () => {
     originPlatform: "darwin",
     originRepoRemote: "https://github.com/foo/bar",
     originRepoName: "bar",
-    originRepoPath: "/Users/marcel/git/bar",
+    originRepoPath: "/Users/taylor/git/bar",
     createdAt: "2026-05-21T10:14:00Z",
     sentAt: "2026-05-21T14:02:00Z",
     bytes: 100,

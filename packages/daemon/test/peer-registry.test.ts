@@ -204,15 +204,15 @@ describe("disambiguatePeerLabels", () => {
 
   test("suffixes :frontendPort when two peers share a label", () => {
     // Real bug: dev and prod on the same Windows box both advertise
-    // "marcel@windows-pc". Without disambiguation the user can't tell
+    // "taylor@windows-pc". Without disambiguation the user can't tell
     // them apart in the Share dialog.
     const out = disambiguatePeerLabels([
-      peer({ id: "p1", label: "marcel@win", port: 7777, frontendPort: 7779 }),
-      peer({ id: "p1", label: "marcel@win", port: 27787 }),
+      peer({ id: "p1", label: "taylor@win", port: 7777, frontendPort: 7779 }),
+      peer({ id: "p1", label: "taylor@win", port: 27787 }),
     ]);
     expect(out.map((p) => p.label).sort()).toEqual([
-      "marcel@win:27787",
-      "marcel@win:7779",
+      "taylor@win:27787",
+      "taylor@win:7779",
     ]);
   });
 
@@ -229,13 +229,13 @@ describe("disambiguatePeerLabels", () => {
 
   test("only the collision group is suffixed; unique peers stay clean", () => {
     const out = disambiguatePeerLabels([
-      peer({ id: "p1", label: "marcel@win", port: 7777, frontendPort: 7779 }),
-      peer({ id: "p1", label: "marcel@win", port: 27787 }),
+      peer({ id: "p1", label: "taylor@win", port: 7777, frontendPort: 7779 }),
+      peer({ id: "p1", label: "taylor@win", port: 27787 }),
       peer({ id: "p2", label: "bob@mac", port: 27787 }),
     ]);
     const labels = out.map((p) => p.label);
-    expect(labels).toContain("marcel@win:7779");
-    expect(labels).toContain("marcel@win:27787");
+    expect(labels).toContain("taylor@win:7779");
+    expect(labels).toContain("taylor@win:27787");
     expect(labels).toContain("bob@mac");
   });
 });

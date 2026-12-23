@@ -274,16 +274,16 @@ describe("shouldOpenHrefOutsideApp", () => {
 });
 
 describe("transcript markdown file links", () => {
-  const cwd = "/Users/herbst/git/usd-viewer";
+  const cwd = "/Users/jordan/git/usd-viewer";
 
   test("classifies relative and absolute filesystem hrefs as local files", () => {
     expect(isLocalFileMarkdownHref("README_BUILDING.md")).toBe(true);
     expect(isLocalFileMarkdownHref("./docs/openusd.md#notes")).toBe(true);
     expect(isLocalFileMarkdownHref("../shared/file with spaces.md")).toBe(true);
     expect(
-      isLocalFileMarkdownHref("/Users/herbst/git/usd-viewer/package.json"),
+      isLocalFileMarkdownHref("/Users/jordan/git/usd-viewer/package.json"),
     ).toBe(true);
-    expect(isLocalFileMarkdownHref("file:///Users/herbst/file.md")).toBe(true);
+    expect(isLocalFileMarkdownHref("file:///Users/jordan/file.md")).toBe(true);
   });
 
   test("does not classify web or browser-owned hrefs as local files", () => {
@@ -299,29 +299,29 @@ describe("transcript markdown file links", () => {
 
   test("resolves relative transcript file links against the session cwd", () => {
     expect(resolveLocalFileMarkdownHref("README_BUILDING.md", cwd)).toBe(
-      "/Users/herbst/git/usd-viewer/README_BUILDING.md",
+      "/Users/jordan/git/usd-viewer/README_BUILDING.md",
     );
     expect(
       resolveLocalFileMarkdownHref(
         "docs/openusd-26.05-modernization.md#release",
         cwd,
       ),
-    ).toBe("/Users/herbst/git/usd-viewer/docs/openusd-26.05-modernization.md");
+    ).toBe("/Users/jordan/git/usd-viewer/docs/openusd-26.05-modernization.md");
     expect(resolveLocalFileMarkdownHref("../shared/file%20name.md", cwd)).toBe(
-      "/Users/herbst/git/shared/file name.md",
+      "/Users/jordan/git/shared/file name.md",
     );
   });
 
   test("preserves absolute filesystem and file URL targets", () => {
     expect(
       resolveLocalFileMarkdownHref(
-        "/Users/herbst/git/usd-viewer/package.json",
+        "/Users/jordan/git/usd-viewer/package.json",
         cwd,
       ),
-    ).toBe("/Users/herbst/git/usd-viewer/package.json");
+    ).toBe("/Users/jordan/git/usd-viewer/package.json");
     expect(
-      resolveLocalFileMarkdownHref("file:///Users/herbst/file%20name.md", cwd),
-    ).toBe("/Users/herbst/file name.md");
+      resolveLocalFileMarkdownHref("file:///Users/jordan/file%20name.md", cwd),
+    ).toBe("/Users/jordan/file name.md");
   });
 
   test("resolves Windows drive paths, file URLs and relative paths against Windows sessions", () => {
@@ -380,11 +380,11 @@ describe("shouldUseWindowOpenFallback", () => {
   });
 
   test("does not fallback-navigate filesystem targets", () => {
-    expect(shouldUseWindowOpenFallback("/Users/herbst/git/usd-viewer/README.md")).toBe(
+    expect(shouldUseWindowOpenFallback("/Users/jordan/git/usd-viewer/README.md")).toBe(
       false,
     );
     expect(shouldUseWindowOpenFallback("README.md")).toBe(false);
-    expect(shouldUseWindowOpenFallback("file:///Users/herbst/file.md")).toBe(
+    expect(shouldUseWindowOpenFallback("file:///Users/jordan/file.md")).toBe(
       false,
     );
   });

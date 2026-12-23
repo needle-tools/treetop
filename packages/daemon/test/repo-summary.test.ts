@@ -16,7 +16,7 @@ function activity(overrides: Partial<RepoActivity> = {}): RepoActivity {
     commits: [
       {
         sha: "2c7f8501a9b2e3f4",
-        author: "Marcel",
+        author: "Taylor",
         relTime: "3h ago",
         subject: "ollama summary",
         insertions: 180,
@@ -38,7 +38,7 @@ describe("formatActivityPrompt", () => {
     expect(p).toContain("Branches active in last 24h: main (3 commits)");
     expect(p).toContain("Dirty worktrees: 0");
     expect(p).toContain("2c7f850");
-    expect(p).toContain("Marcel");
+    expect(p).toContain("Taylor");
     expect(p).toContain("3h ago");
     expect(p).toContain("ollama summary");
     expect(p).toContain("+180 / -12 across 4 files");
@@ -56,7 +56,7 @@ describe("formatActivityPrompt", () => {
   test("clips commit list to 50 with an '… and N more' note", () => {
     const commits = Array.from({ length: 70 }, (_, i) => ({
       sha: `aa${i.toString().padStart(14, "0")}`,
-      author: "Marcel",
+      author: "Taylor",
       relTime: `${i}h ago`,
       subject: `commit ${i}`,
       insertions: 1,

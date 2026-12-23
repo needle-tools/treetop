@@ -1,0 +1,12 @@
+#!/bin/sh
+# Keeps private details out of this public repository, see scripts/check-private.ts.
+# Git clients with a window start with a short PATH.
+PATH="$PATH:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin"
+if ! command -v bun >/dev/null 2>&1; then
+  echo "Bun isn't installed, so nobody checked this commit for private details." >&2
+  exit 0
+fi
+bun scripts/check-private.ts --staged || exit 1
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks git --staged --redact --no-banner --log-level error --verbose || exit 1
+fi

@@ -8,9 +8,9 @@ import {
 
 describe("parseSshArgs", () => {
   test("user@host", () => {
-    expect(parseSshArgs("ssh needle@100.71.105.118")).toEqual({
-      user: "needle",
-      host: "100.71.105.118",
+    expect(parseSshArgs("ssh runner@100.64.100.118")).toEqual({
+      user: "runner",
+      host: "100.64.100.118",
       port: 22,
     });
   });
@@ -107,10 +107,10 @@ describe("parseSshArgs", () => {
 
 describe("detectSshFromCmd", () => {
   test("detects ssh in sh -c wrapper", () => {
-    const result = detectSshFromCmd(["sh", "-c", "ssh needle@100.71.105.118"]);
+    const result = detectSshFromCmd(["sh", "-c", "ssh runner@100.64.100.118"]);
     expect(result).toBeTruthy();
-    expect(result!.user).toBe("needle");
-    expect(result!.host).toBe("100.71.105.118");
+    expect(result!.user).toBe("runner");
+    expect(result!.host).toBe("100.64.100.118");
     expect(result!.port).toBe(22);
   });
 
@@ -145,11 +145,11 @@ describe("detectSshFromCmd", () => {
       "cmd.exe",
       "/c",
       "ssh",
-      "needle@100.127.5.67",
+      "runner@100.64.10.67",
     ]);
     expect(result).toBeTruthy();
-    expect(result!.user).toBe("needle");
-    expect(result!.host).toBe("100.127.5.67");
+    expect(result!.user).toBe("runner");
+    expect(result!.host).toBe("100.64.10.67");
     expect(result!.port).toBe(22);
   });
 

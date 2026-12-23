@@ -99,9 +99,9 @@ describe("classifyLine", () => {
 
   test("classifies commit header + metadata from git show", () => {
     expect(classifyLine("commit abc123def").kind).toBe("commit-header");
-    expect(classifyLine("Author: Marcel").kind).toBe("commit-meta");
+    expect(classifyLine("Author: Taylor").kind).toBe("commit-meta");
     expect(classifyLine("AuthorDate: 2026-05-12").kind).toBe("commit-meta");
-    expect(classifyLine("Commit: Marcel").kind).toBe("commit-meta");
+    expect(classifyLine("Commit: Taylor").kind).toBe("commit-meta");
     expect(classifyLine("CommitDate: 2026-05-12").kind).toBe("commit-meta");
     expect(classifyLine("Merge: abc def").kind).toBe("commit-meta");
   });
@@ -144,7 +144,7 @@ describe("parseDiff", () => {
   test("parses git show output (commit header + diff)", () => {
     const sample = [
       "commit abc123",
-      "Author: Marcel",
+      "Author: Taylor",
       "Date: now",
       "",
       "    Subject line",
@@ -294,7 +294,7 @@ describe("parseDiffStructured", () => {
   test("collects commit header before the first file", () => {
     const sample = [
       "commit abc",
-      "Author: Marcel",
+      "Author: Taylor",
       "Date: today",
       "",
       "    subject",
@@ -330,7 +330,7 @@ describe("extractCommitHeader", () => {
   test("extracts sha, shortSha, author, and subject", () => {
     const sample = [
       "commit abc1234defabcd",
-      "Author: Marcel <m@example.com>",
+      "Author: Taylor <m@example.com>",
       "AuthorDate: 2026-05-12",
       "",
       "    Fix the thing",
@@ -341,7 +341,7 @@ describe("extractCommitHeader", () => {
     const r = extractCommitHeader(sample);
     expect(r?.sha).toBe("abc1234defabcd");
     expect(r?.shortSha).toBe("abc1234");
-    expect(r?.author).toBe("Marcel <m@example.com>");
+    expect(r?.author).toBe("Taylor <m@example.com>");
     expect(r?.subject).toBe("Fix the thing");
   });
 });

@@ -18,20 +18,20 @@ function extractCwd(output: string): string | null {
 describe("SSH prompt CWD parser", () => {
   describe("Windows cmd.exe", () => {
     test("hostname + path prompt", () => {
-      expect(extractCwd("needle@NEEDLE-NUC2-WIN C:\\Users\\needle>")).toBe(
-        "C:/Users/needle",
+      expect(extractCwd("runner@EXAMPLE-DEV-WIN C:\\Users\\runner>")).toBe(
+        "C:/Users/runner",
       );
     });
 
     test("bare drive:\\path prompt", () => {
-      expect(extractCwd("C:\\Users\\needle\\Music>")).toBe(
-        "C:/Users/needle/Music",
+      expect(extractCwd("C:\\Users\\runner\\Music>")).toBe(
+        "C:/Users/runner/Music",
       );
     });
 
     test("prompt after command output", () => {
       expect(
-        extractCwd("some file listing\nneedle@HOST C:\\Users\\test>"),
+        extractCwd("some file listing\nrunner C:\\Users\\test>"),
       ).toBe("C:/Users/test");
     });
 
@@ -40,7 +40,7 @@ describe("SSH prompt CWD parser", () => {
     });
 
     test("path with spaces", () => {
-      expect(extractCwd("needle@HOST C:\\Program Files\\Unity>")).toBe(
+      expect(extractCwd("runner@HOST C:\\Program Files\\Unity>")).toBe(
         "C:/Program Files/Unity",
       );
     });
@@ -48,7 +48,7 @@ describe("SSH prompt CWD parser", () => {
 
   describe("PowerShell", () => {
     test("PS prompt", () => {
-      expect(extractCwd("PS C:\\Users\\needle>")).toBe("C:/Users/needle");
+      expect(extractCwd("PS C:\\Users\\runner>")).toBe("C:/Users/runner");
     });
 
     test("PS prompt after output", () => {
@@ -78,14 +78,14 @@ describe("SSH prompt CWD parser", () => {
 
   describe("ANSI escape stripping", () => {
     test("strips CSI sequences before matching", () => {
-      expect(extractCwd("\x1b[32mneedle@HOST\x1b[0m C:\\Users\\needle>")).toBe(
-        "C:/Users/needle",
+      expect(extractCwd("\x1b[32mrunner\x1b[0m C:\\Users\\runner>")).toBe(
+        "C:/Users/runner",
       );
     });
 
     test("strips OSC sequences", () => {
-      expect(extractCwd("\x1b]0;title\x07C:\\Users\\needle>")).toBe(
-        "C:/Users/needle",
+      expect(extractCwd("\x1b]0;title\x07C:\\Users\\runner>")).toBe(
+        "C:/Users/runner",
       );
     });
   });

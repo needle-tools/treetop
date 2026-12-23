@@ -182,8 +182,8 @@ describe("buildSparseArtifactRows", () => {
   test("keeps a read parent folder visible instead of folding it into its child", () => {
     const rows = buildSparseArtifactRows(
       [
-        artifact("/Users/herbst/Downloads"),
-        artifact("/Users/herbst/Downloads/videos_cloud/nefertiti-vid.otiod"),
+        artifact("/Users/jordan/Downloads"),
+        artifact("/Users/jordan/Downloads/videos_cloud/nefertiti-vid.otiod"),
       ],
       undefined,
     );
@@ -196,7 +196,7 @@ describe("buildSparseArtifactRows", () => {
         artifacts: row.artifacts.length,
       })),
     ).toEqual([
-      { label: "Users / herbst", depth: 0, kind: "folder", artifacts: 0 },
+      { label: "Users / jordan", depth: 0, kind: "folder", artifacts: 0 },
       { label: "Downloads", depth: 1, kind: "folder", artifacts: 1 },
       { label: "videos_cloud", depth: 2, kind: "folder", artifacts: 0 },
       { label: "nefertiti-vid.otiod", depth: 3, kind: "file", artifacts: 1 },

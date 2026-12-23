@@ -186,10 +186,10 @@ describe("TerminalPersist", () => {
     const tp = new TerminalPersist(dir);
 
     await tp.save({ termId: "t1", cmd: ["cmd.exe"], cwd: "/a", wtPath: "/a" });
-    await tp.updateLastCmd("t1", "ssh needle@100.71.105.118");
+    await tp.updateLastCmd("t1", "ssh runner@100.64.100.118");
 
     const list = await tp.list();
-    expect(list[0]!.lastCmd).toBe("ssh needle@100.71.105.118");
+    expect(list[0]!.lastCmd).toBe("ssh runner@100.64.100.118");
   });
 
   test("updateLastCmd is a no-op for unknown termId", async () => {

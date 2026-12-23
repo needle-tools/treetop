@@ -265,7 +265,7 @@ describe("anchorLabel", () => {
 describe("duplicateRepoNotice", () => {
   test("uses the repo name when available", () => {
     expect(
-      duplicateRepoNotice({ name: "supergit", path: "/Users/herbst/git/supergit" }),
+      duplicateRepoNotice({ name: "supergit", path: "/Users/jordan/git/supergit" }),
     ).toEqual({
       title: "Folder already added",
       message: "supergit is already in the dashboard.",

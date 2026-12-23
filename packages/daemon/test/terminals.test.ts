@@ -1531,7 +1531,7 @@ describe("detectConfigError", () => {
   test("detects Claude config error with file path", () => {
     const [buf, len] = bufferFrom(
       "Configuration Error\n\n" +
-        "The configuration file at C:\\Users\\marce\\.claude.json contains invalid JSON.\n\n" +
+        "The configuration file at C:\\Users\\taylo\\.claude.json contains invalid JSON.\n\n" +
         "JSON Parse error: Unable to parse JSON string\n\n" +
         "Choose an option:\n" +
         "❯ 1. Exit and fix manually\n" +
@@ -1540,7 +1540,7 @@ describe("detectConfigError", () => {
     );
     const result = detectConfigError(buf, len);
     expect(result).not.toBeNull();
-    expect(result!.file).toBe("C:\\Users\\marce\\.claude.json");
+    expect(result!.file).toBe("C:\\Users\\taylo\\.claude.json");
   });
 
   test("detects lowercase 'Configuration error' heading", () => {
@@ -1549,13 +1549,13 @@ describe("detectConfigError", () => {
     // case-insensitive or the Repair pill silently stops appearing.
     const [buf, len] = bufferFrom(
       "Configuration error\n\n" +
-        "The configuration file at C:\\Users\\marce\\.claude.json contains invalid JSON.\n\n" +
+        "The configuration file at C:\\Users\\taylo\\.claude.json contains invalid JSON.\n\n" +
         "JSON Parse error: Unable to parse JSON string\n\n" +
         "Choose an option:\n❯ 1. Exit and fix manually\n",
     );
     const result = detectConfigError(buf, len);
     expect(result).not.toBeNull();
-    expect(result!.file).toBe("C:\\Users\\marce\\.claude.json");
+    expect(result!.file).toBe("C:\\Users\\taylo\\.claude.json");
   });
 
   test("detects Unix-style path", () => {
@@ -1576,7 +1576,7 @@ describe("detectConfigError", () => {
     // choice menu; without one, this is just text flowing past.
     const [buf, len] = bufferFrom(
       "Here's the bug: Claude shows 'Configuration Error' when the " +
-        "configuration file at C:\\Users\\marce\\.claude.json contains invalid JSON.\n" +
+        "configuration file at C:\\Users\\taylo\\.claude.json contains invalid JSON.\n" +
         "We detect that and offer a Repair button.\n",
     );
     expect(detectConfigError(buf, len)).toBeNull();
@@ -1593,7 +1593,7 @@ describe("detectConfigError", () => {
 });
 
 describe("nextStickyConfigError", () => {
-  const err = { file: "C:\\Users\\marce\\.claude.json" };
+  const err = { file: "C:\\Users\\taylo\\.claude.json" };
 
   test("a fresh detection wins when nothing was showing", () => {
     expect(nextStickyConfigError(err, null)).toBe(err);

@@ -73,9 +73,9 @@ describe("readJsonlField", () => {
     const file = join(dir, "s.jsonl");
     await writeFile(
       file,
-      '{"type":"summary"}\n{"cwd":"/Users/marcel/foo","other":1}\n{"cwd":"/other"}\n',
+      '{"type":"summary"}\n{"cwd":"/Users/taylor/foo","other":1}\n{"cwd":"/other"}\n',
     );
-    expect(await readJsonlField(file, "cwd")).toBe("/Users/marcel/foo");
+    expect(await readJsonlField(file, "cwd")).toBe("/Users/taylor/foo");
   });
 
   test("skips non-JSON lines without throwing", async () => {
@@ -808,17 +808,17 @@ describe("scanClaude", () => {
 
   test("picks up jsonl sessions with cwd metadata", async () => {
     const root = await tempDir();
-    const proj = join(root, "-Users-marcel-git-supergit");
+    const proj = join(root, "-Users-taylor-git-supergit");
     await mkdir(proj, { recursive: true });
     await writeFile(
       join(proj, "abc-123.jsonl"),
-      '{"type":"summary","summary":"x"}\n{"cwd":"/Users/marcel/git/supergit","type":"user"}\n',
+      '{"type":"summary","summary":"x"}\n{"cwd":"/Users/taylor/git/supergit","type":"user"}\n',
     );
 
     const sessions = await scanClaude(root);
     expect(sessions).toHaveLength(1);
     expect(sessions[0]?.agent).toBe("claude");
-    expect(sessions[0]?.cwd).toBe(resolve("/Users/marcel/git/supergit"));
+    expect(sessions[0]?.cwd).toBe(resolve("/Users/taylor/git/supergit"));
     expect(sessions[0]?.sessionId).toBe("abc-123");
   });
 
@@ -1352,7 +1352,7 @@ describe("scanCodex", () => {
     const b = await tempDir("supergit-codex-b-");
     await writeFile(
       join(b, "session-1.jsonl"),
-      '{"cwd":"/Users/marcel/codex/proj","type":"event"}\n',
+      '{"cwd":"/Users/taylor/codex/proj","type":"event"}\n',
     );
     const sessions = await scanCodex(["/missing", a, b]);
     // a exists but is empty -> not returned; b yields one
@@ -1360,7 +1360,7 @@ describe("scanCodex", () => {
     const sessions2 = await scanCodex([b]);
     expect(sessions2).toHaveLength(1);
     expect(sessions2[0]?.agent).toBe("codex");
-    expect(sessions2[0]?.cwd).toBe(resolve("/Users/marcel/codex/proj"));
+    expect(sessions2[0]?.cwd).toBe(resolve("/Users/taylor/codex/proj"));
   });
 
   test("recurses into date-partitioned subdirs (codex 0.130+ layout)", async () => {
@@ -1382,14 +1382,14 @@ describe("scanCodex", () => {
         type: "session_meta",
         payload: {
           id: "019e1bc1-9658-7a70-8529-42744e0c08ed",
-          cwd: "/Users/marcel/needle-engine",
+          cwd: "/Users/taylor/needle-engine",
           cli_version: "0.130.0",
         },
       }) + "\n",
     );
     const sessions = await scanCodex([root]);
     expect(sessions).toHaveLength(1);
-    expect(sessions[0]?.cwd).toBe(resolve("/Users/marcel/needle-engine"));
+    expect(sessions[0]?.cwd).toBe(resolve("/Users/taylor/needle-engine"));
     // Prefer the payload.id (what `codex resume <id>` accepts) over
     // the filename, which is "rollout-<iso>-<id>" — calling resume
     // with that would fail.
@@ -1436,7 +1436,7 @@ describe("scanCodex", () => {
       file,
       JSON.stringify({
         type: "session_meta",
-        payload: { id, cwd: "/Users/marcel/OpenUSD" },
+        payload: { id, cwd: "/Users/taylor/OpenUSD" },
       }) + "\n",
     );
 
@@ -1998,18 +1998,18 @@ describe("scanCopilot", () => {
     await mkdir(wsB, { recursive: true });
     await writeFile(
       join(wsA, "workspace.json"),
-      JSON.stringify({ folder: "file:///Users/marcel/with-copilot" }),
+      JSON.stringify({ folder: "file:///Users/taylor/with-copilot" }),
     );
     await mkdir(join(wsA, "github.copilot-chat"), { recursive: true });
     await writeFile(
       join(wsB, "workspace.json"),
-      JSON.stringify({ folder: "file:///Users/marcel/without-copilot" }),
+      JSON.stringify({ folder: "file:///Users/taylor/without-copilot" }),
     );
 
     const sessions = await scanCopilot(root);
     expect(sessions).toHaveLength(1);
     expect(sessions[0]?.agent).toBe("copilot");
-    expect(sessions[0]?.cwd).toBe(resolve("/Users/marcel/with-copilot"));
+    expect(sessions[0]?.cwd).toBe(resolve("/Users/taylor/with-copilot"));
   });
 
   test("decodes percent-encoded file:// URIs", async () => {
@@ -2018,11 +2018,11 @@ describe("scanCopilot", () => {
     await mkdir(ws, { recursive: true });
     await writeFile(
       join(ws, "workspace.json"),
-      JSON.stringify({ folder: "file:///Users/marcel/has%20space" }),
+      JSON.stringify({ folder: "file:///Users/taylor/has%20space" }),
     );
     await mkdir(join(ws, "github.copilot-chat"), { recursive: true });
     const sessions = await scanCopilot(root);
-    expect(sessions[0]?.cwd).toBe(resolve("/Users/marcel/has space"));
+    expect(sessions[0]?.cwd).toBe(resolve("/Users/taylor/has space"));
   });
 });
 
@@ -2128,7 +2128,7 @@ describe("scanImported", () => {
 
   test("surfaces claude + codex imports with metadata from the sidecar", async () => {
     const ws = await tempDir("supergit-imported-");
-    const claudeDir = join(ws, "imported-sessions", "marcels-mbp", "claude");
+    const claudeDir = join(ws, "imported-sessions", "taylors-mbp", "claude");
     const codexDir = join(ws, "imported-sessions", "alice-desktop", "codex");
     await mkdir(claudeDir, { recursive: true });
     await mkdir(codexDir, { recursive: true });
@@ -2139,7 +2139,7 @@ describe("scanImported", () => {
       JSON.stringify({
         sid: "sid-1",
         title: "Refactor PTY scrub",
-        originMachineLabel: "Marcel's MBP",
+        originMachineLabel: "Taylor's MBP",
         importedAt: "2026-05-30T12:00:00.000Z",
         localRepoPath: "/local/foo",
         localWorktreePath: "/local/foo/.worktrees/feat-x",
@@ -2163,7 +2163,7 @@ describe("scanImported", () => {
     const c = sessions.find((s) => s.agent === "claude");
     const x = sessions.find((s) => s.agent === "codex");
     expect(c?.title).toBe("Refactor PTY scrub");
-    expect(c?.importedFrom).toBe("Marcel's MBP");
+    expect(c?.importedFrom).toBe("Taylor's MBP");
     expect(c?.importedAt).toBe("2026-05-30T12:00:00.000Z");
     expect(c?.cwd).toBe(resolve("/local/foo/.worktrees/feat-x"));
     expect(c?.sessionId).toBe("sid-1");
@@ -2198,7 +2198,7 @@ describe("scanImported", () => {
   test("claude import with importedJsonlPath points source at the claude-projects file (no sibling JSONL needed)", async () => {
     const ws = await tempDir("supergit-imported-cpd-");
     const cpd = await tempDir("supergit-imported-cpd-root-");
-    const sidecarDir = join(ws, "imported-sessions", "marcels-mbp", "claude");
+    const sidecarDir = join(ws, "imported-sessions", "taylors-mbp", "claude");
     const projDir = join(cpd, "-local-foo");
     await mkdir(sidecarDir, { recursive: true });
     await mkdir(projDir, { recursive: true });
@@ -2210,7 +2210,7 @@ describe("scanImported", () => {
       JSON.stringify({
         sid: "sid-9",
         title: "Claude in projects dir",
-        originMachineLabel: "Marcel's MBP",
+        originMachineLabel: "Taylor's MBP",
         localRepoPath: "/local/foo",
         importedJsonlPath: jsonlPath,
       }),
@@ -2220,7 +2220,7 @@ describe("scanImported", () => {
     expect(sessions.length).toBe(1);
     expect(sessions[0]?.source).toBe(jsonlPath);
     expect(sessions[0]?.sessionId).toBe("sid-9");
-    expect(sessions[0]?.importedFrom).toBe("Marcel's MBP");
+    expect(sessions[0]?.importedFrom).toBe("Taylor's MBP");
     expect(sessions[0]?.title).toBe("Claude in projects dir");
   });
 
