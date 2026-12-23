@@ -49,6 +49,31 @@ export function resumeTerminalCommand(record: any): string[] {
   const owner = record.ownerId;
   if (typeof owner !== "string" || !owner || owner.startsWith("__new__:"))
     throw new Error("No provider session ID; resume this session manually");
+  if (record.agent === "claude") {
+    // The snapshot may carry the original --session-id or a previous
+    // recovery attempt. Resume the selected owner in place every time.
+    const restored = [command[0]!, "--resume", owner];
+    for (let i = 1; i < command.length; i++) {
+      const arg = command[i]!;
+      if (arg === "--") {
+        restored.push(...command.slice(i));
+        break;
+      }
+      if (arg === "--session-id" || arg === "--resume" || arg === "-r") {
+        const value = command[i + 1];
+        if (value !== undefined && !value.startsWith("-")) i++;
+        continue;
+      }
+      if (
+        arg === "--continue" || arg === "-c" || arg === "--fork-session" ||
+        /^(?:--session-id|--resume|--continue|--fork-session)=/.test(arg)
+      ) {
+        continue;
+      }
+      restored.push(arg);
+    }
+    return restored;
+  }
   if (record.agent === "codex") {
     // These are launch-time choices, not the latest model selected inside
     // the CLI. Codex restores its session model when no override is supplied.
@@ -73,9 +98,7 @@ export function resumeTerminalCommand(record: any): string[] {
     (command.includes("resume") || command.includes("--resume"))
   )
     return command;
-  return record.agent === "codex"
-    ? [command[0], "resume", ...command.slice(1), owner]
-    : [command[0], "--resume", owner, ...command.slice(1)];
+  return [command[0]!, "resume", ...command.slice(1), owner];
 }
 
 export function restoreCandidates(snapshot: any): RestoreCandidate[] {

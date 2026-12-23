@@ -789,3 +789,10 @@ both the new root endpoints and existing legacy proxy paths. The 53 adapter test
 pass, including root URL shape, exact startup identity and stop ordering. The
 production broker was left untouched; its transport fix needs a planned broker
 update before new CLI launches use it.
+
+### Claude identity on broker recovery
+
+A saved Claude terminal can carry the `--session-id` used for its initial
+launch. Broker recovery now uses one `--resume` for the recorded conversation
+owner and drops launch-time session selection and fork flags. Repeated recovery
+of the same conversation keeps the restored command stable.

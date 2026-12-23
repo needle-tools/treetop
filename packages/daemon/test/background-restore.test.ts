@@ -80,3 +80,40 @@ test("automatic Codex restore drops old model flags while retaining permissions 
   expect(resumeTerminalCommand({ agent: "claude", ownerId: "session", cmd: ["claude", "--model", "sonnet"] }))
     .toEqual(["claude", "--resume", "session", "--model", "sonnet"]);
 });
+
+test("Claude broker recovery replaces a fresh session ID with a resume of the same conversation", () => {
+  const ownerId = "11111111-2222-4333-8444-555555555555";
+  const options = ["--model", "sonnet", "--effort", "high"];
+  const saved = ["claude", "--session-id", ownerId, ...options];
+  const record = {
+    agent: "claude",
+    ownerId,
+    cmd: ["sh", "-c", "display-name wrapper"],
+    resumeCmd: saved,
+  };
+  const expected = ["claude", "--resume", ownerId, ...options];
+  expect(resumeTerminalCommand(record)).toEqual(expected);
+  expect(record.resumeCmd).toEqual(["claude", "--session-id", ownerId, ...options]);
+  expect(resumeTerminalCommand({ ...record, resumeCmd: expected })).toEqual(expected);
+});
+
+test("Claude broker recovery repairs older launch arguments and keeps the selected conversation", () => {
+  const ownerId = "11111111-2222-4333-8444-555555555555";
+  const prompt = ["--", "--session-id", "literal text"];
+  const options = ["--permission-mode", "acceptEdits", ...prompt];
+  for (const identity of [
+    ["--resume", ownerId, "--session-id", ownerId],
+    ["--resume=older-session", "--session-id=old-id", "--fork-session"],
+    ["-r", "older-session", "--session-id=old-id"],
+    ["--resume"],
+    ["-r"],
+    ["--continue", "--session-id", ownerId],
+    ["-c", "--session-id", ownerId],
+  ]) {
+    expect(resumeTerminalCommand({
+      agent: "claude",
+      ownerId,
+      cmd: ["claude", ...identity, ...options],
+    })).toEqual(["claude", "--resume", ownerId, ...options]);
+  }
+});
