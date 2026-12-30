@@ -1,5 +1,3 @@
-import { $ } from "bun";
-
 export interface SshSession {
   sshPid: number;
   user: string | undefined;
@@ -136,8 +134,14 @@ export async function detectSshChildren(
 
   let snapshot: string;
   try {
-    const ps = await $`ps -ax -o pid=,ppid=,args=`.quiet().nothrow();
-    snapshot = ps.stdout.toString();
+    // Drain the process list while ps is running. The shell wrapper can
+    // hang after ps exits when the snapshot spans several pipe buffers.
+    const ps = Bun.spawn(["ps", "-ax", "-o", "pid=,ppid=,args="], {
+      stdout: "pipe", stderr: "ignore", timeout: 4000,
+    });
+    const [output, code] = await Promise.all([new Response(ps.stdout).text(), ps.exited]);
+    if (code !== 0) throw new Error(`ps exited with code ${code}`);
+    snapshot = output;
   } catch (error) {
     console.warn("Could not sample processes for SSH detection", error);
     return new Map();
