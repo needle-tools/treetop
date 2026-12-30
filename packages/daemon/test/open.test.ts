@@ -5,7 +5,6 @@ import { basename, join } from "node:path";
 import {
   buildRestoreWindowScript,
   detectEditors,
-  editorGotoArgs,
   findWorkspaceFile,
   findWindowsFork,
   isUrlLike,
@@ -357,8 +356,7 @@ test("Windows URL opening passes query separators and apostrophes literally", as
   const url = "http://localhost:27787/api/timelapse/video?day=2026-11-17&variant=motion-blur&name=O'Brien%20!";
   const cmd = windowsOpenCommand(url,false);
   expect(cmd).not.toContain("/c");
-  const encoded=cmd[cmd.indexOf("-EncodedCommand")+1];
-  const script=Buffer.from(encoded,"base64").toString("utf16le");
+  const script = Buffer.from(cmd[4], "base64").toString("utf16le");
   expect(script).toContain("Start-Process -FilePath");
   expect(script).toContain(Buffer.from(url, "utf16le").toString("base64"));
   if(process.platform === "win32") {

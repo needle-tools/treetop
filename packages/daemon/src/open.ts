@@ -546,10 +546,12 @@ async function hasFileAssociation(ext: string): Promise<boolean> {
  * Pass file names and URLs as literals to the Windows default handler.
  * Use Notepad for an unassociated local file.
  */
-export function windowsOpenCommand(
-  path: string,
-  useNotepad: boolean,
-): string[] {
+type WindowsHandler = ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", string];
+type WindowsEditor = ["notepad", string];
+export function windowsOpenCommand(path: string, useNotepad: false): WindowsHandler;
+export function windowsOpenCommand(path: string, useNotepad: true): WindowsEditor;
+export function windowsOpenCommand(path: string, useNotepad: boolean): WindowsHandler | WindowsEditor;
+export function windowsOpenCommand(path: string, useNotepad: boolean): WindowsHandler | WindowsEditor {
   if (useNotepad) return ["notepad", path];
   const encodedPath = Buffer.from(path, "utf16le").toString("base64");
   const script =
