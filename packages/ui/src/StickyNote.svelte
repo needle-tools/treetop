@@ -10,53 +10,9 @@
     },
   });
 
-  /** The two attachment kinds the layer carries: a free-form paper
-   *  sticky ("note") and a compact chip pointing at a URL / commit /
-   *  session / file ("link"). Both share the storage path, anchors,
-   *  undo log, and SSE broadcast — only the rendering differs, so
-   *  this component branches on `kind` rather than the layer routing
-   *  to a sibling component. */
-  export type AttachmentKind = "note" | "link" | "emoji";
-  export interface LinkTarget {
-    type: "url" | "commit" | "session" | "file" | "command";
-    value: string;
-    /** Display snapshot captured at pick-time so the chip renders
-     *  instantly without re-hitting /api/agents or /api/commits.
-     *  Round-trips through the daemon's flat-YAML frontmatter. */
-    label?: string;
-    subtitle?: string;
-    meta?: string;
-    /** Agent ("claude", "codex") — chip icon for session targets. */
-    agent?: string;
-    /** Git remote provider ("github", "gitlab", ...) — chip icon for
-     *  commit targets. */
-    provider?: string;
-    /** Command targets reuse the link-card path; value is the
-     *  custom-link id, with these fields captured for display/run. */
-    repoId?: string;
-    cwd?: string;
-    command?: string;
-    runMode?: "internal" | "external" | "shell";
-  }
-  export interface NoteShape {
-    id: string;
-    anchors: string[];
-    tags: string[];
-    body: string;
-    createdAt: string;
-    updatedAt: string;
-    /** Absent on every pre-existing note file; treat undefined as "note". */
-    kind?: AttachmentKind;
-    target?: LinkTarget;
-    /** When true, the body is hidden until the secret toggle is hovered
-     *  (300ms) or the note is opened for editing. Only meaningful for
-     *  kind="note". */
-    secret?: boolean;
-    /** Owning daemon (undefined ⇒ local). Tagged in-memory by the layer so a
-     *  note pinned to a remote repo reads its text/image attachments from
-     *  that box rather than the local daemon. */
-    daemonId?: string;
-  }
+  import type { NoteSave, NoteShape, NoteLinkTargetShape as LinkTarget } from "./notes-counts";
+  export type { NoteShape, LinkTarget };
+  export type AttachmentKind = NonNullable<NoteShape["kind"]>;
 </script>
 
 <script lang="ts">
@@ -64,7 +20,7 @@
   /**
    * A single floating sticky note. Paper-y, slightly rotated, draggable,
    * inline editable. Position is held by the parent (StickyNotesLayer)
-   * in localStorage so it survives reloads. Content + anchor changes go
+   * in workspace preferences so it survives reloads. Content + anchor changes go
    * through the daemon's /api/notes routes.
    *
    * Part of v1.y (floating-overlay phase) of the notes feature — see
@@ -335,14 +291,7 @@
      *  can route both fields through a single PUT. `null` clears an
      *  existing target (kind flip from link → note). Omitting both
      *  `target` and `kind` keeps the current PUT behaviour for notes. */
-    save: {
-      id: string;
-      body: string;
-      target?: LinkTarget | null;
-      kind?: AttachmentKind;
-      /** Toggle the hide-until-hover flag. Omitted on ordinary saves. */
-      secret?: boolean;
-    };
+    save: NoteSave,
     remove: { id: string };
     focus: { id: string };
     reassign: { id: string; anchor: string; mode: "move" | "duplicate" };
@@ -1412,6 +1361,15 @@
     }
   }
 
+  function watchAttachmentKeys(_node: HTMLElement) {
+    window.addEventListener("keydown", onAttachmentWindowKeydown, true);
+    return {
+      destroy() {
+        window.removeEventListener("keydown", onAttachmentWindowKeydown, true);
+      },
+    };
+  }
+
   function onAttachmentWindowKeydown(e: KeyboardEvent): void {
     if (!openAttachmentRaw) return;
     if (e.key !== "Escape" && e.key !== "ArrowLeft" && e.key !== "ArrowRight") {
@@ -1694,6 +1652,14 @@
         textareaEl.dispatchEvent(new Event("input", { bubbles: true }));
       });
     }
+    return () => {
+      stopSwing();
+      cancelPendingDelete();
+    };
+  });
+
+  // Only an open editor, picker or delete countdown needs window events.
+  function watchInteraction(_node: HTMLElement, active: boolean) {
     // Click-outside-to-save: when the note is in edit mode and the
     // user mousedowns anywhere outside this sticky's box (including
     // its popover descendants — they're inside stickyEl), commit
@@ -1706,7 +1672,6 @@
       if (stickyEl.contains(t)) return;
       saveEdit();
     };
-    window.addEventListener("mousedown", onWindowDown);
     // Esc cancels a pending delete from anywhere — the user may not
     // have focus on the stop button when they think "wait, no". The
     // existing textarea handler also treats Esc as cancel-edit, but
@@ -1718,7 +1683,6 @@
         cancelPendingDelete();
       }
     };
-    window.addEventListener("keydown", onWindowKey);
     // Reposition the @-mention popover when the page scrolls or the
     // viewport resizes — the popover is portaled to <body> with fixed
     // coords, so anything moving the textarea relative to the
@@ -1727,17 +1691,22 @@
       if (mentionOpen) repositionMentionPopover();
       if (editing && isLink) recomputeChipMaxWidth();
     };
-    window.addEventListener("scroll", onWindowReflow, true);
-    window.addEventListener("resize", onWindowReflow);
-    return () => {
-      window.removeEventListener("mousedown", onWindowDown);
-      window.removeEventListener("keydown", onWindowKey);
-      window.removeEventListener("scroll", onWindowReflow, true);
-      window.removeEventListener("resize", onWindowReflow);
-      stopSwing();
-      cancelPendingDelete();
-    };
-  });
+    function update(enabled: boolean) {
+      if (enabled) {
+        window.addEventListener("mousedown", onWindowDown);
+        window.addEventListener("keydown", onWindowKey);
+        window.addEventListener("scroll", onWindowReflow, true);
+        window.addEventListener("resize", onWindowReflow);
+      } else {
+        window.removeEventListener("mousedown", onWindowDown);
+        window.removeEventListener("keydown", onWindowKey);
+        window.removeEventListener("scroll", onWindowReflow, true);
+        window.removeEventListener("resize", onWindowReflow);
+      }
+    }
+    if (active) update(true);
+    return { update, destroy: () => update(false) };
+  }
 
   function onMouseDownHeader(e: MouseEvent): void {
     startMouseDrag(e, false);
@@ -2172,7 +2141,11 @@
    *       characters with an ellipsis — the markdown source keeps the
    *       full label so the user can copy it verbatim, but the
    *       rendered chip stays a single readable token. */
-  function enhanceSupergitLinks(raw: string): string {
+  function enhanceSupergitLinks(
+    raw: string,
+    _reposToken: AnchorableRepo[],
+    _scopeToken: typeof pickerScope,
+  ): string {
     // `[^>]*` between the closing-quote of href and the `>` lets
     // marked-added attributes (target="_blank", rel="noopener ...")
     // pass through. Without this the regex matched only the bare
@@ -2223,25 +2196,12 @@
   const SUPERGIT_ALLOWED_URI_REGEXP =
     /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|matrix|supergit):|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i;
 
-  function renderBody(
-    body: string,
-    _reposToken: AnchorableRepo[],
-    _scopeToken: typeof pickerScope,
-  ): string {
-    if (!body.trim()) return '<p class="sticky-empty">(empty)</p>';
-    const raw = DOMPurify.sanitize(
-      marked.parse(body, { async: false }) as string,
-      { ALLOWED_URI_REGEXP: SUPERGIT_ALLOWED_URI_REGEXP },
-    );
-    return enhanceSupergitLinks(raw);
-  }
-
-  function renderInlineBody(body: string): string {
-    if (!body) return "";
-    const raw = DOMPurify.sanitize(marked.parseInline(body) as string, {
-      ALLOWED_URI_REGEXP: SUPERGIT_ALLOWED_URI_REGEXP,
-    });
-    return enhanceSupergitLinks(raw);
+  function renderMarkdown(body: string, inline: boolean): string {
+    if (!inline && !body.trim()) return '<p class="sticky-empty">(empty)</p>';
+    const html = inline
+      ? marked.parseInline(body, { async: false })
+      : marked.parse(body, { async: false });
+    return DOMPurify.sanitize(html, { ALLOWED_URI_REGEXP: SUPERGIT_ALLOWED_URI_REGEXP });
   }
 
   function pastedTextTitle(attachment: InlineAttachment): string {
@@ -2308,8 +2268,8 @@
     if (attachment.kind !== "link") return "";
     if (attachment.target.type === "command") {
       const parts = [
-        isCommandRunning(attachment.target, commandStateKey) ? "ON" : "OFF",
-        liveCommandMode(attachment.target, commandStateKey),
+        isCommandRunning(attachment.target, repos, runningCommandIds) ? "ON" : "OFF",
+        liveCommandMode(attachment.target, repos),
       ].filter(Boolean);
       return parts.length ? parts.join(" · ") : "command";
     }
@@ -2321,51 +2281,19 @@
 
   $: isCommandLink = note.kind === "link" && note.target?.type === "command";
 
-  $: commandStateKey = [
-    [...runningCommandIds].sort().join("|"),
-    repos
-      .map(
-        (repo) =>
-          `${repo.id}:${(repo.customLinks ?? [])
-            .map((link) =>
-              [
-                link.id,
-                link.kind ?? "",
-                link.cmd ?? "",
-                link.cwd ?? "",
-                link.runMode ?? "",
-                link.name ?? "",
-              ].join("\u001f"),
-            )
-            .join("\u001e")}`,
-      )
-      .join("\u001d"),
-  ].join("\u001c");
-
-  $: commandUrlsKey = Object.entries(commandUrls)
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([id, urls]) => `${id}:${urls.join("\u001f")}`)
-    .join("\u001e");
-
   function commandLinkForTarget(
     target: LinkTarget | undefined,
   ): ReturnType<typeof resolveLiveCommandLink> {
     return resolveLiveCommandLink(target, repos);
   }
 
-  function commandLinkIdForTarget(target: LinkTarget): string {
-    return commandLinkForTarget(target)?.link.id ?? target.value;
-  }
-
   function isCommandRunning(
-    target: LinkTarget | undefined,
-    stateKey = commandStateKey,
+    target: LinkTarget,
+    projects: AnchorableRepo[],
+    running: Set<string>,
   ): boolean {
-    void stateKey;
-    return (
-      target?.type === "command" &&
-      runningCommandIds.has(commandLinkIdForTarget(target))
-    );
+    const live = resolveLiveCommandLink(target, projects);
+    return running.has(live?.link.id ?? target.value);
   }
 
   function isCommandAttachment(
@@ -2385,21 +2313,19 @@
 
   function liveCommandLabel(
     target: LinkTarget,
-    stateKey = commandStateKey,
+    projects: AnchorableRepo[],
   ): string {
-    void stateKey;
     if (target.type !== "command") return target.value;
-    const link = commandLinkForTarget(target)?.link;
+    const link = resolveLiveCommandLink(target, projects)?.link;
     return link?.name?.trim() || link?.cmd?.trim() || commandPowerLabel(target);
   }
 
   function liveCommandMode(
     target: LinkTarget,
-    stateKey = commandStateKey,
+    projects: AnchorableRepo[],
   ): string {
-    void stateKey;
     if (target.type !== "command") return "command";
-    const live = commandLinkForTarget(target)?.link;
+    const live = resolveLiveCommandLink(target, projects)?.link;
     const cwd = live?.cwd ?? target.cwd;
     const mode = live?.runMode ?? target.runMode;
     const modeLabel =
@@ -2412,16 +2338,6 @@
             : "command";
     const cwdLabel = cwd?.split("/").filter(Boolean).pop();
     return cwdLabel ? `${cwdLabel} · ${modeLabel}` : modeLabel;
-  }
-
-  function commandUrlsForTarget(
-    target: LinkTarget,
-    urlsKey = commandUrlsKey,
-  ): string[] {
-    void urlsKey;
-    if (target.type !== "command") return [];
-    const liveId = commandLinkIdForTarget(target);
-    return commandUrls[liveId] ?? commandUrls[target.value] ?? [];
   }
 
   function editCommandTarget(target: LinkTarget): void {
@@ -2463,17 +2379,10 @@
     );
   }
 
-  /** Reactive HTML used by the body. Re-derives whenever the note's
-   *  body changes, the live `repos` snapshot updates (so renaming a
-   *  session flows into every inline mention pointing at it), or
-   *  `pickerScope` changes (so a commit chip in a new note picks up
-   *  the right provider brand mark on its first render). */
-  let bodyParts: InlineAttachmentPart[] = [];
+  // Keep the parsed parts stable across repo, picker and popover updates.
+  $: noteBody = note.body;
+  $: bodyParts = parseInlineAttachments(noteBody);
   $: {
-    void note;
-    void repos;
-    void pickerScope;
-    bodyParts = parseInlineAttachments(note.body);
     if (
       openAttachmentRaw &&
       !bodyParts.some(
@@ -2519,8 +2428,6 @@
     };
   }
 </script>
-
-<svelte:window on:keydown|capture={onAttachmentWindowKeydown} />
 
 {#snippet noteMentionPopover()}
   <div
@@ -2584,10 +2491,9 @@
 )}
   {#each parts as part, i}
     {#if part.kind === "text"}
-      <!-- eslint-disable-next-line svelte/no-at-html-tags -->
-      {@html parts.length === 1
-        ? renderBody(part.text, repos, pickerScope)
-        : renderInlineBody(part.text)}
+      {@const html = renderMarkdown(part.text, parts.length !== 1)}
+      <!-- Resolve live names separately from parsing and sanitizing the source. -->
+      {@html enhanceSupergitLinks(html, repos, pickerScope)}
     {:else if !visualIndexes.has(i)}
       <InlineAttachmentChip
         attachment={part.attachment}
@@ -2756,8 +2662,9 @@
   target: LinkTarget,
   mode: "detached" | "stack" | "media",
 )}
-  {@const running = isCommandRunning(target, commandStateKey)}
-  {@const urls = commandUrlsForTarget(target, commandUrlsKey)}
+  {@const liveId = resolveLiveCommandLink(target, repos)?.link.id ?? target.value}
+  {@const running = runningCommandIds.has(liveId)}
+  {@const urls = commandUrls[liveId] ?? commandUrls[target.value] ?? []}
   <span
     class="command-power-card"
     class:command-power-card-running={running}
@@ -2771,11 +2678,11 @@
     </span>
     <span class="command-power-details">
       <span class="command-power-name"
-        >{liveCommandLabel(target, commandStateKey)}</span
+        >{liveCommandLabel(target, repos)}</span
       >
       {#if mode !== "detached"}
         <span class="command-power-meta"
-          >{liveCommandMode(target, commandStateKey)}</span
+          >{liveCommandMode(target, repos)}</span
         >
       {/if}
     </span>
@@ -2807,6 +2714,7 @@
 
 <div
   bind:this={stickyEl}
+  use:watchInteraction={editing || mentionOpen || confirmingDelete}
   class="sticky"
   class:dragging
   class:editing
@@ -3106,7 +3014,7 @@
           : "sticky-link-body attach-card"}
         type="button"
         title={note.target.type === "command"
-          ? `${isCommandRunning(note.target, commandStateKey) ? "Stop" : "Run"} command`
+          ? `${isCommandRunning(note.target, repos, runningCommandIds) ? "Stop" : "Run"} command`
           : "Click to open"}
         on:mousedown|stopPropagation={onMouseDownCard}
         on:click={onLinkBodyClick}
@@ -3179,7 +3087,7 @@
           detachedAttachmentPart.attachment,
         )}
         title={isCommandAttachment(detachedAttachmentPart.attachment)
-          ? `${isCommandRunning(detachedAttachmentPart.attachment.target, commandStateKey) ? "Stop" : "Run"} command`
+          ? `${isCommandRunning(detachedAttachmentPart.attachment.target, repos, runningCommandIds) ? "Stop" : "Run"} command`
           : "View attachment"}
         on:mousedown={onMouseDownCard}
         on:click={() =>
@@ -3241,6 +3149,7 @@
     {#if openPart}
       <section
         use:portal
+        use:watchAttachmentKeys
         class="attachment-media-scrim"
         role="presentation"
         tabindex="-1"

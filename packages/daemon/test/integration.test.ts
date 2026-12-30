@@ -650,7 +650,7 @@ describe("MCP dashboard tools", () => {
     expect(visible).toContain(returned.cwd);
   });
 });
-import { NotesStore } from "../src/notes";
+import { NotesStore, type Note } from "../src/notes";
 
 async function tempDir(): Promise<string> {
   return mkdtemp(join(tmpdir(), "supergit-integration-"));
@@ -687,15 +687,8 @@ async function undoAction(
     await notes.remove(inv.note.id);
   } else if (ev.type === "remove_note") {
     if (!notes) throw new Error("notes store required for remove_note undo");
-    const inv = ev.inverse as {
-      note: { id: string; body: string; anchors: string[]; tags: string[] };
-    };
-    await notes.create({
-      id: inv.note.id,
-      body: inv.note.body,
-      anchors: inv.note.anchors,
-      tags: inv.note.tags,
-    });
+    const inv = ev.inverse as { note: Note };
+    await notes.restore(inv.note);
   } else {
     throw new Error(`no inverse handler for ${ev.type}`);
   }
@@ -730,15 +723,8 @@ async function redoAction(
     await ws.renameRepo(p.id, p.newName);
   } else if (ev.type === "create_note") {
     if (!notes) throw new Error("notes store required for create_note redo");
-    const inv = ev.inverse as {
-      note: { id: string; body: string; anchors: string[]; tags: string[] };
-    };
-    await notes.create({
-      id: inv.note.id,
-      body: inv.note.body,
-      anchors: inv.note.anchors,
-      tags: inv.note.tags,
-    });
+    const inv = ev.inverse as { note: Note };
+    await notes.restore(inv.note);
   } else if (ev.type === "remove_note") {
     if (!notes) throw new Error("notes store required for remove_note redo");
     const inv = ev.inverse as { note: { id: string } };
@@ -890,6 +876,7 @@ describe("create_note / remove_note → undo → redo round-trips", () => {
 
     const note = await notes.create({
       id: "n-1",
+      secret: true,
       body: "hello",
       anchors: ["worktree:/tmp/wt-a"],
       tags: ["bug"],
@@ -911,7 +898,7 @@ describe("create_note / remove_note → undo → redo round-trips", () => {
     await redoAction(ws, events, ev.id, notes);
     const after = await notes.list();
     expect(after).toHaveLength(1);
-    expect(after[0]?.id).toBe("n-1");
+    expect(after[0]).toEqual(note);
     expect(after[0]?.body).toBe("hello");
     expect(after[0]?.anchors).toEqual(["worktree:/tmp/wt-a"]);
     expect(after[0]?.tags).toEqual(["bug"]);
@@ -926,6 +913,7 @@ describe("create_note / remove_note → undo → redo round-trips", () => {
 
     const note = await notes.create({
       id: "n-keep",
+      secret: true,
       body: "**important**",
       anchors: ["worktree:/tmp/wt-a", "commit:abc123"],
       tags: ["followup", "xr"],
@@ -946,7 +934,7 @@ describe("create_note / remove_note → undo → redo round-trips", () => {
 
     await undoAction(ws, events, ev.id, notes);
     const restored = await notes.get(note.id);
-    expect(restored).not.toBeNull();
+    expect(restored).toEqual(note);
     expect(restored?.body).toBe("**important**");
     expect(restored?.anchors).toEqual(["worktree:/tmp/wt-a", "commit:abc123"]);
     expect(restored?.tags).toEqual(["followup", "xr"]);

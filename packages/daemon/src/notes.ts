@@ -419,6 +419,7 @@ export interface ListFilter {
 
 export class NotesStore {
   private lastBackupRaw = new Map<string, string>();
+  private listing?: Promise<Note[]>;
 
   private constructor(public readonly workspacePath: string) {}
 
@@ -530,26 +531,52 @@ export class NotesStore {
     }
   }
 
-  async list(filter: ListFilter = {}): Promise<Note[]> {
+  async list({ anchorPrefix }: ListFilter = {}): Promise<Note[]> {
+    // Share only requests made together, before yielding to the event loop.
+    // Even an external file edit during a scan must reach the next caller.
+    const shared = this.listing !== undefined;
+    const scan = this.listing ?? this.readAll();
+    if (!shared) {
+      this.listing = scan;
+      queueMicrotask(() => {
+        this.listing = undefined;
+      });
+    }
+    const notes = await scan;
+    const result =
+      anchorPrefix === undefined
+        ? notes
+        : notes.filter((note) =>
+            note.anchors.some((a) => a.startsWith(anchorPrefix)),
+          );
+    // Callers may edit nested anchors, tags or link targets independently.
+    return shared ? structuredClone(result) : result;
+  }
+
+  private async readAll(): Promise<Note[]> {
     let entries: string[];
     try {
       entries = await readdir(this.dir());
     } catch {
       return [];
     }
-    const notes: Note[] = [];
-    for (const name of entries) {
-      if (!name.endsWith(".md")) continue;
-      const id = name.slice(0, -3);
-      if (!isValidId(id)) continue;
-      const note = await this.readCurrentOrBackup(id);
-      if (note === null) continue;
-      if (filter.anchorPrefix !== undefined) {
-        const p = filter.anchorPrefix;
-        if (!note.anchors.some((a) => a.startsWith(p))) continue;
+    // Keep directory order for equal timestamps, regardless of which
+    // read (possibly including backup recovery) completes first.
+    const results = new Array<Note | null>(entries.length);
+    let next = 0;
+    const worker = async () => {
+      while (next < entries.length) {
+        const index = next++;
+        const name = entries[index]!;
+        if (name.endsWith(".md")) {
+          results[index] = await this.get(name.slice(0, -3));
+        }
       }
-      notes.push(note);
-    }
+    };
+    await Promise.all(
+      Array.from({ length: Math.min(entries.length, 8) }, worker),
+    );
+    const notes = results.filter((note): note is Note => note !== null);
     notes.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     return notes;
   }
@@ -559,7 +586,19 @@ export class NotesStore {
     return this.readCurrentOrBackup(id);
   }
 
-  async create(input: CreateInput): Promise<Note> {
+  create(input: CreateInput): Promise<Note> {
+    const now = new Date().toISOString();
+    return this.insert({ ...input, createdAt: now, updatedAt: now });
+  }
+
+  /** Replay the original event snapshot, including visibility and sort order. */
+  restore(note: Note): Promise<Note> {
+    return this.insert(note);
+  }
+
+  private async insert(
+    input: CreateInput & Pick<Note, "createdAt" | "updatedAt">,
+  ): Promise<Note> {
     if (typeof input.body !== "string") {
       throw new Error("body must be a string");
     }
@@ -578,13 +617,12 @@ export class NotesStore {
     if (await this.exists(id)) {
       throw new Error(`note already exists with id: ${id}`);
     }
-    const now = new Date().toISOString();
     const note: Note = {
       id,
       anchors: normalizeStringArray(input.anchors),
       tags: normalizeStringArray(input.tags),
-      createdAt: now,
-      updatedAt: now,
+      createdAt: input.createdAt,
+      updatedAt: input.updatedAt,
       body: input.body,
       ...(input.kind !== undefined ? { kind: input.kind } : {}),
       ...(input.target !== undefined ? { target: input.target } : {}),

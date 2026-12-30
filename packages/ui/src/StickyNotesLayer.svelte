@@ -1,4 +1,6 @@
 <script lang="ts" context="module">
+  import type { NoteSave, NoteShape } from "./notes-counts";
+
   /**
    * Imperative façade for the rest of the app. The "+ note" buttons in
    * App.svelte call `spawnNote({ anchor, originRect })` to ask the
@@ -30,7 +32,7 @@
      *  clicked. */
     originRect: DOMRect;
     /** Which attachment to seed. Defaults to "note". */
-    kind?: "note" | "link" | "emoji";
+    kind?: NoteShape["kind"];
     /** Pre-filled body text. Used by emoji stickers to set the glyph
      *  at creation time so the note auto-commits without an edit phase. */
     body?: string;
@@ -39,19 +41,7 @@
      *  the user wants — the layer skips the picker, stages briefly
      *  at `originRect`, then flies to the pin slot. Empty/absent
      *  means "open the picker so the user can choose". */
-    target?: {
-      type: "url" | "commit" | "session" | "file" | "command";
-      value: string;
-      label?: string;
-      subtitle?: string;
-      meta?: string;
-      agent?: string;
-      provider?: string;
-      repoId?: string;
-      cwd?: string;
-      command?: string;
-      runMode?: "internal" | "external" | "shell";
-    };
+    target?: NoteShape["target"];
   };
 
   let registered: ((args: SpawnArgs) => Promise<void>) | null = null;
@@ -131,17 +121,13 @@
   import { apiUrl } from "./api";
   import ContextFindScope from "./ContextFindScope.svelte";
   import { daemonIdForWorktreePath, daemonIdForRepoId } from "./repo-fanout";
-  import StickyNote, {
-    type NoteShape as NoteShapeBase,
-  } from "./StickyNote.svelte";
-  /** Layer-local extension: carries the in-memory `daemonId` tag (not
-   *  persisted) so every mutation can route to the owning daemon. */
-  type NoteShape = NoteShapeBase & { daemonId?: string };
+  import StickyNote from "./StickyNote.svelte";
   import { notesCountByAnchor, notesAll } from "./notes-counts";
   import {
     anchorRowFor,
     buildAnchorRowMap,
     cachedRowRect,
+    sameNotePositions,
     mutationsAffectStickyNoteLayout,
     shouldMeasureStickyRowMargins,
     shouldMountStickyNote,
@@ -760,11 +746,7 @@
   function notePayloadForInlineAttachment(
     raw: string,
     attachment: InlineAttachment,
-  ): {
-    body: string;
-    kind?: "note" | "link" | "emoji";
-    target?: NoteShape["target"];
-  } {
+  ): Pick<NoteShape, "body" | "kind" | "target"> {
     if (attachment.kind === "emoji") {
       return { body: attachment.body, kind: "emoji" };
     }
@@ -969,7 +951,7 @@
       };
       for (const n of notes)
         next[n.id] = screenPosFor(n, rows, rowRects, bounds);
-      positionsByNoteId = next;
+      if (!sameNotePositions(positionsByNoteId, next)) positionsByNoteId = next;
     }
   }
 
@@ -1094,25 +1076,7 @@
     }
   }
 
-  async function handleSpawn(args: {
-    anchor: string;
-    originRect: DOMRect;
-    kind?: "note" | "link" | "emoji";
-    body?: string;
-    target?: {
-      type: "url" | "commit" | "session" | "file" | "command";
-      value: string;
-      label?: string;
-      subtitle?: string;
-      meta?: string;
-      agent?: string;
-      provider?: string;
-      repoId?: string;
-      cwd?: string;
-      command?: string;
-      runMode?: "internal" | "external" | "shell";
-    };
-  }): Promise<void> {
+  async function handleSpawn(args: SpawnArgs): Promise<void> {
     const kind = args.kind ?? "note";
     const hasTarget = !!args.target;
     const autoCommit = hasTarget || kind === "emoji";
@@ -1968,18 +1932,7 @@
     return Math.max(0, Math.min(max, bestCentre));
   }
 
-  async function handleSave(
-    e: CustomEvent<{
-      id: string;
-      body: string;
-      target?: {
-        type: "url" | "commit" | "session" | "file" | "command";
-        value: string;
-      } | null;
-      kind?: "note" | "link";
-      secret?: boolean;
-    }>,
-  ): Promise<void> {
+  async function handleSave(e: CustomEvent<NoteSave>): Promise<void> {
     if (staging[e.detail.id]) {
       // First commit of a staged note. Optimistically apply the
       // picked target + kind locally so the chip wears the right
@@ -1993,7 +1946,7 @@
             ? {
                 ...n,
                 ...(e.detail.target
-                  ? { target: e.detail.target as NoteShape["target"] }
+                  ? { target: e.detail.target }
                   : {}),
                 ...(e.detail.kind ? { kind: e.detail.kind } : {}),
               }
@@ -2041,12 +1994,13 @@
    *  (/api/events/:id/undo) so the toast and the events-badge undo
    *  use the *same* mechanism — no parallel paths, no chance of the
    *  two views getting out of sync. We don't track the offset here
-   *  because `offsets[id]` stays in localStorage even after the note
+   *  because `offsets[id]` stays in workspace preferences even after the note
    *  is deleted: any undo path (toast, events badge, Ctrl+Z) finds
    *  the entry waiting and restores the note to its old spot. */
   interface Undoable {
     key: number; // stable {#each} key
     eventId: string; // /api/events/<eventId>/undo target
+    daemonId?: string;
     body: string; // for the toast text only
     timeoutId: ReturnType<typeof setTimeout>;
   }
@@ -2112,7 +2066,10 @@
       const timeoutId = setTimeout(() => {
         undoables = undoables.filter((u) => u.key !== key);
       }, UNDO_GRACE_MS);
-      undoables = [...undoables, { key, eventId, body: note.body, timeoutId }];
+      undoables = [
+        ...undoables,
+        { key, eventId, daemonId: note.daemonId, body: note.secret ? "" : note.body, timeoutId },
+      ];
     } catch {}
   }
 
@@ -2123,12 +2080,13 @@
     undoables = undoables.filter((x) => x.key !== key);
     try {
       // The daemon's undo handler recreates the note with the same id;
-      // its offset is already sitting in localStorage from before the
+      // its offset is already in workspace preferences from before the
       // delete, so SSE-triggered refresh will place it back exactly
       // where it was without any client-side hand-off.
-      await fetch(apiUrl(`/api/events/${encodeURIComponent(u.eventId)}/undo`), {
-        method: "POST",
-      });
+      await fetch(
+        apiUrl(`/api/events/${encodeURIComponent(u.eventId)}/undo`, u.daemonId),
+        { method: "POST" },
+      );
     } catch {}
   }
 

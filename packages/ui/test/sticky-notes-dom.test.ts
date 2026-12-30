@@ -28,6 +28,7 @@ import {
   anchorRowFor,
   buildAnchorRowMap,
   cachedRowRect,
+  sameNotePositions,
   mutationsAffectStickyNoteLayout,
   mutationsAllInsideTerminal,
   shouldMeasureStickyRowMargins,
@@ -293,5 +294,18 @@ describe("mutationsAffectStickyNoteLayout", () => {
         },
       ]),
     ).toBe(true);
+  });
+});
+
+describe("sameNotePositions", () => {
+  test("ignores fresh allocations but detects fractional moves, reveal, fold and replacement", () => {
+    const before = { paper: { x: 1, y: 2 }, sticker: null };
+    expect(sameNotePositions(before, { sticker: null, paper: { x: 1, y: 2 } })).toBe(true);
+    expect(sameNotePositions(before, { ...before, paper: { x: 1, y: 2.25 } })).toBe(false);
+    expect(sameNotePositions(before, { ...before, paper: { x: 1.5, y: 2 } })).toBe(false);
+    expect(sameNotePositions(before, { ...before, sticker: before.paper })).toBe(false);
+    expect(sameNotePositions(before, { ...before, paper: null })).toBe(false);
+    expect(sameNotePositions(before, { paper: before.paper })).toBe(false);
+    expect(sameNotePositions(before, { paper: before.paper, other: null })).toBe(false);
   });
 });

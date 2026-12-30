@@ -202,7 +202,7 @@ import {
   pickRepoSinceHours,
   DEFAULT_MAX_AGE_HOURS as REPO_MAX_AGE_HOURS,
 } from "./repo-summary";
-import { NotesStore, type AttachmentKind, type LinkTarget } from "./notes";
+import { NotesStore, type Note, type LinkTarget } from "./notes";
 import {
   stripThinkingArtifacts,
   defaultLoginShell,
@@ -9744,24 +9744,8 @@ const server = Bun.serve<TermWsData, never>({
               const inv = original.inverse as { note: { id: string } };
               await notes.remove(inv.note.id);
             } else if (original.type === "remove_note") {
-              const inv = original.inverse as {
-                note: {
-                  id: string;
-                  body: string;
-                  anchors: string[];
-                  tags: string[];
-                  kind?: AttachmentKind;
-                  target?: import("./notes").LinkTarget;
-                };
-              };
-              await notes.create({
-                id: inv.note.id,
-                body: inv.note.body,
-                anchors: inv.note.anchors,
-                tags: inv.note.tags,
-                kind: inv.note.kind,
-                target: inv.note.target,
-              });
+              const inv = original.inverse as { note: Note };
+              await notes.restore(inv.note);
             } else {
               return json(
                 { error: `no inverse handler for type: ${original.type}` },
@@ -9788,24 +9772,8 @@ const server = Bun.serve<TermWsData, never>({
               const p = original.payload as { id: string; newName: string };
               await workspace.renameRepo(p.id, p.newName);
             } else if (original.type === "create_note") {
-              const inv = original.inverse as {
-                note: {
-                  id: string;
-                  body: string;
-                  anchors: string[];
-                  tags: string[];
-                  kind?: AttachmentKind;
-                  target?: import("./notes").LinkTarget;
-                };
-              };
-              await notes.create({
-                id: inv.note.id,
-                body: inv.note.body,
-                anchors: inv.note.anchors,
-                tags: inv.note.tags,
-                kind: inv.note.kind,
-                target: inv.note.target,
-              });
+              const inv = original.inverse as { note: Note };
+              await notes.restore(inv.note);
             } else if (original.type === "remove_note") {
               const inv = original.inverse as { note: { id: string } };
               await notes.remove(inv.note.id);

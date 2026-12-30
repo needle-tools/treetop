@@ -71,6 +71,20 @@ export function cachedRowRect<T, Rect>(
   return rect;
 }
 
+type NotePositions = Record<string, { x: number; y: number } | null>;
+
+/** A layout observation often leaves every anchor where it was. Keep the
+ * previous snapshot in that case so Svelte skips the keyed list update. */
+export function sameNotePositions(a: NotePositions, b: NotePositions): boolean {
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  return keys.every((id) => {
+    const prev = a[id];
+    const next = b[id];
+    return prev === next || (!!prev && !!next && prev.x === next.x && prev.y === next.y);
+  });
+}
+
 export interface StickyNoteMountState {
   hasPosition: boolean;
   editing: boolean;

@@ -8,6 +8,7 @@
  */
 
 import type { AgentSession } from "./sessionSearch";
+import type { NoteShape } from "./notes-counts";
 import type { TerminalProgramStatus } from "../../daemon/src/terminals/types";
 
 export function terminalProgramStatusLabel(status: TerminalProgramStatus): string {
@@ -289,7 +290,7 @@ export function targetGlyph(type: string | undefined): string {
  *  the row entirely instead of rendering a confusing "(empty)". */
 export function notesListDisplay(n: {
   body: string;
-  kind?: "note" | "link";
+  kind?: NoteShape["kind"];
   target?: {
     type?: string;
     value?: string;

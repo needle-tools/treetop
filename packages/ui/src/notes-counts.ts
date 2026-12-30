@@ -1,18 +1,8 @@
 import { writable } from "svelte/store";
 
-export interface NoteLinkTargetShape {
-  type: "url" | "commit" | "session" | "file" | "command";
-  value: string;
-  label?: string;
-  subtitle?: string;
-  meta?: string;
-  agent?: string;
-  provider?: string;
-  repoId?: string;
-  cwd?: string;
-  command?: string;
-  runMode?: "internal" | "external" | "shell";
-}
+import type { InlineLinkTarget } from "./note-inline-attachments";
+
+export type NoteLinkTargetShape = InlineLinkTarget;
 
 export interface NoteShape {
   id: string;
@@ -23,7 +13,8 @@ export interface NoteShape {
   updatedAt: string;
   /** Discriminator that mirrors the daemon's `AttachmentKind`. Absent on
    *  pre-existing note files; treat `undefined` as `"note"`. */
-  kind?: "note" | "link";
+  kind?: "note" | "link" | "emoji";
+  secret?: boolean;
   /** Only set when `kind === "link"`. Lets list consumers (the per-row
    *  notes popover) render a useful chip-style line for link kinds
    *  whose `body` is empty. */
@@ -33,6 +24,11 @@ export interface NoteShape {
    *  all daemons, so updates/deletes route back to the owning daemon. */
   daemonId?: string;
 }
+
+/** Editor saves omit unchanged metadata. A null target clears a link. */
+export type NoteSave = Pick<NoteShape, "id" | "body" | "kind" | "secret"> & {
+  target?: NoteLinkTargetShape | null;
+};
 
 /** Count of notes pinned to each anchor string (e.g.
  *  `worktree:/abs/path`). Maintained by `StickyNotesLayer.svelte`

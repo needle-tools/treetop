@@ -147,6 +147,62 @@ describe("NotesStore", () => {
     expect(all.map((n) => n.id)).toEqual([b.id, a.id]);
   });
 
+  test("simultaneous lists share bounded reads and preserve tied creation order", async () => {
+    const path = await tempDir();
+    const dir = join(path, "notes");
+    await mkdir(dir);
+    for (let i = 0; i < 24; i++) {
+      const id = `note-${i}`;
+      await writeFile(
+        join(dir, `${id}.md`),
+        serializeNoteFile({
+          id,
+          body: "before",
+          anchors: [`repo:${i % 2}/`],
+          tags: [],
+          createdAt: "2026-01-01",
+          updatedAt: "2026-01-01",
+        }),
+      );
+    }
+    const ids = (await readdir(dir)).map((name) => name.slice(0, -3));
+    const store = await NotesStore.open(path);
+    // Measure outstanding real reads without timing the filesystem.
+    const get = store.get.bind(store);
+    let active = 0;
+    let peak = 0;
+    let reads = 0;
+    store.get = async (id) => {
+      reads++;
+      peak = Math.max(peak, ++active);
+      try {
+        return await get(id);
+      } finally {
+        active--;
+      }
+    };
+    const [all, even] = await Promise.all([
+      store.list(),
+      store.list({ anchorPrefix: "repo:0/" }),
+    ]);
+    expect(all.map((n) => n.id)).toEqual(ids);
+    expect(even.map((n) => n.id)).toEqual(
+      ids.filter((id) => /[02468]$/.test(id)),
+    );
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(8);
+    expect(reads).toBe(ids.length);
+
+    even[0]!.anchors.push("other");
+    expect(all.find((n) => n.id === even[0]!.id)?.anchors).toEqual(["repo:0/"]);
+    const first = all[0]!;
+    await writeFile(
+      join(dir, `${first.id}.md`),
+      serializeNoteFile({ ...first, body: "after" }),
+    );
+    expect((await store.list())[0]?.body).toBe("after");
+  });
+
   test("list with anchorPrefix filters notes by anchor", async () => {
     const store = await NotesStore.open(await tempDir());
     await store.create({ body: "x", anchors: ["repo:foo/a.ts:1"] });
