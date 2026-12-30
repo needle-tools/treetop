@@ -81,6 +81,29 @@ describe("buildSparseArtifactRows", () => {
 
     expect(rows.filter((row) => row.kind === "file")).toHaveLength(1);
     expect(elapsedMs).toBeLessThan(200);
+    const file = rows.find(row => row.kind === "file")!;
+    expect(file.artifacts).toHaveLength(repeated.length);
+    expect(file.artifacts.at(-1)).toBe(repeated.at(-1));
+  });
+
+  test("interleaved aliases retain chronological events on both folder and file rows", () => {
+    const values = ["src", "src/app.ts:2", "/repo/src/app.ts", "/repo/src", "src/app.ts:2"].map(
+      (path, i) => artifact(path, { id: String(i) }),
+    );
+    const rows = buildSparseArtifactRows(values, "/repo");
+    expect(rows.map(row => [row.kind, row.artifacts.map(value => value.id)])).toEqual([
+      ["folder", ["0", "3"]],
+      ["file", ["1", "2", "4"]],
+    ]);
+  });
+
+  test("shared display folders retain events from absolute and worktree paths", () => {
+    const values = ["/repo/src", "/src", "src", "/repo/src/app.ts", "/src/lib.ts"].map(
+      (path, i) => artifact(path, { id: String(i) }),
+    );
+    const rows = buildSparseArtifactRows(values, "/repo");
+    expect(rows.filter(row => row.kind === "folder").flatMap(row => row.artifacts.map(value => value.id)))
+      .toEqual(["0", "1", "2"]);
   });
 
   test("folds single-child folder chains in sparse artifact trees", () => {

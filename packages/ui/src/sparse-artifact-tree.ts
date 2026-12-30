@@ -148,22 +148,7 @@ function upsertChild(
   return node;
 }
 
-function artifactCanonicalPath(
-  artifact: VisualWorkArtifact,
-  worktreePath: string | undefined,
-): string {
-  return canonicalArtifactPath(artifact.path, worktreePath);
-}
-
-function folderArtifactPaths(
-  artifacts: readonly VisualWorkArtifact[],
-  worktreePath: string | undefined,
-): Set<string> {
-  const paths = new Set(
-    artifacts
-      .map((artifact) => artifactCanonicalPath(artifact, worktreePath))
-      .filter(Boolean),
-  );
+function folderArtifactPaths(paths: Set<string>): Set<string> {
   const folders = new Set<string>();
   for (const path of paths) {
     let separator = path.lastIndexOf("/");
@@ -261,18 +246,33 @@ export function buildSparseArtifactRows(
   worktreePath: string | undefined,
 ): SparseArtifactTreeRow[] {
   const root = createNode("root", "", "", "", "folder");
-  const fileArtifacts = values.filter((artifact) => artifact.path);
-  const folderPaths = folderArtifactPaths(fileArtifacts, worktreePath);
+  // Normalize and walk the tree once per distinct spelling. Append events
+  // in input order even when several paths resolve to the same display row.
+  const paths = new Map<string, { canonical: string; row?: MutableTreeNode }>();
+  const canonicalPaths = new Set<string>();
+  for (const { path } of values) {
+    if (!path || paths.has(path)) continue;
+    const canonical = canonicalArtifactPath(path, worktreePath) || path;
+    paths.set(path, { canonical });
+    canonicalPaths.add(canonical);
+  }
 
-  for (const artifact of fileArtifacts) {
-    const clean = normalizeArtifactPath(artifact.path);
-    const canonical = canonicalArtifactPath(clean, worktreePath);
-    const displayPath = displayPathForArtifact(canonical || clean, worktreePath);
+  const folderPaths = folderArtifactPaths(canonicalPaths);
+  for (const artifact of values) {
+    if (!artifact.path) continue;
+    const entry = paths.get(artifact.path)!;
+    if (entry.row) {
+      entry.row.artifacts.push(artifact);
+      continue;
+    }
+    const { canonical } = entry;
+    const displayPath = displayPathForArtifact(canonical, worktreePath);
     const displayParts = displayPath.split("/").filter(Boolean);
     const isFolderArtifact = !!canonical && folderPaths.has(canonical);
 
     if (isFolderArtifact) {
       const folderRow = upsertFolderPath(root, displayParts);
+      entry.row = folderRow;
       folderRow.artifacts.push(artifact);
       continue;
     }
@@ -281,7 +281,7 @@ export function buildSparseArtifactRows(
 
     const fileLabel =
       displayParts[displayParts.length - 1] ?? artifactLabel(artifact);
-    const filePath = canonical || clean || artifact.path!;
+    const filePath = canonical;
     const hrefPath = isInsideWorktree(filePath, worktreePath)
       ? displayPath
       : filePath;
@@ -292,6 +292,7 @@ export function buildSparseArtifactRows(
       hrefPath,
       kind: "file",
     });
+    entry.row = fileRow;
     fileRow.artifacts.push(artifact);
   }
 
