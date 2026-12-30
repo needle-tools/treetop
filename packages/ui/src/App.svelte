@@ -13090,6 +13090,7 @@
                                 contextTokensExact={agentMeta?.contextTokensExact}
                                 contextWindow={agentMeta?.contextWindow}
                                 model={agentMeta?.model}
+                                indexedLastUserMessage={agentMeta?.lastUserMessage}
                                 indexedLastMessageIso={agentMeta?.lastMessageTs}
                                 pricingUsage={agentMeta?.pricingUsage}
                                 pricingUsageExact={agentMeta?.pricingUsageExact}

@@ -300,7 +300,7 @@ function lifecycleApiPlugin(): Plugin {
         }
         if (url.pathname.startsWith("/api/")) {
           response.setHeader("Content-Type", "application/json");
-          response.end(JSON.stringify({}));
+          response.end(JSON.stringify(url.pathname === "/api/active-sends" ? [] : {}));
           return;
         }
         next();
@@ -316,7 +316,16 @@ before(async () => {
     configFile: false,
     cacheDir,
     resolve: { alias: { "@treetop/nicifier": resolve(uiRoot, "../nicifier/src/index.ts") } },
-    optimizeDeps: { entries: ["test/browser/session-view-lifecycle.html"] },
+    // The dock and the two session fixtures load different module graphs.
+    // Discovering an extra dependency after the first page opens can
+    // invalidate its Svelte imports with a Vite 504 mid-navigation.
+    optimizeDeps: {
+      entries: ["test/browser/session-view-lifecycle.html"],
+      include: [
+        "@xterm/xterm", "@xterm/addon-fit", "@xterm/addon-web-links", "@xterm/addon-webgl",
+        "acorn", "dompurify", "marked", "mermaid",
+      ],
+    },
     logLevel: "error",
     plugins: [svelte(), lifecycleApiPlugin()],
     server: {
@@ -3488,6 +3497,8 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
 
   test("scrolling through 50 mixed sessions keeps connections and skips passing terminals", async () => {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    const pageErrors: string[] = [];
+    page.on("pageerror", error => pageErrors.push(error.message));
     const connections = new Set<number>();
     const sockets = new Set<WebSocketRoute>();
     const notes = Array.from({ length: 250 }, (_, i) => {
@@ -3571,6 +3582,10 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
         const { requestSessionPollNow } = await import(/* @vite-ignore */path);
         const frame = () => new Promise<number>(resolve => requestAnimationFrame(resolve));
         const start = scrollY, end = el.getBoundingClientRect().top + start;
+        const rows = [...document.querySelectorAll("main > [data-wt-row]")].map((row, i) => ({
+          i, row, center: row.getBoundingClientRect().top + start + 280,
+        }));
+        let sampled = 0, readable = 0;
         const gaps: number[] = [];
         let last = await frame();
         for (let step = 1; step <= 64; step++) {
@@ -3581,8 +3596,20 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
           const next = await frame();
           gaps.push(next - last);
           last = next;
+          const viewportCenter = scrollY + innerHeight / 2;
+          for (const { i, row, center } of rows) {
+            if (i < 2 || i > 20 || Math.abs(center - viewportCenter) > 240) continue;
+            const cells = row.querySelectorAll(".session-col");
+            sampled++;
+            if (cells.length === 2 && Array.from(cells).every((cell, j) => {
+              const prompt = (j ? "Terminal" : "Review") + " project " + i;
+              const preview = cell.querySelector(".session-body-deferred");
+              if (!preview) return !!cell.querySelector(j ? ".xterm" : ".messages .msg");
+              return preview.textContent?.includes(prompt) && preview.clientHeight > 0;
+            })) readable++;
+          }
         }
-        return gaps;
+        return { gaps, sampled, readable };
       });
       const down = await scroll(22);
       const landed = await rows.nth(22).evaluate(el => ({
@@ -3607,11 +3634,11 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
           image.offsetLeft / w, image.offsetTop / h];
       });
       assert.deepEqual(crop, ["async", "clip", 4, 4, -1, -2]);
-      const gaps = [...down, ...up].sort((a, b) => a - b);
+      const gaps = [...down.gaps, ...up.gaps].sort((a, b) => a - b);
       const opened = await rows.evaluateAll(rows =>
         rows.flatMap((row, i) => row.querySelector(".xterm") ? [i] : []),
       );
-      console.info("Mixed scroll", { opened, batches, requested: [...requested], p95: gaps[Math.floor(gaps.length * 0.95)], max: gaps.at(-1) });
+      console.info("Mixed scroll", { sampled: down.sampled + up.sampled, readable: down.readable + up.readable, opened, batches, requested: [...requested], p95: gaps[Math.floor(gaps.length * 0.95)], max: gaps.at(-1) });
       assert(tick > 0);
       assert.equal(await rows.count(), 25);
       assert.equal(await page.locator(".session-col").count(), 50);
@@ -3648,9 +3675,28 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       // A jump that lands must hydrate the Claude transcript immediately.
       await rows.nth(11).evaluate(el => el.scrollIntoView({ block: "start" }));
       await ready(11);
-      await rows.nth(11).getByText("Review project 11", { exact: true }).first().waitFor();
+      await rows.nth(11).locator(".messages").getByText("Review project 11", { exact: true }).first().waitFor();
+      for (const trip of [down, up]) {
+        assert(trip.sampled > 0);
+        assert.equal(trip.readable, trip.sampled, "A passing session displayed an empty body");
+      }
       assert(requested.has(11));
+      // Keep moving through another row at reading speed. Check the
+      // actual transcript before stopping, independently of its preview.
+      const duringMotion = await rows.nth(13).evaluate(async row => {
+        const y = row.getBoundingClientRect().top + scrollY;
+        for (let distance = 1150; distance > 0; distance -= 16) {
+          window.scrollTo(0, y - distance);
+          await new Promise(resolve => requestAnimationFrame(resolve));
+          if (distance < innerHeight - 200 &&
+              row.querySelector(".messages .msg")?.textContent?.includes("Review project 13")) return distance;
+        }
+        return 0;
+      });
+      console.info("Transcript visible with pixels to go", duringMotion);
+      assert(duringMotion > 0, "Transcript only hydrated after the reader stopped");
       assert.deepEqual(passing, [], "Fetched transcripts for rows crossed in a fling");
+      assert.deepEqual(pageErrors, []);
     } finally {
       clearInterval(timer);
       await page.close();

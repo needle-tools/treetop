@@ -82,6 +82,7 @@
     hasCanonicalUserMessageMatchingOptimistic,
     canonicalUserMessageInsertionIndex,
     getVisualTranscriptItemKey,
+    sessionScrollPreview,
     lastUserMessageBurst,
     lastUserMessageWithContext as buildLastUserMessageWithContext,
     createSessionActivityTracker,
@@ -380,6 +381,7 @@
   export let contextWindow: number | undefined = undefined;
   /** Model id so the chip can pick a context-window cap (200k vs 1M). */
   export let model: string | undefined = undefined;
+  export let indexedLastUserMessage: string | undefined = undefined;
   export let indexedLastMessageIso: string | undefined = undefined;
   export let pricingUsage: SessionTokenUsageSegment[] | undefined = undefined;
   export let pricingUsageExact: boolean | undefined = undefined;
@@ -1080,7 +1082,7 @@
         columnNearViewport = true;
         // Live app-server columns hydrate via their own event stream.
         if (unregisterPoll) void requestSessionPollNow({ daemonId });
-      });
+      }, mode === "read");
       return;
     }
     // Initial registration queues one shared refresh after mount.
@@ -6790,10 +6792,15 @@
         onExit={handleTerminalExit}
       />
     {/key}
-  {:else if mode === "terminal"}
-    <div class="session-body-deferred" aria-hidden="true"></div>
-  {:else if mode === "read" && !renderReadBody}
-    <div class="session-body-deferred" aria-hidden="true"></div>
+  {:else if mode === "terminal" || !renderReadBody || (!session && !error && indexedLastUserMessage && shouldPollTranscript)}
+    {@const preview = sessionScrollPreview(visualSessionMessages, indexedLastUserMessage ?? lastUserMessage)}
+    <div class="session-body-deferred" aria-hidden="true">
+      {#if preview.prompt}<p class="preview-prompt" dir="auto">{preview.prompt}</p>{/if}
+      {#if preview.reply}<p dir="auto">{preview.reply}</p>{/if}
+    </div>
+    {#if mode === "read" && renderReadBody && loading && !session}
+      <LoadingOverlay text="loading session…" />
+    {/if}
   {:else if error}
     <p class="error">{error}</p>
   {:else if loading && !session}
@@ -7803,6 +7810,36 @@
     display: flex;
     flex-direction: column;
     transition: border-color 0.2s ease;
+  }
+  .session-body-deferred {
+    display: flex;
+    flex: 1 1 0;
+    min-height: 0;
+    flex-direction: column;
+    justify-content: center;
+    overflow: hidden;
+    gap: 0.75rem;
+    color: var(--text-2);
+    font-size: 0.875rem;
+    line-height: 1.45;
+  }
+  .session-body-deferred p {
+    margin: 0 1rem;
+    overflow: hidden;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-line-clamp: 6;
+    line-clamp: 6;
+    -webkit-box-orient: vertical;
+  }
+  .session-body-deferred .preview-prompt {
+    align-self: flex-end;
+    max-width: 85%;
+    padding: 0.55rem 0.75rem;
+    background: var(--surface-2);
+    border-radius: var(--radius-md);
+    color: var(--text-1);
   }
   /* When the daemon detects this column's PTY is paused on a prompt,
      outline the panel in soft amber + a gentle pulse, and surface a

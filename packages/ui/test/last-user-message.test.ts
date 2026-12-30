@@ -20,6 +20,7 @@ import {
   formatVisualDurationSeconds,
   visualCompactionDetails,
   formatVisualWorkDuration,
+  sessionScrollPreview,
   lastUserMessageBurst,
   lastUserMessageWithContext,
   latestSessionMessageActivityIso,
@@ -446,6 +447,24 @@ describe("latestSessionMessageActivityIso", () => {
   it("uses indexed last-message activity when the loaded tail has no conversation", () => {
     expect(latestSessionMessageActivityIso([], "2026-09-04T12:34:56.000Z"))
       .toBe("2026-09-04T12:34:56.000Z");
+  });
+});
+
+describe("sessionScrollPreview", () => {
+  it("uses indexed text while cold, then the most recent exchange without tool output", () => {
+    expect(sessionScrollPreview([], "Review this")).toEqual({ prompt: "Review this", reply: "" });
+    const text = (role: string, text: string) => ({ role, blocks: [{ type: "text", text }] });
+    const messages = [text("user", "Earlier"), text("assistant", "Done"), text("user", "Next")];
+    expect(sessionScrollPreview(messages, "Earlier")).toEqual({ prompt: "Next", reply: "" });
+    messages.push(text("assistant", "Checking"), text("tool", "internal"));
+    expect(sessionScrollPreview(messages)).toEqual({ prompt: "Next", reply: "Checking" });
+  });
+
+  it("keeps an internal message and a huge transcript out of a passing row", () => {
+    expect(sessionScrollPreview([], "<turn_aborted>")).toEqual({ prompt: "", reply: "" });
+    const preview = sessionScrollPreview([], "a".repeat(90_000));
+    expect(preview.prompt.length).toBeLessThanOrEqual(600);
+    expect(preview.prompt.endsWith("…")).toBe(true);
   });
 });
 

@@ -979,6 +979,30 @@ export function extractUserText(m: Message): string {
   return isInternalUserMessageText(text) ? "" : text;
 }
 
+/** A plain text excerpt for rows moving through the dashboard. Never
+ * project a full turn or render Markdown just to paint a passing row. */
+export function sessionScrollPreview(messages: readonly Message[], indexedPrompt?: string) {
+  function excerpt(raw: string, user: boolean): string {
+    const clipped = raw.length > 600;
+    const prefix = clipped ? raw.slice(0, 599) : raw;
+    if (user && isInternalUserMessageText(prefix)) return "";
+    const text = user ? cleanVisualUserText(prefix) : prefix.trim();
+    return text && clipped ? text + "…" : text;
+  }
+  let reply = "";
+  for (let i = messages.length - 1; i >= Math.max(0, messages.length - 24); i--) {
+    const message = messages[i]!;
+    if (message.role !== "user" && (reply || message.role !== "assistant")) continue;
+    const user = message.role === "user";
+    const raw = message.blocks.find(block => block.type === "text" && block.text)?.text;
+    if (!raw) continue;
+    const text = excerpt(raw, user);
+    if (user && text) return { prompt: text, reply };
+    if (!user) reply = text;
+  }
+  return { prompt: excerpt(indexedPrompt ?? "", true), reply };
+}
+
 export function lastUserMessageBurst(msgs: Message[]): string | undefined {
   if (!msgs || msgs.length === 0) return undefined;
   const collected: string[] = [];

@@ -38,23 +38,26 @@ export function msSinceScroll(): number {
 
 /** Sample only while a new row is about to become visible. Reading
  * scrollY on every scroll can force layout during unrelated updates.
- * At most a third of the 300px viewport lead can pass in one frame,
- * even when a long task makes the apparent velocity look low. */
-export function canRevealDashboardRow(deltaY: number, elapsedMs: number): boolean {
+ * Give transcripts a head start during steady motion. Keep terminal
+ * attachment conservative. Cap both by displacement so a stalled frame
+ * never looks like a slow read of several rows. */
+export function canRevealDashboardRow(deltaY: number, elapsedMs: number, transcript = false): boolean {
   const distance = Math.abs(deltaY);
-  return distance < 100 && distance <= 2 * elapsedMs;
+  return transcript
+    ? distance < 150 && distance <= 4 * elapsedMs
+    : distance < 100 && distance <= 2 * elapsedMs;
 }
 
 /** IntersectionObserver fires after layout. Check again on the next
  * frame, when a pending scroll may have moved past the observed row. */
-export function scheduleDashboardReveal(reveal: () => void): () => void {
+export function scheduleDashboardReveal(reveal: () => void, transcript = false): () => void {
   let y = window.scrollY;
   let time = performance.now();
   let frame = requestAnimationFrame(check);
   function check() {
     const next = window.scrollY;
     const now = performance.now();
-    if (canRevealDashboardRow(next - y, now - time)) {
+    if (canRevealDashboardRow(next - y, now - time, transcript)) {
       reveal();
       return;
     }

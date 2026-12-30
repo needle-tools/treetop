@@ -150,6 +150,15 @@ describe("fast dashboard scrolling", () => {
     expect(canRevealDashboardRow(0, 1)).toBe(true);
   });
 
+  test("visual readers see the full transcript during steady scrolling without opening passing terminals", () => {
+    expect(canRevealDashboardRow(55, 16, true)).toBe(true);
+    expect(canRevealDashboardRow(-120, 45, true)).toBe(true);
+    expect(canRevealDashboardRow(55, 16)).toBe(false);
+    expect(canRevealDashboardRow(120, 45)).toBe(false);
+    expect(canRevealDashboardRow(240, 150, true)).toBe(false);
+    expect(canRevealDashboardRow(-90, 16, true)).toBe(false);
+  });
+
   test("late frames cannot open passing terminals or starve a slow reader", () => {
     // At 240ms per frame even a whole row can fly by at an apparent
     // speed below the threshold. Compare the distance to the viewport lead.
