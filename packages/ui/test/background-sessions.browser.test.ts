@@ -161,6 +161,9 @@ test(
       await page.screenshot({
         path: resolve(root, "../../output/approval-reviewer.png"),
       });
+      const settings = page.getByRole("dialog", { name: "Codex settings" });
+      await settings.getByRole("button", { name: "Cancel", exact: true }).click();
+      await settings.waitFor({ state: "hidden" });
       requests.length = 0;
       await page.evaluate(async () => {
         const module = "/src/background-state.ts";

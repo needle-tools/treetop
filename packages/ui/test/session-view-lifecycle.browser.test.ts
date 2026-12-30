@@ -914,7 +914,7 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
     const prefs: Record<string,string> = {};
     let rejectStop = true;
     try {
-      await page.route("**/api/prefs", async route => {
+      await page.route(url => url.pathname === "/api/prefs", async route => {
         if (route.request().method() === "PATCH") Object.assign(prefs,route.request().postDataJSON());
         await route.fulfill({json:prefs});
       });
