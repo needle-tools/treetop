@@ -18,6 +18,7 @@ test(
   async () => {
     const dir = await mkdtemp(resolve(tmpdir(), "treetop-work-clock-browser-"));
     const store = await WorkTimeStore.open(dir);
+    const start = new Date(2026, 10, 17, 12).getTime();
     const requests: Array<{ status: number; body: string }> = [];
     let captures = 0,
       folderOpens = 0,
@@ -120,7 +121,7 @@ test(
                   : {}),
               }),
               store,
-              Date.now() + 3_600_000,
+              start + 3_600_000,
             );
             const body = await response.text();
             requests.push({ status: response.status, body });
@@ -157,7 +158,10 @@ test(
       });
       const page = await browser.newPage();
       page.setDefaultTimeout(8000);
-      await page.clock.install();
+      // Count only simulated activity. Browser automation and disk writes can
+      // take more than a second under load and must not add billable time.
+      await page.clock.install({ time: start - 60_000 });
+      await page.clock.pauseAt(start);
       const errors: string[] = [];
       page.on("pageerror", (e) => errors.push(e.message));
       const address = server.httpServer!.address();
@@ -192,8 +196,9 @@ test(
       // The one-second display timer may be just before its next tick.
       assert.match(await clock.innerText(), /00:06:0[89]/);
       await page.clock.runFor(62_000);
+      const savedSeconds = () => Math.round(store.summary().reduce((n, r) => n + r.ms, 0) / 1000);
       await until(
-        async () => store.summary().length === 2,
+        async () => store.summary().length === 2 && savedSeconds() >= 370,
         `Project totals were not saved ${JSON.stringify(requests)} ${await clock.getAttribute("title")} ${await page.evaluate(() => ({ focus: document.hasFocus(), hidden: document.hidden })).then(JSON.stringify)}`,
       );
       assert.equal(
@@ -209,12 +214,13 @@ test(
       await page.getByLabel("Project A input", { exact: true }).click();
       await page.keyboard.type("before sleep");
       await page.clock.fastForward(60_000);
+      // The clock controls the browser's save interval, not the server's I/O.
+      // Let the wake-up refresh finish before advancing another full interval.
+      await page.waitForLoadState("networkidle");
       await page.keyboard.type("after sleep");
       await page.clock.runFor(60_000);
-      assert.equal(
-        Math.round(store.summary().reduce((n, r) => n + r.ms, 0) / 1000),
-        430,
-      );
+      await until(async () => savedSeconds() > 370, "Post-sleep activity was not saved");
+      assert.equal(savedSeconds(), 430);
       await page.keyboard.type("switching to another app");
       await page.evaluate(() => window.dispatchEvent(new Event("blur")));
       await page.clock.runFor(360_000);
@@ -309,6 +315,7 @@ test(
       );
       assert.deepEqual(errors, []);
       assert.equal(captures, 0, "timelapse must be off by default");
+      await page.clock.resume();
       console.log("work clock: tracking and default-off recording verified");
       assert.equal(
         sizeReads,
