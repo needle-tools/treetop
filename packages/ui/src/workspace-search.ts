@@ -42,6 +42,27 @@ export interface SearchOptions {
   limit?: number;
 }
 
+export function isCommandPaletteShortcut(
+  event: Pick<
+    KeyboardEvent,
+    | "key"
+    | "code"
+    | "metaKey"
+    | "ctrlKey"
+    | "altKey"
+    | "shiftKey"
+    | "isComposing"
+  >,
+): boolean {
+  return (
+    (event.metaKey || event.ctrlKey) &&
+    !event.altKey &&
+    !event.shiftKey &&
+    !event.isComposing &&
+    (event.code === "KeyK" || event.key.toLowerCase() === "k")
+  );
+}
+
 export function nextSearchKindsSelection(
   activeKinds: SearchKind[] | null,
   kind: SearchKind,

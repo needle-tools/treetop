@@ -6,6 +6,7 @@ import {
   buildReadmeSearchItems,
   buildSessionSearchItems,
   formatSearchRelativeTime,
+  isCommandPaletteShortcut,
   nextSearchKindsSelection,
   parseAgeQuery,
   searchItems,
@@ -407,4 +408,12 @@ describe("workspace fuzzy search", () => {
       text: "supergit",
     });
   });
+});
+
+test("the palette shortcut leaves text composition and modified chords alone", () => {
+  const event = { metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, code: "KeyK", key: "k", isComposing: false };
+  expect(isCommandPaletteShortcut(event)).toBe(true);
+  expect(isCommandPaletteShortcut({ ...event, key: "κ", metaKey: false, ctrlKey: true })).toBe(true);
+  expect(isCommandPaletteShortcut({ ...event, isComposing: true })).toBe(false);
+  expect(isCommandPaletteShortcut({ ...event, shiftKey: true })).toBe(false);
 });

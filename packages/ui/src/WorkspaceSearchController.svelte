@@ -11,6 +11,7 @@
     buildProjectSearchItems,
     buildReadmeSearchItems,
     buildSessionSearchItems,
+    isCommandPaletteShortcut,
     workspaceSearchDaemonIds,
     type ProjectSearchAction,
     type NoteSearchLike,
@@ -253,15 +254,7 @@
   }
 
   function onShortcut(e: KeyboardEvent): void {
-    const mod = e.metaKey || e.ctrlKey;
-    if (
-      !mod ||
-      e.altKey ||
-      e.shiftKey ||
-      (e.code !== "KeyK" && e.key.toLowerCase() !== "k")
-    ) {
-      return;
-    }
+    if (!isCommandPaletteShortcut(e)) return;
     e.preventDefault();
     open(null);
   }
