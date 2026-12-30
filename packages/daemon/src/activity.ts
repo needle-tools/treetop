@@ -270,6 +270,30 @@ export function summarize(agent: AgentKind, entry: unknown): string | null {
   // Codex: best-effort. The format isn't as fixed as Claude's; we look for
   // common shapes (role/content, tool calls).
   if (agent === "codex") {
+    const payload = e.payload as Record<string, unknown> | undefined;
+    if (e.type === "event_msg" && payload) {
+      switch (payload.type) {
+        case "user_message":
+        case "agent_message":
+          return typeof payload.message === "string"
+            ? truncated((payload.type === "user_message" ? "← " : "→ ") + payload.message) : null;
+        case "task_started": return "Round started";
+        case "task_complete": return "Round completed";
+        case "turn_aborted": return "Round interrupted";
+        default: return null;
+      }
+    }
+    if (e.type === "response_item" && payload) {
+      if (payload.type !== "function_call" && payload.type !== "custom_tool_call") return null;
+      const name = typeof payload.name === "string" ? payload.name : "Tool";
+      if (typeof payload.arguments !== "string") return name;
+      try {
+        const input = JSON.parse(payload.arguments);
+        const target = input?.path ?? input?.file_path ?? input?.cmd;
+        return typeof target === "string" ? truncated(`${name}(${shortPath(target)})`) : name;
+      } catch { return name; } // A partially streamed call may only have its name.
+    }
+    if (e.type === "turn_context" || e.type === "session_meta") return null;
     if (typeof e.role === "string" && typeof e.content === "string") {
       const prefix = e.role === "user" ? "← " : "→ ";
       return truncated(prefix + e.content);

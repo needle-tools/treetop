@@ -258,6 +258,16 @@ describe("summarize (claude)", () => {
 });
 
 describe("summarize (codex)", () => {
+  test("live summaries show the operation without streaming tool output or token counts", () => {
+    const event = (type: string, payload: object) => summarize("codex", { type, payload });
+    expect(event("event_msg", { type: "user_message", message: "fix layout" })).toBe("← fix layout");
+    expect(event("event_msg", { type: "token_count" })).toBeNull();
+    expect(event("response_item", { type: "function_call_output", output: "raw" })).toBeNull();
+    expect(event("response_item", { type: "function_call", name: "exec_command",
+      arguments: JSON.stringify({ cmd: "git status" }) })).toBe("exec_command(git status)");
+    expect(event("event_msg", { type: "task_complete" })).toBe("Round completed");
+  });
+
   test("role + content → arrowed line", () => {
     expect(summarize("codex", { role: "user", content: "hi" })).toBe("← hi");
     expect(summarize("codex", { role: "assistant", content: "ok" })).toBe(
