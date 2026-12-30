@@ -1738,15 +1738,15 @@ function normalizeRequestedMessages(minMessages: number | undefined): number {
 
 const transcriptReadCheckpoint = createSharedTimeBudget(8);
 
-/** Return true when the current window needs an earlier user message.
- * Use the same cooperative parsing budget on initial open and catch-up. */
+/** Keep looking across chunks until the first non-system message tells
+ * us whether this window starts in the middle of a turn. */
 async function parseSessionRecords(
   buf: Buffer,
   cursor: number,
   parsed: NormalizedSession,
   context: CodexParseContext,
   checkPrefix: boolean,
-): Promise<boolean> {
+): Promise<"widen" | "undecided" | "keep"> {
   const agent = parsed.agent;
   while (cursor < buf.length) {
     const pause = transcriptReadCheckpoint();
@@ -1766,16 +1766,16 @@ async function parseSessionRecords(
       for (let i = before; i < parsed.messages.length; i++) {
         const role = parsed.messages[i]!.role;
         if (role === "system") continue;
-        if (role !== "user") return true;
+        if (role !== "user") return "widen";
         checkPrefix = false;
         break;
       }
     }
   }
-  return false;
+  return checkPrefix ? "undecided" : "keep";
 }
 
-const APPEND_CHUNK_BYTES = 1024 * 1024;
+const SESSION_CHUNK_BYTES = 1024 * 1024;
 
 /** Read new bytes in bounded pieces. If an earlier poll or chunk ended
  * mid-record, recover its prefix once, when we find the newline. Only
@@ -1785,7 +1785,7 @@ async function appendRecords(
   cached: SessionCacheEntry,
   size: number,
 ): Promise<boolean> {
-  const buf = Buffer.alloc(Math.min(APPEND_CHUNK_BYTES, size - cached.size));
+  const buf = Buffer.alloc(Math.min(SESSION_CHUNK_BYTES, size - cached.size));
   let pending = cached.partialLineBytes;
   let offset = cached.size;
   while (offset < size) {
@@ -2083,6 +2083,44 @@ export async function tailParseSessionFile(
   return tail?.parsed ?? emptySession(agent);
 }
 
+class TruncatedSessionRead extends Error {}
+
+/** Yield complete JSONL records without decoding a split UTF-8 character.
+ * Only the last chunk may end without a newline. Consume each view before
+ * requesting the next one, as the backing buffer is reused. */
+export async function* readSessionRecordChunks(
+  fh: Awaited<ReturnType<typeof open>>,
+  offset: number,
+  length: number,
+  wholeWindow = false,
+): AsyncGenerator<Buffer> {
+  const end = offset + length;
+  let buf = Buffer.alloc(wholeWindow ? length : Math.min(length, SESSION_CHUNK_BYTES));
+  let used = 0;
+  while (offset < end) {
+    if (used === buf.length) {
+      // One record spans the whole buffer. Grow only until it fits.
+      const bigger = Buffer.alloc(Math.min(used * 2, used + end - offset));
+      buf.copy(bigger);
+      buf = bigger;
+    }
+    const { bytesRead } = await fh.read(buf, used, Math.min(buf.length - used, end - offset), offset);
+    if (!bytesRead) throw new TruncatedSessionRead("Session truncated during tail read");
+    offset += bytesRead;
+    used += bytesRead;
+    if (offset === end) {
+      yield buf.subarray(0, used);
+      return;
+    }
+    if (used < buf.length) continue;
+    const complete = buf.lastIndexOf(10) + 1;
+    if (!complete) continue;
+    yield buf.subarray(0, complete);
+    buf.copyWithin(0, complete, used);
+    used -= complete;
+  }
+}
+
 async function readSessionTail(
   agent: AgentKind,
   path: string,
@@ -2103,38 +2141,44 @@ async function readSessionTail(
     const headMeta = await readSessionHeadMeta(fh, st.size, headBytes);
     const readSize = Math.min(tailBytes, st.size);
     const startPos = st.size - readSize;
-    const buf = Buffer.alloc(readSize);
-    await fh.read(buf, 0, readSize, startPos);
-    // Older definitions are useful only when we can check the complete
-    // prefix for redefinitions. Keep the extra read bounded and on demand.
-    if (agent === "codex" && !headMeta.forked && headBytes > 0 && startPos > headBytes &&
-        startPos <= MAX_TOOL_SCRIPT_PREFIX_BYTES && buf.includes('"custom_tool_call"') &&
-        buf.includes("load")) {
-      await primeCodexToolScriptPrefix(fh, startPos, headBytes, context);
-    }
-    const codexSeam = agent === "codex"
-      ? await primeCodexNormalizerBeforeTail(fh, startPos, headBytes, context)
-      : undefined;
-    let cursor = 0;
-    if (startPos > 0 && (agent !== "codex" || codexSeam !== null)) {
-      const firstNewline = buf.indexOf(10);
-      if (firstNewline >= 0 && codexSeam != null) {
-        primeCodexNormalizerWithSeam(codexSeam, buf.subarray(0, firstNewline), context);
-      }
-      cursor = firstNewline < 0 ? buf.length : firstNewline + 1;
-    }
-
+    // Tool script loads can depend on definitions preceding a bounded
+    // tail. Only this narrow case needs to search the entire window
+    // before priming the normalizer.
+    const mayPrimeTools = agent === "codex" && !headMeta.forked && headBytes > 0 &&
+      startPos > headBytes && startPos <= MAX_TOOL_SCRIPT_PREFIX_BYTES;
     const parsed = emptySession(agent);
-    const checkPrefix = allowWidening && startPos > 0 && readSize < MAX_TAIL_BYTES;
-    if (await parseSessionRecords(buf, cursor, parsed, context, checkPrefix)) {
-      return { widen: true as const };
+    let first = true;
+    let checkPrefix = allowWidening && startPos > 0 && readSize < MAX_TAIL_BYTES;
+    let partialLineBytes = 0;
+    for await (const buf of readSessionRecordChunks(fh, startPos, readSize, mayPrimeTools)) {
+      let cursor = 0;
+      if (first && startPos > 0) {
+        if (mayPrimeTools && buf.includes('"custom_tool_call"') && buf.includes("load")) {
+          await primeCodexToolScriptPrefix(fh, startPos, headBytes, context);
+        }
+        const seam = agent === "codex"
+          ? await primeCodexNormalizerBeforeTail(fh, startPos, headBytes, context)
+          : undefined;
+        if (seam !== null) {
+          const newline = buf.indexOf(10);
+          if (newline >= 0 && seam !== undefined) {
+            primeCodexNormalizerWithSeam(seam, buf.subarray(0, newline), context);
+          }
+          cursor = newline < 0 ? buf.length : newline + 1;
+        }
+      }
+      first = false;
+      const decision = await parseSessionRecords(buf, cursor, parsed, context, checkPrefix);
+      if (decision === "widen") return { widen: true as const };
+      checkPrefix = decision === "undecided";
+      partialLineBytes = incompleteTailBytes(buf);
     }
     // Overlay head meta — the head wins for identity fields. The tail
     // keeps the messages (those are the recent ones the UI wants).
     if (headMeta.cwd) parsed.cwd = headMeta.cwd;
     if (headMeta.sessionId) parsed.sessionId = headMeta.sessionId;
     if (headMeta.startedAt) parsed.startedAt = headMeta.startedAt;
-    return { parsed, st, partialLineBytes: incompleteTailBytes(buf) };
+    return { parsed, st, partialLineBytes };
   } finally {
     await fh.close();
   }
@@ -2146,9 +2190,20 @@ async function tailParseSessionFileForCache(
   maxMessages: number,
 ) {
   let tailBytes = TAIL_BYTES;
+  let retried = false;
   while (true) {
     const context: CodexParseContext = { sourcePath: path };
-    const tail = await readSessionTail(agent, path, tailBytes, HEAD_META_BYTES, context, true);
+    let tail;
+    try {
+      tail = await readSessionTail(agent, path, tailBytes, HEAD_META_BYTES, context, true);
+    } catch (error) {
+      // A log rotated between yields. Discard its parser state along
+      // with the partial window and take one fresh snapshot.
+      if (!(error instanceof TruncatedSessionRead) || retried) throw error;
+      retried = true;
+      tailBytes = TAIL_BYTES;
+      continue;
+    }
     if (!tail) return;
     if (!tail.widen && (tailBytes >= tail.st.size || tailBytes >= MAX_TAIL_BYTES ||
         !tailNeedsMoreHistory(tail.parsed, maxMessages))) {
@@ -2358,6 +2413,7 @@ export type BatchSessionResult =
       etag: string;
       body: string;
       messageHashes: string[];
+      pendingCompactionIndex?: number;
     }
   | {
       source: string;
@@ -2370,6 +2426,7 @@ export type BatchSessionResult =
         messages: NormalizedMessage[];
       };
       messageHashes: string[];
+      pendingCompactionIndex?: number;
     }
   | { source: string; status: 304; etag: string }
   | { source: string; status: 403 };
@@ -2390,12 +2447,25 @@ function hashMessage(message: NormalizedMessage): string {
     .update(JSON.stringify(message))
     .digest("base64url")
     .slice(0, 16);
-  retainedHashes.set(message, hash);
+  // Codex fills in a compaction marker when a later usage snapshot
+  // arrives. Only cache that marker once its token counts are final.
+  const compaction = message.blocks[0]?.compaction;
+  if (!compaction || compaction.afterTokens !== undefined) retainedHashes.set(message, hash);
   return hash;
 }
 
-function messageHashes(messages: readonly NormalizedMessage[]): string[] {
-  return messages.map(hashMessage);
+function sessionCursorData(session: NormalizedSession) {
+  // The next usage snapshot can still edit the last compaction marker,
+  // even when it's no longer among the client's recent cursor samples.
+  let pendingCompactionIndex: number | undefined;
+  const messageHashes = session.messages.map((message, index) => {
+    const details = message.blocks[0]?.compaction;
+    if (session.agent === "codex" && details && details.afterTokens === undefined) {
+      pendingCompactionIndex = index;
+    }
+    return hashMessage(message);
+  });
+  return { messageHashes, pendingCompactionIndex };
 }
 
 function sessionMeta(
@@ -2416,7 +2486,6 @@ function patchFromCursor(
     oldEnd: number;
     messages: NormalizedMessage[];
   };
-  messageHashes: string[];
 } | null {
   if (!cursor || cursor.length === 0 || session.messages.length === 0) {
     return null;
@@ -2442,6 +2511,11 @@ function patchFromCursor(
     for (const newIndex of [...matchingNewIndexes].reverse()) {
       const oldStart = sample.index - newIndex;
       if (oldStart < 0) continue;
+      // A matching last message can sit after a changed compaction
+      // marker. Reuse only a prefix supported by all overlapping samples.
+      if (candidates.some(({ index, hash }) =>
+        index >= oldStart && index < sample.index && hashes[index - oldStart] !== hash
+      )) continue;
       return {
         session: sessionMeta(session),
         patch: {
@@ -2449,7 +2523,6 @@ function patchFromCursor(
           oldEnd: sample.index + 1,
           messages: session.messages.slice(newIndex + 1),
         },
-        messageHashes: hashes,
       };
     }
   }
@@ -2517,14 +2590,14 @@ export async function getSessionsBatchResults(
         if (etag && etag === full && cacheAlreadySatisfiesRequest) {
           return { source, status: 304, etag: full };
         }
-        const hashes = messageHashes(session.messages);
+        const cursor = sessionCursorData(session);
         // Identical messages in a replacement are not a continuation.
         const identityEnd = full.indexOf(":") + 1;
         if (etag && identityEnd && etag.startsWith(full.slice(0, identityEnd))) {
-          const patch = patchFromCursor(session, hashes, messageCursor);
-          if (patch) return { source, status: 206, etag: full, ...patch };
+          const patch = patchFromCursor(session, cursor.messageHashes, messageCursor);
+          if (patch) return { source, status: 206, etag: full, ...patch, ...cursor };
         }
-        return { source, status: 200, etag: full, body: data.body, messageHashes: hashes };
+        return { source, status: 200, etag: full, body: data.body, ...cursor };
       },
     ),
   );

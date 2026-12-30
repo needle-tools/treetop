@@ -1,9 +1,11 @@
 import { test, expect, describe, beforeEach } from "bun:test";
 import { visualToolIconNameForPreview, visualToolPreviewText } from "@treetop/nicifier";
 import { createHash } from "node:crypto";
+import { writeFileSync } from "node:fs";
 import { getSessionAgentUsage } from "../src/session-usage";
 import {
   mkdir,
+  open,
   mkdtemp,
   writeFile,
   appendFile,
@@ -24,6 +26,7 @@ import {
   getSessionsBatchResults,
   sessionCacheStats,
   tailParseSessionFile,
+  readSessionRecordChunks,
   clearParseCache,
   getSessionFileStats,
   readSessionInlineMedia,
@@ -3050,6 +3053,56 @@ describe("getSessionResponseJson cache", () => {
     expect(parsed.messages.at(-1)?.blocks[0]?.text).toBe("tool-119");
   });
 
+  test("restarts a cold read if the log shrinks between records", async () => {
+    const source = join(await mkdtemp(join(tmpdir(), "session-shrink-")), "test.jsonl");
+    const line = (text: string) => claudeLine(text, "2026-05-12T01:00:00Z");
+    const old = line("old");
+    await writeFile(source, old + "\n" + line("x".repeat(2_000_000)) + "\n");
+    const parse = JSON.parse;
+    let rewritten = false;
+    JSON.parse = (text: string, reviver?: Parameters<typeof JSON.parse>[1]) => {
+      if (!rewritten && text === old) {
+        rewritten = true;
+        writeFileSync(source, line("new") + "\n");
+      }
+      return parse(text, reviver);
+    };
+    try {
+      const session = JSON.parse(await getSessionResponseJson("claude", source));
+      expect(session.messages.map((m: NormalizedMessage) => m.blocks[0]?.text)).toEqual(["new"]);
+    } finally {
+      JSON.parse = parse;
+    }
+  });
+
+  test("cold reads can stop early and keep oversized records and partial UTF-8 bytes intact", async () => {
+    const source = join(await mkdtemp(join(tmpdir(), "session-window-")), "test.jsonl");
+    const line = (text: string) => claudeLine(text, "2026-05-12T01:00:00Z");
+    const prefix = "skipped\n";
+    const first = line("first") + "\n";
+    const second = line("🌳".repeat(600_000)) + "\n";
+    const last = Buffer.from(line("last 🌳"));
+    const end = last.indexOf("🌳") + 1;
+    const window = Buffer.concat([Buffer.from(first + second), last.subarray(0, end)]);
+    await writeFile(source, Buffer.concat([Buffer.from(prefix), window, last.subarray(end)]));
+    const fh = await open(source, "r");
+    try {
+      const chunks: Buffer[] = [];
+      for await (const chunk of readSessionRecordChunks(fh, prefix.length, window.length)) {
+        chunks.push(Buffer.from(chunk));
+      }
+      expect(chunks[0]?.toString()).toBe(first);
+      expect(chunks.length).toBeGreaterThan(1);
+      expect(chunks.slice(0, -1).every(chunk => chunk.at(-1) === 10)).toBe(true);
+      expect(Buffer.concat(chunks).equals(window)).toBe(true);
+    } finally {
+      await fh.close();
+    }
+    const result = await tailParseSessionFile("claude", source);
+    expect(result.messages).toHaveLength(3);
+    expect(result.messages[2]?.blocks[0]?.text).toBe("last 🌳");
+  });
+
   test("widens a too-small tail instead of returning orphan tool rows", async () => {
     const dir = await mkdtemp(join(tmpdir(), "supergit-session-cache-"));
     const path = join(dir, "session.jsonl");
@@ -3381,6 +3434,46 @@ describe("getSessionsBatchResults", () => {
     expect(full.messageHashes.slice(0, -1)).toEqual(first.messageHashes.slice(1));
     expect(sessionCacheStats().perEntry.find(e => e.path === source)?.jsonBytes).toBe(Buffer.byteLength(full.body));
   });
+
+  for (const intervening of [false, true]) {
+    test(`a delayed Codex usage snapshot updates the compacted marker${intervening ? " before an unchanged message" : ""}`, async () => {
+      const source = join(await mkdtemp(join(tmpdir(), "session-compact-")), "test.jsonl");
+      const agent = () => "codex" as const;
+      const snapshot = (input: number, total: number) => JSON.stringify({
+        type: "event_msg",
+        payload: { type: "token_count", info: {
+          last_token_usage: { input_tokens: input, output_tokens: 0, total_tokens: total },
+          total_token_usage: { input_tokens: 600, output_tokens: 0, total_tokens: 600 },
+        } },
+      });
+      const lines = [
+        JSON.stringify({ role: "user", content: "Check progress" }),
+        snapshot(600, 600),
+        JSON.stringify({ type: "compacted" }),
+      ];
+      if (intervening) lines.push(JSON.stringify({ role: "assistant", content: "Resuming" }));
+      await writeFile(source, lines.join("\n") + "\n");
+      const [first] = await getSessionsBatchResults([{ source }], agent, noTitle);
+      if (first?.status !== 200) throw new Error("Missing session");
+      const old = JSON.parse(first.body).messages;
+      const marker = old.findIndex((m: NormalizedMessage) => m.blocks[0]?.compaction);
+      expect(old[marker].blocks[0].compaction).toEqual({ beforeTokens: 600 });
+
+      await appendFile(source, snapshot(0, 40) + "\n");
+      const [next] = await getSessionsBatchResults([{
+        source, etag: first.etag,
+        messageCursor: first.messageHashes.map((hash, index) => ({ index, hash })),
+      }], agent, noTitle);
+      if (next?.status !== 206) throw new Error("Expected a patch after the retained prompt");
+      const messages = old.slice(next.patch.oldStart, next.patch.oldEnd).concat(next.patch.messages);
+      expect(messages[marker].blocks[0].compaction).toEqual({ beforeTokens: 600, afterTokens: 40 });
+      clearParseCache();
+      const [fresh] = await getSessionsBatchResults([{ source }], agent, noTitle);
+      if (fresh?.status !== 200) throw new Error("Missing fresh session");
+      expect(next.messageHashes).toEqual(fresh.messageHashes);
+      expect(JSON.parse(JSON.stringify(messages))).toEqual(JSON.parse(fresh.body).messages);
+    });
+  }
 
   test("stale etag with message hashes returns a tail patch after append", async () => {
     const dir = await mkdtemp(join(tmpdir(), "supergit-batch-"));

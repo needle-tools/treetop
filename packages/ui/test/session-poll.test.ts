@@ -25,7 +25,7 @@ function jsonResponse(
   });
 }
 
-function makeFetch(handler: (url: string, init?: RequestInit) => Response) {
+function makeFetch(handler: (url: string, init?: RequestInit) => Response | Promise<Response>) {
   const calls: {
     url: string;
     method: string;
@@ -948,4 +948,56 @@ test("keeps cursor indexes aligned with retained history after the daemon tail s
  await poller.tick(); await poller.tick(); await poller.tick();
  expect(cursors[2]).toEqual([{index: 2, hash: "c"}, {index: 1, hash: "b"}, {index: 0, hash: "a"}]);
  expect(JSON.parse(bodies[2]).messages).toEqual(["a", "b", "c", "latest user message"]);
+});
+
+test("a delayed compaction snapshot updates a marker older than the last twelve messages", async () => {
+  const { getSessionsBatchResults, parseCodexJsonl } = await import("../../daemon/src/sessions");
+  const { mkdtemp, writeFile, appendFile, readFile, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = await mkdtemp(join(tmpdir(), "poll-compact-"));
+  const source = join(dir, "test.jsonl");
+  const snapshot = (input: number, total: number) => ({
+    type: "event_msg",
+    payload: { type: "token_count", info: {
+      last_token_usage: { input_tokens: input, output_tokens: 0, total_tokens: total },
+      total_token_usage: { input_tokens: 600, output_tokens: 0, total_tokens: 600 },
+    } },
+  });
+  const statuses: number[] = [];
+  const { fn } = makeFetch(async (url, init) => {
+    if (!url.includes("/api/sessions/batch")) return jsonResponse([]);
+    const { sources } = JSON.parse(String(init?.body));
+    const results = await getSessionsBatchResults(sources, () => "codex", () => undefined);
+    statuses.push(results[0]!.status);
+    return jsonResponse({ results });
+  });
+  try {
+    await writeFile(source, [
+      { role: "user", content: "Check progress" }, snapshot(600, 600), { type: "compacted" },
+    ].map(record => JSON.stringify(record)).join("\n") + "\n");
+    const poller = createSessionPoller({ fetchImpl: fn, isIdle: () => false });
+    let body = "";
+    const register = () => poller.register({
+      source, getSessionId: () => undefined, onInflight: noop, onSession: value => { body = value; },
+    });
+    const unregister = register();
+    await poller.tick();
+    await appendFile(source, Array.from({ length: 20 }, (_, i) =>
+      JSON.stringify({ role: "assistant", content: "Progress " + i }) + "\n").join(""));
+    await poller.tick();
+    expect(JSON.parse(body).messages.at(-1).blocks[0].text).toBe("Progress 19");
+    unregister();
+    register();
+    await appendFile(source, JSON.stringify(snapshot(0, 40)) + "\n");
+    await poller.tick();
+    const messages: import("../../daemon/src/sessions").NormalizedMessage[] = JSON.parse(body).messages;
+    const marker = messages.find(message => message.blocks[0]?.compaction);
+    expect(marker?.blocks[0]?.compaction).toEqual({ beforeTokens: 600, afterTokens: 40 });
+    const fresh = parseCodexJsonl(await readFile(source, "utf8"));
+    expect(messages).toEqual(JSON.parse(JSON.stringify(fresh.messages)));
+    expect(statuses).toEqual([200, 206, 206]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

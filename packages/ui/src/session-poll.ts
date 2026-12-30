@@ -125,6 +125,7 @@ type BatchResult =
       etag: string;
       body: string;
       messageHashes?: string[];
+      pendingCompactionIndex?: number;
     }
   | {
       source: string;
@@ -137,6 +138,7 @@ type BatchResult =
         messages: unknown[];
       };
       messageHashes: string[];
+      pendingCompactionIndex?: number;
     }
   | { source: string; status: 304; etag: string }
   | { source: string; status: 403 };
@@ -150,6 +152,7 @@ interface RegState {
   lastBody?: string;
   /** Hashes supplied by the daemon for the currently cached message array. */
   messageHashes?: string[];
+  pendingCompactionIndex?: number;
   /** JSON of the last active-sends slice dispatched, for change detection. */
   lastInflightKey?: string;
 }
@@ -158,6 +161,7 @@ interface CachedSessionBody {
   etag: string | null;
   body: string;
   messageHashes?: string[];
+  pendingCompactionIndex?: number;
 }
 
 export interface SessionPollerDeps {
@@ -208,11 +212,12 @@ export function createSessionPoller(deps: SessionPollerDeps): SessionPoller {
     body: string,
     etag: string | null,
     messageHashes?: string[],
+    pendingCompactionIndex?: number,
   ): void {
     const prev = sessionCache.get(key);
     if (prev) sessionCacheChars -= prev.body.length;
     sessionCache.delete(key);
-    sessionCache.set(key, { body, etag, messageHashes });
+    sessionCache.set(key, { body, etag, messageHashes, pendingCompactionIndex });
     sessionCacheChars += body.length;
     while (
       sessionCacheChars > MAX_SESSION_CACHE_CHARS &&
@@ -244,6 +249,7 @@ export function createSessionPoller(deps: SessionPollerDeps): SessionPoller {
       etag: cached?.etag ?? undefined,
       lastBody: cached?.body,
       messageHashes: cached?.messageHashes,
+      pendingCompactionIndex: cached?.pendingCompactionIndex,
     };
     group.add(state);
     if (cached) {
@@ -264,6 +270,15 @@ export function createSessionPoller(deps: SessionPollerDeps): SessionPoller {
     for (let index = hashes.length - 1; index >= start; index--) {
       const hash = hashes[index];
       if (hash) out.push({ index, hash });
+    }
+    // Include the mutable marker and its predecessor so the daemon
+    // can replace it without resending the earlier history.
+    const marker = g.pendingCompactionIndex;
+    if (marker !== undefined) {
+      for (const index of [marker, marker - 1]) {
+        const hash = hashes[index];
+        if (hash && index < start) out.push({ index, hash });
+      }
     }
     return out;
   }
@@ -322,11 +337,13 @@ export function createSessionPoller(deps: SessionPollerDeps): SessionPoller {
             if (result.status === 200) {
               g.etag = result.etag;
               g.messageHashes = result.messageHashes;
+              g.pendingCompactionIndex = result.pendingCompactionIndex;
               rememberSessionBody(
                 sessionCacheKey(daemonId, result.source),
                 result.body,
                 result.etag,
-                result.messageHashes,
+                g.messageHashes,
+                g.pendingCompactionIndex,
               );
               if (result.body !== g.lastBody) {
                 g.lastBody = result.body;
@@ -339,6 +356,9 @@ export function createSessionPoller(deps: SessionPollerDeps): SessionPoller {
               g.messageHashes = (g.messageHashes ?? [])
                 .slice(0, result.patch.oldStart)
                 .concat(result.messageHashes);
+              g.pendingCompactionIndex = result.pendingCompactionIndex === undefined
+                ? undefined
+                : result.patch.oldStart + result.pendingCompactionIndex;
               const cacheKey = sessionCacheKey(daemonId, result.source);
               if (g.reg.onSessionPatch) {
                 g.lastBody = undefined;
@@ -358,7 +378,8 @@ export function createSessionPoller(deps: SessionPollerDeps): SessionPoller {
                     cacheKey,
                     patchedBody,
                     result.etag,
-                    result.messageHashes,
+                    g.messageHashes,
+                    g.pendingCompactionIndex,
                   );
                   g.reg.onSession(patchedBody, result.etag);
                 } else {
