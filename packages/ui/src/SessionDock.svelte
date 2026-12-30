@@ -358,13 +358,8 @@
     return now - e.finishedAt < PULSE_MAX_MS;
   }
 
-  /** Suppress the hover/focus label-reveal for a short window right
-   *  after a click. Without this, the focused button keeps
-   *  :focus-within active (and the cursor is still over the dock),
-   *  so labels stay expanded while the page scroll-and-flashes to
-   *  the picked column — distracting. Long enough to outlast the
-   *  smooth scroll animation, short enough that re-entering the
-   *  dock immediately shows labels again. */
+  /** While scrolling to a picked column, suppress incidental row changes
+   *  under the pointer. A fresh entry or keyboard focus cancels this. */
   let collapseAfterClick = false;
   let collapseTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -601,6 +596,13 @@
    *  so the two side asides don't fight for the same slot. */
   let hoveredRepoId: string | null = null;
 
+  function positionPreview(trigger: HTMLElement) {
+    // Viewport rects account for the scroller's current position, including
+    // any movement during the initial preview delay.
+    const rect = trigger.getBoundingClientRect();
+    hoveredTop = rect.top + rect.height / 2 - (dockEl?.getBoundingClientRect().top ?? 0);
+  }
+
   function onArrowEnter(ev: Event, repoId: string) {
     cancelDismiss();
     cancelShowPreview();
@@ -608,12 +610,7 @@
     stopPreviewPoll();
     showLabels = true;
     const trigger = ev.currentTarget as HTMLElement | null;
-    if (trigger) {
-      const tRect = trigger.getBoundingClientRect();
-      const dockRect = dockEl?.getBoundingClientRect();
-      const dockTop = dockRect ? dockRect.top : 0;
-      hoveredTop = tRect.top + tRect.height / 2 - dockTop;
-    }
+    if (trigger && dockRepoWorktrees[repoId]?.length) positionPreview(trigger);
     hoveredRepoId = repoId;
     // Prime the per-worktree summary cache so the panel fills in
     // commit / file lists. No-op when the host didn't wire the
@@ -629,39 +626,33 @@
     cancelShowPreview();
     hoveredRepoId = null;
     const btn = ev.currentTarget as HTMLElement | null;
-    if (btn) {
-      // Compute hoveredTop in dock-local coords from viewport rects
-      // rather than `btn.offsetTop`. The button now lives inside
-      // `.dock-scroller` (whose offsetParent semantics + scroll
-      // position would skew offsetTop), and viewport rects are
-      // immune to either. The preview aside is positioned relative
-      // to `.session-dock`, so we subtract the dock's viewport top.
-      const btnRect = btn.getBoundingClientRect();
-      const dockRect = dockEl?.getBoundingClientRect();
-      const dockTop = dockRect ? dockRect.top : 0;
-      hoveredTop = btnRect.top + btnRect.height / 2 - dockTop;
-    }
     showLabels = true;
+    function showPreview() {
+      showPreviewTimer = null;
+      if (!btn?.isConnected) return;
+      if (entry.transcriptSource) positionPreview(btn);
+      hoveredEntry = entry;
+      void loadPreview(entry.transcriptSource);
+      startPreviewPoll(entry.transcriptSource);
+    }
     // First-open is delayed so a quick brush across rows doesn't
     // pop a preview (and fire /api/session) for each one. But once
     // a preview is already on screen, switching to a different row
     // is instant — the user is clearly hovering with intent.
     if (hoveredEntry) {
-      hoveredEntry = entry;
-      void loadPreview(entry.transcriptSource);
-      startPreviewPoll(entry.transcriptSource);
+      showPreview();
     } else {
-      showPreviewTimer = setTimeout(() => {
-        hoveredEntry = entry;
-        void loadPreview(entry.transcriptSource);
-        startPreviewPoll(entry.transcriptSource);
-        showPreviewTimer = null;
-      }, SHOW_PREVIEW_DELAY_MS);
+      showPreviewTimer = setTimeout(showPreview, SHOW_PREVIEW_DELAY_MS);
     }
   }
 
   function onDockEnter() {
     cancelDismiss();
+    if (collapseTimer) {
+      clearTimeout(collapseTimer);
+      collapseTimer = null;
+      collapseAfterClick = false;
+    }
     showLabels = true;
   }
 
@@ -818,8 +809,7 @@
     bind:this={dockEl}
     class="session-dock"
     style:--dock-shift="{toggleShift}px"
-    class:collapsed={collapseAfterClick}
-    class:show-labels={showLabels}
+    class:show-labels={showLabels && !collapseAfterClick}
     class:dock-arrow-animation-active={dockArrowAnimationActive}
     role="toolbar"
     aria-label="Open sessions"
@@ -841,7 +831,7 @@
   >
     <div
       class="dock-backdrop"
-      class:visible={showLabels}
+      class:visible={showLabels && !collapseAfterClick}
       aria-hidden="true"
     ></div>
 
@@ -1406,23 +1396,13 @@
     display: flex;
     flex-direction: column;
     align-items: stretch;
-    border-radius: var(--radius-md, 8px);
-    background: transparent;
-    border: 1px solid transparent;
     pointer-events: none;
-    transition:
-      background-color 160ms ease,
-      border-color 160ms ease,
-      /* Glide when the shift changes (toggling inactive dots empties
-         or refills the bottom stack) — a hard jump under the cursor
-         reads as the strip teleporting. */
-      transform 200ms ease;
+    /* Glide when toggling inactive dots changes the centre anchor. */
+    transition: transform 200ms ease;
   }
   @media (prefers-reduced-motion: reduce) {
     .session-dock {
-      transition:
-        background-color 160ms ease,
-        border-color 160ms ease;
+      transition: none;
     }
   }
   /* Single scrollable column with top dots + toggle + bottom dots.
@@ -1441,6 +1421,23 @@
     pointer-events: auto;
     position: relative;
     z-index: 1;
+  }
+  /* Lay out the labels once at their readable width. Clip both painting
+     and hit testing to the padded dot column at rest. The preview lives
+     outside the scroller and stays anchored to the expanded edge. */
+  .session-dock:not(.show-labels) .dock-scroll {
+    clip-path: inset(0 calc(100% - 26px - 0.5rem - 2 * var(--dock-pad-x)) 0 0);
+  }
+  /* Show titles on the first frame. Reveal the trailing columns together
+     without interpolating widths or animating each row separately. */
+  @media (prefers-reduced-motion: no-preference) {
+    .session-dock.show-labels .dock-scroll {
+      animation: dock-reveal 75ms ease-out;
+    }
+  }
+  @keyframes dock-reveal {
+    from { clip-path: inset(0 min(20%, 8rem) 0 0); }
+    to { clip-path: inset(0); }
   }
   @supports not selector(::-webkit-scrollbar) {
     .dock-scroll {
@@ -1474,45 +1471,26 @@
       transparent
     );
   }
-  /* The scroller stretches to the labels and caps at the viewport.
-     Follow its box throughout expansion, even while rows scroll past. */
+  /* Keep the divider fixed at the outside of the scrollbar. */
   .dock-backdrop {
     position: absolute;
-    inset-block: calc(var(--dock-pad-y) - 4px);
-    left: -6px;
-    right: calc(var(--dock-pad-x) - 4px);
-    display: none;
+    inset: 0;
+    visibility: hidden;
     background: var(--surface-0, #23261d);
-    border-radius: 12px;
-    border: 1px solid var(--surface-0, #23261d);
+    border-right: 1px solid rgb(0 0 0 / 65%);
+    box-shadow: inset -1px 0 rgb(255 255 255 / 14%);
     pointer-events: none;
     z-index: 0;
-    transition: opacity 160ms ease;
-    opacity: 0;
   }
   .dock-backdrop.visible {
-    display: block;
-    opacity: 1;
+    visibility: visible;
     /* Bridge gaps between dots without stealing clicks from the scroller. */
     pointer-events: auto;
   }
-  /* While a click is being acted on (smooth-scroll to the picked
-     session), suppress the label reveal even if hover/focus is still
-     active. The flag clears on a short timer, so the labels come
-     back the next time the user intentionally hovers the dock. */
-  .session-dock.collapsed .dock-label {
-    max-width: 0;
-    opacity: 0;
-    pointer-events: none;
-  }
-
   .dock-dot {
     --agent-color: var(--text-2);
     position: relative;
-    /* No fixed width any more — the button grows to fit dot + label
-       on hover. Generous padding on every side enlarges the click /
-       hover hit zone well past the 10px visible dot so the user
-       doesn't have to pixel-hunt to trigger labels or pick a row. */
+    /* Extend the hover target beyond the 10px visible dot. */
     padding: 3px 8px;
     border: 0;
     background: transparent;
@@ -1596,18 +1574,13 @@
     gap: 0;
     align-self: flex-start;
     flex: 0 0 auto;
-    width: 26px;
+    width: 52px;
     padding: 0;
     margin: 0.18rem 0;
     border-radius: 999px;
     border: 1px solid var(--surface-0, #23261d);
     background: var(--surface-0, #23261d);
     overflow: hidden;
-    transition: width 160ms ease;
-  }
-  .session-dock.show-labels .dock-tools,
-  .dock-tools:focus-within {
-    width: 52px;
   }
   :global(.dock-tools .search-icon-button) {
     width: 26px;
@@ -1888,12 +1861,6 @@
   .dock-dot.dot-exited .dock-label-title {
     color: var(--text-muted, #9a9aa0);
   }
-  /* Inline session-name label. Hidden in resting state (no width, no
-     opacity) so the dock is a thin vertical strip of dots. On
-     `.session-dock:hover` (anywhere over the dock) every label fades
-     in beside its dot. Background + padding on the label only — so
-     the dock itself stays chrome-free per request, and labels still
-     read against busy content behind the page. */
   .dock-label {
     /* Inline-flex so children (repo / title / time) align on a
        single baseline and the time segment can push to the right
@@ -1906,7 +1873,7 @@
     gap: 0.3em;
     overflow: hidden;
     white-space: nowrap;
-    max-width: 0;
+    flex: 1 1 auto;
     opacity: 0;
     padding: 3px 0;
     box-sizing: border-box;
@@ -1915,16 +1882,8 @@
     color: var(--text-1, #e8e8e8);
     background: transparent;
     pointer-events: none;
-    transition:
-      max-width 180ms ease,
-      opacity 140ms ease;
   }
   .session-dock.show-labels .dock-label {
-    /* Take the full width of the dock row (the parent button is
-       `width: 100%` via align-items: stretch on the dock); no
-       max-width cap so long titles can stretch out. */
-    max-width: 100%;
-    flex: 1 1 auto;
     opacity: 1;
     /* Clicks on the visible label should also fire the dot's
        on:click — the label is a child of the same <button>, so once

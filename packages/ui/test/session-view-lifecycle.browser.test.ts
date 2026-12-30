@@ -3981,7 +3981,7 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
   test("the dock backdrop covers expanded labels without measuring every row", async () => {
     const page = await browser.newPage({ viewport: { width: 900, height: 440 }, reducedMotion: "no-preference" });
     try {
-      await page.goto(`${origin}/test/browser/session-view-lifecycle.html?dock-probe`);
+      await page.goto(`${origin}/test/browser/session-view-lifecycle.html?dock-probe&dense`);
       const dock = page.locator(".dock-scroll");
       const row = dock.locator(".agent-shell").first();
       await row.waitFor();
@@ -3989,8 +3989,37 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       const backdrop = page.locator(".dock-backdrop");
       assert.equal(await backdrop.isVisible(), false);
       await dock.locator("[data-dock-row-offscreen]").first().waitFor({ state: "attached" });
-      const collapsed = await dock.evaluate(el => {
-        let reads = 0, visible = 0, clipped = 0;
+      const dot = await row.locator(".dock-dot-inner").boundingBox();
+      assert(dot);
+      const point = { x: dot.x + dot.width / 2, y: dot.y + dot.height / 2 };
+      const passesThrough = () => page.evaluate(({ x, y }) =>
+        !document.elementFromPoint(x + 65, y)?.closest(".session-dock"), point);
+      assert(await passesThrough(), "Collapsed labels covered the dashboard");
+      const spinners = await dock.locator(".agent-codex .dock-dot-spinner").evaluateAll(nodes =>
+        nodes.slice(0, 3).map(node => getComputedStyle(node).animationName !== "none"));
+      assert.deepEqual(spinners, [true, true, false], "Only working and terminal-active dots should spin");
+      await dock.evaluate(el => {
+        let reads = 0, reveals = 0, labelTransitions = 0;
+        const widths = new Set([el.clientWidth]);
+        const times: Array<{ readable: number; settled: number }> = [];
+        const label = el.querySelector<HTMLElement>(".agent-shell .dock-label")!;
+        new ResizeObserver(() => widths.add(el.clientWidth)).observe(el);
+        el.addEventListener("pointerenter", () => {
+          const start = performance.now();
+          let readable: number | undefined;
+          function sample() {
+            const title = label.querySelector(".dock-label-title")!;
+            const rect = title.getBoundingClientRect();
+            if (getComputedStyle(label).opacity === "1" && rect.width &&
+                title.contains(document.elementFromPoint(rect.right - 1, rect.top + rect.height / 2))) {
+              readable ??= Math.round(performance.now() - start);
+            }
+            if (readable !== undefined && !el.getAnimations().some(a => a.playState === "running")) {
+              times.push({ readable, settled: Math.round(performance.now() - start) });
+            } else requestAnimationFrame(sample);
+          }
+          requestAnimationFrame(sample);
+        });
         for (const dot of el.querySelectorAll(".dock-dot")) {
           const measure = dot.getBoundingClientRect.bind(dot);
           dot.getBoundingClientRect = () => {
@@ -3998,38 +4027,102 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
             return measure();
           };
         }
-        el.addEventListener("transitionrun", ev => {
-          if (!(ev.target instanceof Element) || !ev.target.matches(".dock-label")) return;
-          if (ev.target.closest("[data-dock-row-offscreen]")) clipped++;
-          else visible++;
+        el.addEventListener("animationstart", ev => {
+          if (ev.target === el) reveals++;
         });
-        Object.defineProperty(el, "dockStats", { get: () => ({ reads, visible, clipped }) });
-        return el.clientWidth;
+        el.addEventListener("transitionrun", ev => {
+          if (ev.target instanceof Element && ev.target.matches(".dock-label")) labelTransitions++;
+        });
+        Object.defineProperty(el, "dockStats", { get: () => ({ reads, reveals, labelTransitions, widths: [...widths], times }) });
       });
-      const started = Date.now();
-      await row.hover();
-      await waitForCondition(() => label.evaluate(el =>
-        getComputedStyle(el).opacity === "1" && el.clientWidth > 0,
-      ), "Dock label did not open");
-      const elapsed = Date.now() - started;
-      const { reads, visible, clipped } = await dock.evaluate(el => Reflect.get(el, "dockStats"));
+      for (let i = 0; i < 4; i++) {
+        await page.mouse.move(point.x, point.y);
+        await page.waitForFunction(count =>
+          Reflect.get(document.querySelector(".dock-scroll")!, "dockStats").times.length === count,
+          i + 1);
+        if (i < 3) {
+          await page.mouse.move(890, 400);
+          await backdrop.waitFor({ state: "hidden" });
+          assert(await passesThrough(), "Invisible rows intercepted a click after closing");
+        }
+      }
+      const { reads, reveals, labelTransitions, widths, times } = await dock.evaluate(el => Reflect.get(el, "dockStats"));
       const surface = await backdrop.boundingBox();
       const box = await label.boundingBox();
       assert(surface && box);
-      console.info("Dock expansion", { reads, visible, clipped, elapsed, height: surface.height });
+      console.info("Dock expansion", JSON.stringify({ reads, reveals, labelTransitions, times, widths, height: surface.height }));
       assert(surface.height <= 450, "Backdrop should fit the viewport even in a long dock");
       assert(surface.x + surface.width >= box.x + box.width);
       assert(await label.evaluate(el => {
         const rect = el.getBoundingClientRect();
         return el.contains(document.elementFromPoint(rect.right - 2, rect.top + rect.height / 2));
       }), "Expanded label should accept clicks");
-      assert(reads < 10, "Expanding the dock read the entire list");
-      assert(visible > 0, "Visible labels lost their reveal animation");
-      assert.equal(clipped, 0, "Clipped labels started transitions");
+      assert.equal(reads, 0, "Opening labels measured a row with no preview");
+      assert.equal(reveals, 4, "Expected one reveal per opening");
+      assert.equal(labelTransitions, 0, "Opening the dock started a transition per row");
       await page.mouse.move(890, 400);
       await backdrop.waitFor({ state: "hidden" });
-      await waitForCondition(() => dock.evaluate((el, width) => el.clientWidth === width, collapsed),
-        "Collapsed dock kept covering the dashboard");
+      assert(await passesThrough(), "Collapsed dock kept covering the dashboard");
+      assert.equal(widths.length, 1, "Hover changed the size of the whole scrollport");
+      await row.focus();
+      await backdrop.waitFor({ state: "visible" });
+      await waitForCondition(() => label.evaluate(el => getComputedStyle(el).opacity === "1"),
+        "Keyboard focus did not reveal the label");
+      await label.click();
+      await backdrop.waitFor({ state: "hidden" });
+      assert(await passesThrough(), "Picking a session left an invisible layer over the dashboard");
+    } finally { await page.close(); }
+  }, 30000);
+
+  test("dock preview measures the settled row and follows focus without a second reveal", async () => {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 800 }, reducedMotion: "reduce" });
+    try {
+      await page.route("**/api/**", route => {
+        const url = new URL(route.request().url());
+        const text = url.searchParams.get("source");
+        return route.fulfill({ json: url.pathname === "/api/session"
+          ? { messages: [{ role: "assistant", blocks: [{ type: "text", text }] }] }
+          : {} });
+      });
+      await page.goto(`${origin}/test/browser/session-view-lifecycle.html?dock-probe&dense`);
+      const dock = page.locator(".dock-scroll");
+      const rows = dock.locator(".agent-codex");
+      const target = rows.nth(8);
+      await target.waitFor();
+      const measured = await target.evaluate((button: HTMLElement) => {
+        const scroller = button.closest(".dock-scroll")!;
+        const rect = button.getBoundingClientRect.bind(button);
+        let reads = 0;
+        button.getBoundingClientRect = () => { reads++; return rect(); };
+        button.focus();
+        scroller.scrollTop = 90;
+        return { reads, animations: scroller.getAnimations().length, center: rect().top + rect().height / 2 };
+      });
+      assert.equal(measured.reads, 0, "Focusing a row forced layout before the preview was due");
+      assert.equal(measured.animations, 0, "Reduced motion still animated the reveal");
+      const preview = page.locator(".dock-preview");
+      await preview.getByText("/project/session-13.jsonl").waitFor();
+      await waitForCondition(() => preview.evaluate((el, center) => {
+        const r = el.getBoundingClientRect();
+        return Math.abs(r.top + r.height / 2 - center) < 2;
+      }, measured.center), "Preview did not follow the scrolled row");
+      await rows.nth(9).focus();
+      await preview.getByText("/project/session-14.jsonl").waitFor();
+      await page.keyboard.press("Enter");
+      await preview.waitFor({ state: "detached" });
+      await page.locator(".dock-backdrop").waitFor({ state: "hidden" });
+      const reopened = await target.evaluate(async (button: HTMLElement) => {
+        button.focus();
+        await new Promise(requestAnimationFrame);
+        button.click();
+        await Promise.resolve();
+        const label = button.querySelector(".dock-label")!;
+        const closed = getComputedStyle(label).opacity === "0";
+        button.focus();
+        await new Promise(requestAnimationFrame);
+        return { closed, reopened: getComputedStyle(label).opacity === "1" };
+      });
+      assert.deepEqual(reopened, { closed: true, reopened: true }, "A new focus must not wait for the pick cooldown");
     } finally { await page.close(); }
   }, 30000);
 
