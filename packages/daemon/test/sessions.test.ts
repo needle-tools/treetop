@@ -7,12 +7,14 @@ import {
   mkdtemp,
   writeFile,
   appendFile,
+  rename,
   utimes,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  type NormalizedMessage,
   parseClaudeJsonl,
   parseCodexJsonl,
   splitInjectedTags,
@@ -2760,6 +2762,91 @@ describe("getSessionResponseJson cache", () => {
     expect(result.messages[0]?.blocks[0]?.text).toBe("boundary row");
   });
 
+  for (const agent of ["claude", "codex"] as const) {
+    for (const cold of [true, false]) {
+      test(`${agent} completes a record split inside a UTF-8 character on a ${cold ? "cold" : "warm"} read`, async () => {
+        const path = join(await mkdtemp(join(tmpdir(), "session-split-")), "test.jsonl");
+        const line = (text: string) => agent === "claude"
+          ? claudeLine(text, "2026-05-12T01:00:00Z")
+          : JSON.stringify({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text }] } });
+        const record = Buffer.from(line("Check 🌳 now") + "\n");
+        const cut = record.indexOf("🌳") + 2;
+        await writeFile(path, line("first") + "\n");
+        if (!cold) await getSessionResponseJson(agent, path);
+        await appendFile(path, record.subarray(0, cut));
+        const first = JSON.parse(await getSessionResponseJson(agent, path));
+        expect(first.messages).toHaveLength(1);
+        await appendFile(path, record.subarray(cut, cut + 1));
+        expect(JSON.parse(await getSessionResponseJson(agent, path))).toEqual(first);
+        await appendFile(path, record.subarray(cut + 1));
+        const result = JSON.parse(await getSessionResponseJson(agent, path));
+        expect(result.messages.map((m: NormalizedMessage) => m.blocks[0]?.text)).toEqual(["first", "Check 🌳 now"]);
+      });
+    }
+  }
+
+  test("a complete last record without a newline is available on first load and appears once after append", async () => {
+    const path = join(await mkdtemp(join(tmpdir(), "session-eof-")), "test.jsonl");
+    await writeFile(path, claudeLine("first", "2026-05-12T01:00:00Z"));
+    expect(JSON.parse(await getSessionResponseJson("claude", path)).messages).toHaveLength(1);
+    await appendFile(path, "\n" + claudeLine("second", "2026-05-12T01:00:01Z") + "\n");
+    expect(JSON.parse(await getSessionResponseJson("claude", path)).messages).toHaveLength(2);
+  });
+
+  test("a larger replacement at the same path does not inherit the previous conversation", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "session-replace-"));
+    const path = join(dir, "test.jsonl");
+    await writeFile(path, claudeLine("old", "2026-05-12T01:00:00Z") + "\n");
+    await getSessionResponseJson("claude", path);
+    await writeFile(path + ".next", claudeLine("new conversation", "2026-05-12T01:00:01Z") + "\n");
+    await rename(path + ".next", path);
+    const { messages } = JSON.parse(await getSessionResponseJson("claude", path));
+    expect(messages.map((m: NormalizedMessage) => m.blocks[0]?.text)).toEqual(["new conversation"]);
+  });
+
+  test("a large background append lets other requests run before the last record", async () => {
+    const path = join(await mkdtemp(join(tmpdir(), "session-catchup-")), "test.jsonl");
+    const ts = "2026-05-12T01:00:00Z";
+    await writeFile(path, claudeLine("before", ts) + "\n");
+    await getSessionResponseJson("claude", path);
+    const first = claudeLine("start catch-up", ts);
+    const last = claudeLine("caught up 🌳", ts);
+    const large = JSON.stringify({
+      padding: "🌳".repeat(600_000),
+      type: "user", message: { role: "user", content: "spanning chunks" }, timestamp: ts,
+    });
+    await appendFile(path, [first, large, last, ""].join("\n"));
+
+    const parse = JSON.parse;
+    const events: string[] = [];
+    JSON.parse = (line: string, reviver?: Parameters<typeof JSON.parse>[1]) => {
+      if (line === first) setImmediate(() => events.push("other work"));
+      if (line === last) events.push("last record");
+      return parse(line, reviver);
+    };
+    let body: string;
+    try {
+      body = await getSessionResponseJson("claude", path);
+    } finally {
+      JSON.parse = parse;
+    }
+    expect(events).toEqual(["other work", "last record"]);
+    clearParseCache();
+    expect(body).toBe(await getSessionResponseJson("claude", path));
+    expect(JSON.parse(body).messages.map((m: NormalizedMessage) => m.blocks[0]?.text))
+      .toEqual(["before", "start catch-up", "spanning chunks", "caught up 🌳"]);
+  });
+
+  test("overlapping refreshes apply an append only once", async () => {
+    const path = join(await mkdtemp(join(tmpdir(), "session-race-")), "test.jsonl");
+    await writeFile(path, claudeLine("first", "2026-05-12T01:00:00Z") + "\n");
+    await getSessionResponseJson("claude", path);
+    await appendFile(path, claudeLine("second", "2026-05-12T01:00:01Z") + "\n");
+    const bodies = await Promise.all(Array.from({ length: 12 }, () => getSessionResponseJson("claude", path)));
+    expect(bodies.map(body => JSON.parse(body).messages.length)).toEqual(Array(12).fill(2));
+    expect(JSON.parse(await getSessionResponseJson("claude", path)).messages).toHaveLength(2);
+  });
+
   test("defers a partial last line until its trailing newline arrives", async () => {
     const dir = await mkdtemp(join(tmpdir(), "supergit-session-cache-"));
     const path = join(dir, "session.jsonl");
@@ -2831,8 +2918,8 @@ describe("getSessionResponseJson cache", () => {
       () => "claude",
       () => undefined,
     );
-    expect(first.status).toBe(200);
-    if (first.status !== 200) throw new Error("expected first full response");
+    expect(first?.status).toBe(200);
+    if (first?.status !== 200) throw new Error("expected first full response");
     const firstParsed = JSON.parse(first.body);
     expect(firstParsed.messages).toHaveLength(100);
     expect(firstParsed.messages[0]?.blocks[0]?.text).toBe("msg-200");
@@ -2842,8 +2929,8 @@ describe("getSessionResponseJson cache", () => {
       () => "claude",
       () => undefined,
     );
-    expect(widened.status).toBe(200);
-    if (widened.status !== 200) throw new Error("expected widened body");
+    expect(widened?.status).toBe(200);
+    if (widened?.status !== 200) throw new Error("expected widened body");
     const widenedParsed = JSON.parse(widened.body);
     expect(widenedParsed.messages).toHaveLength(250);
     expect(widenedParsed.messages[0]?.blocks[0]?.text).toBe("msg-50");
@@ -2990,7 +3077,23 @@ describe("getSessionResponseJson cache", () => {
     }
     await writeFile(path, lines.join("\n") + "\n");
 
-    const parsed = JSON.parse(await getSessionResponseJson("claude", path));
+    // The first window starts in the middle of a tool sequence. Once
+    // we know it needs widening, leave the rest for the wider read.
+    const parse = JSON.parse;
+    const finalLine = lines.at(-1)!;
+    let parses = 0;
+    JSON.parse = (line: string, reviver?: Parameters<typeof JSON.parse>[1]) => {
+      if (line === finalLine) parses++;
+      return parse(line, reviver);
+    };
+    let body: string;
+    try {
+      body = await getSessionResponseJson("claude", path);
+    } finally {
+      JSON.parse = parse;
+    }
+    const parsed = JSON.parse(body);
+    expect(parses).toBe(1);
     expect(parsed.messages[0]?.role).toBe("user");
     expect(parsed.messages[0]?.blocks[0]?.text).toBe("first visible user");
     expect(
@@ -3106,6 +3209,28 @@ describe("getSessionsBatchResults", () => {
   const agentClaude = () => "claude" as const;
   const noTitle = () => undefined;
 
+  test("a large batch bounds cold reads without queuing a cached transcript behind them", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "session-batch-cold-"));
+    const items = Array.from({ length: 50 }, (_, i) => ({ source: join(dir, i + ".jsonl") }));
+    await Promise.all(items.map(({ source }, i) =>
+      writeFile(source, claudeLine("prompt " + i, "2026-05-12T01:00:00Z") + "\n"),
+    ));
+    const warm = items.at(-1)!.source;
+    await getSessionResponseJson("claude", warm);
+    let started = 0, peak = 0, completedAtWarm = -1;
+    const results = await getSessionsBatchResults(items, agentClaude, source => {
+      // The title lookup starts a read. A new cache entry marks completion.
+      const completed = sessionCacheStats().entries - 1;
+      if (source === warm) completedAtWarm = completed;
+      else peak = Math.max(peak, ++started - completed);
+      return undefined;
+    });
+    expect(peak).toBeLessThanOrEqual(4);
+    expect(completedAtWarm).toBe(0);
+    expect(results.map(r => r.status === 200 && JSON.parse(r.body).messages[0].blocks[0].text))
+      .toEqual(items.map((_, i) => "prompt " + i));
+  });
+
   test("first request (no etag) returns 200 with body + etag per source", async () => {
     const dir = await mkdtemp(join(tmpdir(), "supergit-batch-"));
     const a = join(dir, "a.jsonl");
@@ -3141,16 +3266,35 @@ describe("getSessionsBatchResults", () => {
       agentClaude,
       noTitle,
     );
-    expect(first.status).toBe(200);
-    const etag = (first as { etag: string }).etag;
+    expect(first?.status).toBe(200);
+    if (first?.status !== 200) throw new Error("Missing first response");
+    const { etag } = first;
 
     const [second] = await getSessionsBatchResults(
       [{ source: a, etag }],
       agentClaude,
       noTitle,
     );
-    expect(second.status).toBe(304);
+    expect(second?.status).toBe(304);
     expect((second as { body?: string }).body).toBeUndefined();
+  });
+
+  test("a replacement with the same size and timestamp invalidates a batch cursor", async () => {
+    const source = join(await mkdtemp(join(tmpdir(), "session-replace-")), "test.jsonl");
+    const timestamp = new Date("2026-03-01T10:00:00Z");
+    const common = "\n" + claudeLine("continue", timestamp.toISOString()) + "\n";
+    await writeFile(source, claudeLine("old", timestamp.toISOString()) + common);
+    await utimes(source, timestamp, timestamp);
+    const [first] = await getSessionsBatchResults([{ source }], agentClaude, noTitle);
+    if (first?.status !== 200) throw new Error("Missing first response");
+    await writeFile(source + ".next", claudeLine("new", timestamp.toISOString()) + common);
+    await utimes(source + ".next", timestamp, timestamp);
+    await rename(source + ".next", source);
+    const [next] = await getSessionsBatchResults([{
+      source, etag: first.etag, messageCursor: [{ index: 1, hash: first.messageHashes[1]! }],
+    }], agentClaude, noTitle);
+    expect(next?.status).toBe(200);
+    if (next?.status === 200) expect(JSON.parse(next.body).messages[0].blocks[0].text).toBe("new");
   });
 
   test("cached no-etag request returns hashes without reparsing the response body", async () => {
@@ -3163,7 +3307,7 @@ describe("getSessionsBatchResults", () => {
       agentClaude,
       noTitle,
     );
-    expect(first.status).toBe(200);
+    expect(first?.status).toBe(200);
 
     const parse = JSON.parse;
     let parseCalls = 0;
@@ -3171,7 +3315,7 @@ describe("getSessionsBatchResults", () => {
       parseCalls += 1;
       return parse(text);
     }) as typeof JSON.parse;
-    let second: Awaited<ReturnType<typeof getSessionsBatchResults>>[number];
+    let second: Awaited<ReturnType<typeof getSessionsBatchResults>>[number] | undefined;
     try {
       [second] = await getSessionsBatchResults(
         [{ source: a }],
@@ -3182,8 +3326,8 @@ describe("getSessionsBatchResults", () => {
       JSON.parse = parse;
     }
 
-    expect(second!.status).toBe(200);
-    expect(second!.status === 200 && second!.messageHashes).toHaveLength(1);
+    expect(second?.status).toBe(200);
+    expect(second?.status === 200 && second.messageHashes).toHaveLength(1);
     expect(parseCalls).toBe(0);
   });
 
@@ -3197,7 +3341,8 @@ describe("getSessionsBatchResults", () => {
       agentClaude,
       noTitle,
     );
-    const etag = (first as { etag: string }).etag;
+    if (first?.status !== 200) throw new Error("Missing first response");
+    const { etag } = first;
 
     await appendFile(a, claudeLine("second", "2026-05-12T01:00:01Z") + "\n");
     const [second] = await getSessionsBatchResults(
@@ -3205,9 +3350,36 @@ describe("getSessionsBatchResults", () => {
       agentClaude,
       noTitle,
     );
-    expect(second.status).toBe(200);
-    const parsed = JSON.parse((second as { body: string }).body);
+    expect(second?.status).toBe(200);
+    if (second?.status !== 200) throw new Error("Missing updated response");
+    const parsed = JSON.parse(second.body);
     expect(parsed.messages).toHaveLength(2);
+  });
+
+  test("a patch does not serialize the entire retained history, and later full reads stay equivalent", async () => {
+    const source = join(await mkdtemp(join(tmpdir(), "session-patch-")), "test.jsonl");
+    const line = (i: number) => claudeLine("message " + i, "2026-05-12T01:00:00Z");
+    await writeFile(source, Array.from({ length: 100 }, (_, i) => line(i)).join("\n") + "\n");
+    const [first] = await getSessionsBatchResults([{ source }], agentClaude, noTitle);
+    if (first?.status !== 200) throw new Error("Missing session");
+    await appendFile(source, line(100) + "\n");
+    const [patch] = await getSessionsBatchResults([{
+      source, etag: first.etag, messageCursor: [{ index: 99, hash: first.messageHashes[99]! }],
+    }], agentClaude, () => "New title");
+    if (patch?.status !== 206) throw new Error("Missing patch");
+    expect(patch.patch.oldStart).toBe(1);
+    expect(patch.patch.messages).toHaveLength(1);
+    expect(patch.session.manualTitle).toBe("New title");
+    expect(sessionCacheStats().perEntry.find(e => e.path === source)?.jsonBytes).toBe(0);
+    const [full] = await getSessionsBatchResults([{ source }], agentClaude, noTitle);
+    if (full?.status !== 200) throw new Error("Missing full response");
+    const session = JSON.parse(full.body);
+    expect(session.manualTitle).toBeUndefined();
+    expect(session.messages[0].blocks[0].text).toBe("message 1");
+    expect(session.messages.at(-1).blocks[0].text).toBe("message 100");
+    expect(full.messageHashes).toEqual(patch.messageHashes);
+    expect(full.messageHashes.slice(0, -1)).toEqual(first.messageHashes.slice(1));
+    expect(sessionCacheStats().perEntry.find(e => e.path === source)?.jsonBytes).toBe(Buffer.byteLength(full.body));
   });
 
   test("stale etag with message hashes returns a tail patch after append", async () => {
@@ -3220,8 +3392,8 @@ describe("getSessionsBatchResults", () => {
       agentClaude,
       noTitle,
     );
-    expect(first.status).toBe(200);
-    if (first.status !== 200) throw new Error("expected first full response");
+    expect(first?.status).toBe(200);
+    if (first?.status !== 200) throw new Error("expected first full response");
     const firstParsed = JSON.parse(first.body);
 
     await appendFile(a, claudeLine("second", "2026-05-12T01:00:01Z") + "\n");
@@ -3240,8 +3412,8 @@ describe("getSessionsBatchResults", () => {
       noTitle,
     );
 
-    expect(second.status).toBe(206);
-    if (second.status !== 206) throw new Error("expected patch response");
+    expect(second?.status).toBe(206);
+    if (second?.status !== 206) throw new Error("expected patch response");
     expect(second.patch.oldStart).toBe(0);
     expect(second.patch.oldEnd).toBe(1);
     expect(second.patch.messages).toHaveLength(1);

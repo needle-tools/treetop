@@ -15,6 +15,9 @@
 
 import { test, expect, describe } from "bun:test";
 import { readFileSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { clearParseCache, readSessionIfChanged, sessionCacheStats } from "../src/sessions";
 import { join, resolve } from "node:path";
 
 const SERVER_TS = readFileSync(
@@ -147,42 +150,40 @@ describe("PTY grace timer (GRACE_MS)", () => {
 // ---------------------------------------------------------------------------
 // 12. /api/session stat()-based ETag short-circuit
 // ---------------------------------------------------------------------------
-describe("/api/session stat()-based ETag short-circuit", () => {
-  test("stat() is called on the source path to produce a cheap ETag", () => {
-    // The quickEtag combines mtimeMs + size from a single stat() call.
-    expect(SERVER_TS).toContain("mtimeMs");
-    expect(SERVER_TS).toContain("st.size");
-    expect(SERVER_TS).toContain("quickEtag");
+describe("/api/session conditional reads", () => {
+  test("an unchanged file skips both the title lookup and the parser even after eviction", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "conditional-read-"));
+    const source = join(dir, "test.jsonl");
+    try {
+      await writeFile(source, JSON.stringify({ type: "user", message: { role: "user", content: "Hi" } }) + "\n");
+      let titles = 0;
+      const title = async () => { titles++; return "Review"; };
+      const first = await readSessionIfChanged("claude", source, null, title);
+      expect(first.status).toBe(200);
+      clearParseCache();
+      const quiet = await readSessionIfChanged("claude", source, first.etag, title);
+      expect(quiet).toEqual({ status: 304, etag: first.etag });
+      expect(titles).toBe(1);
+      expect(sessionCacheStats().entries).toBe(0);
+    } finally { await rm(dir, { recursive: true, force: true }); }
   });
 
-  test("304 is returned before getSessionResponseJson CALL when ETag matches", () => {
-    // Pin that the fast-path 304 return appears before the actual invocation
-    // of getSessionResponseJson (not the import/definition at the top).
-    // quickEtag is constructed on the same line as the stat()-derived ETag;
-    // the actual getSessionResponseJson call that does the heavier work must
-    // come after.
-    const quickEtagLine = lineOf(/const quickEtag\s*=/);
-    // Find the first invocation (not the import at line ~54).
-    const lines = SERVER_TS.split("\n");
-    let getSessionCallLine = -1;
-    for (let i = 0; i < lines.length; i++) {
-      if (
-        /await getSessionResponseJson\(/.test(lines[i]!) ||
-        /= await getSessionResponseJson/.test(lines[i]!)
-      ) {
-        getSessionCallLine = i + 1;
-        break;
+  test("growth invalidates the client validator and returns the new transcript and title", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "conditional-read-"));
+    const source = join(dir, "test.jsonl");
+    try {
+      await writeFile(source, "");
+      const first = await readSessionIfChanged("claude", source, null, async () => undefined);
+      await writeFile(source, JSON.stringify({ type: "user", message: { role: "user", content: "Review this" } }) + "\n");
+      const next = await readSessionIfChanged("claude", source, first.etag, async () => "Review");
+      expect(next.etag).not.toBe(first.etag);
+      expect(next.status).toBe(200);
+      if (next.status === 200) {
+        const session = JSON.parse(next.body);
+        expect(session.manualTitle).toBe("Review");
+        expect(session.messages[0].blocks[0].text).toBe("Review this");
       }
-    }
-    expect(quickEtagLine, "quickEtag declaration not found").toBeGreaterThan(0);
-    expect(
-      getSessionCallLine,
-      "getSessionResponseJson invocation not found",
-    ).toBeGreaterThan(0);
-    expect(
-      quickEtagLine,
-      "stat()-based ETag must be built before the heavier getSessionResponseJson call",
-    ).toBeLessThan(getSessionCallLine);
+    } finally { await rm(dir, { recursive: true, force: true }); }
   });
 });
 

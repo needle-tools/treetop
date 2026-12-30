@@ -44,6 +44,36 @@ export function createLimiter(
   };
 }
 
+/** Share a slice of event-loop time across overlapping CPU-bound reads.
+ * Await a returned promise directly, before doing the next piece of work.
+ * Releasing all waiters together would give every reader a fresh slice
+ * before timers and interactive requests can run again. */
+export function createSharedTimeBudget(ms: number, now = () => performance.now()) {
+  let until = now() + ms;
+  const waiting: Array<() => void> = [];
+  function resume() {
+    if (now() >= until) {
+      setImmediate(beginSlice);
+      return;
+    }
+    waiting.shift()!();
+    // The resumed reader runs first. Check how much time it used before
+    // starting another. A long reader rejoins at the back of the queue.
+    if (waiting.length) queueMicrotask(resume);
+  }
+  function beginSlice() {
+    until = now() + ms;
+    resume();
+  }
+  return function checkpoint(): Promise<void> | undefined {
+    if (now() < until) return;
+    return new Promise<void>(resolve => {
+      waiting.push(resolve);
+      if (waiting.length === 1) setImmediate(beginSlice);
+    });
+  };
+}
+
 /** Background reads and network fetches must not consume interactive slots. */
 export function createGitWorkScheduler() {
   let foregroundRequests = 0;

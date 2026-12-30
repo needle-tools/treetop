@@ -7,7 +7,32 @@
  */
 
 import { test, expect, describe } from "bun:test";
-import { createLimiter, createGitWorkScheduler } from "../src/concurrency";
+import { createLimiter, createGitWorkScheduler, createSharedTimeBudget } from "../src/concurrency";
+
+test("concurrent readers share one time budget and let pending work through", async () => {
+  let now = 0;
+  const checkpoint = createSharedTimeBudget(8, () => now);
+  const completed: number[] = [];
+  const observed: number[] = [];
+  const otherWork = new Promise<void>(resolve => {
+    function sample() {
+      observed.push(completed.length);
+      if (completed.length === 50) resolve();
+      else setImmediate(sample);
+    }
+    setImmediate(sample);
+  });
+  const readers = Array.from({ length: 50 }, async (_, index) => {
+    const pause = checkpoint();
+    if (pause) await pause;
+    now += 2;
+    completed.push(index);
+  });
+  await Promise.all([...readers, otherWork]);
+  expect(observed).toEqual([4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 50]);
+  expect(completed).toEqual(Array.from({ length: 50 }, (_, index) => index));
+  expect(checkpoint()).toBeUndefined();
+});
 
 test("foreground launches pause new background Git work until every launch finishes", async () => {
   const schedule = createGitWorkScheduler();

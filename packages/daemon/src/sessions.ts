@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 import { readFile, stat, open } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type { AgentKind } from "./agents";
-import { createLimiter } from "./concurrency";
+import { createLimiter, createSharedTimeBudget } from "./concurrency";
 import {
   createCodexTranscriptNormalizer,
   codexUsageForTranscriptRecord,
@@ -1309,9 +1309,8 @@ export async function parseSessionFile(
  * `startedAt` is set on first parse and never moved — it reflects the
  * actual session start even after we drop early messages.
  *
- * Partial last-line handling: a write may land between stat and read,
- * leaving the new chunk's tail incomplete. We keep that suffix in
- * `partialLine` and prepend it on the next append.
+ * Advance the parser only past complete records. Retain the byte count
+ * of an unfinished line so a split UTF-8 character is decoded only once.
  *
  * `manualTitle` is injected per-request via string surgery on the
  * stringified body so the cache key doesn't depend on workspace title state.
@@ -1338,13 +1337,12 @@ interface SessionCacheEntry {
   /** Message window this cache entry was trimmed to. Scroll-back requests can
    *  widen one entry without changing the default window for every column. */
   maxMessages: number;
-  /** Suffix of the last read that didn't end with a newline. Prepended to
-   *  the next chunk so a JSONL line split across two reads still parses. */
-  partialLine: string;
-  /** Serialized form of `parsed` without `manualTitle`. Refreshed only when
-   *  `parsed` mutates (tail-append, full re-parse); reused as-is for every
-   *  cache-hit response so we don't pay `JSON.stringify` on every poll. */
-  jsonNoTitle: string;
+  ino: number;
+  dev: number;
+  partialLineBytes: number;
+  /** Materialized on the first full response, invalidated on append.
+   * Cursor-only polls never need to serialize the retained history. */
+  jsonNoTitle?: string;
 }
 const sessionCache = new Map<string, SessionCacheEntry>();
 
@@ -1654,11 +1652,8 @@ export function clearParseCache(): void {
   sessionCache.clear();
 }
 
-/** Snapshot of the session cache for diagnostics. Reports per-entry sizes
- *  in bytes (using the serialized `jsonNoTitle` as the proxy — it's the
- *  exact wire size, and the parsed structure is roughly in the same
- *  order of magnitude). Total covers the JSON strings; the live parsed
- *  graph adds roughly another 1× on top. */
+/** Serialized bytes held in the response cache. Parsed messages are
+ * retained independently and may have no serialized copy after a patch. */
 export function sessionCacheStats(): {
   entries: number;
   maxEntries: number;
@@ -1675,7 +1670,7 @@ export function sessionCacheStats(): {
 } {
   let total = 0;
   const perEntry = [...sessionCache.entries()].map(([path, e]) => {
-    const jsonBytes = Buffer.byteLength(e.jsonNoTitle, "utf-8");
+    const jsonBytes = e.jsonNoTitle ? Buffer.byteLength(e.jsonNoTitle, "utf-8") : 0;
     total += jsonBytes;
     return {
       path,
@@ -1683,7 +1678,7 @@ export function sessionCacheStats(): {
       sizeOnDisk: e.size,
       messages: e.parsed.messages.length,
       jsonBytes,
-      partialLineBytes: e.partialLine.length,
+      partialLineBytes: e.partialLineBytes,
     };
   });
   return {
@@ -1741,25 +1736,97 @@ function normalizeRequestedMessages(minMessages: number | undefined): number {
   );
 }
 
-/** Parse a chunk of JSONL into `out` in place. The chunk is split on '\n';
- *  if the chunk does not end in '\n', the trailing partial line is returned
- *  so the caller can prepend it to the next chunk. */
-function appendChunk(
-  agent: AgentKind,
-  chunk: string,
-  out: NormalizedSession,
-  context: CodexParseContext = {},
-): string {
-  const endsWithNewline = chunk.endsWith("\n");
-  const lines = chunk.split("\n");
-  const trailing = endsWithNewline ? "" : (lines.pop() ?? "");
-  // If the chunk ended with '\n', split() yields a trailing "" we want to skip.
-  if (endsWithNewline) lines.pop();
-  for (const line of lines) {
-    if (agent === "claude") parseClaudeJsonlLine(line, out);
-    else if (agent === "codex") parseCodexJsonlLine(line, out, context);
+const transcriptReadCheckpoint = createSharedTimeBudget(8);
+
+/** Return true when the current window needs an earlier user message.
+ * Use the same cooperative parsing budget on initial open and catch-up. */
+async function parseSessionRecords(
+  buf: Buffer,
+  cursor: number,
+  parsed: NormalizedSession,
+  context: CodexParseContext,
+  checkPrefix: boolean,
+): Promise<boolean> {
+  const agent = parsed.agent;
+  while (cursor < buf.length) {
+    const pause = transcriptReadCheckpoint();
+    if (pause) await pause;
+    const newline = buf.indexOf(10, cursor);
+    const end = newline < 0 ? buf.length : newline;
+    const line = buf.toString("utf8", cursor, end);
+    cursor = end + 1;
+    const before = parsed.messages.length;
+    if (agent === "claude") parseClaudeJsonlLine(line, parsed);
+    else parseCodexJsonlLine(line, parsed, context);
+
+    // A tool or assistant before the first prompt always forces a
+    // wider read. Discard this candidate as soon as the real parser
+    // establishes that fact. System records alone decide nothing.
+    if (checkPrefix) {
+      for (let i = before; i < parsed.messages.length; i++) {
+        const role = parsed.messages[i]!.role;
+        if (role === "system") continue;
+        if (role !== "user") return true;
+        checkPrefix = false;
+        break;
+      }
+    }
   }
-  return trailing;
+  return false;
+}
+
+const APPEND_CHUNK_BYTES = 1024 * 1024;
+
+/** Read new bytes in bounded pieces. If an earlier poll or chunk ended
+ * mid-record, recover its prefix once, when we find the newline. Only
+ * an individual oversized record needs a larger buffer. */
+async function appendRecords(
+  fh: Awaited<ReturnType<typeof open>>,
+  cached: SessionCacheEntry,
+  size: number,
+): Promise<boolean> {
+  const buf = Buffer.alloc(Math.min(APPEND_CHUNK_BYTES, size - cached.size));
+  let pending = cached.partialLineBytes;
+  let offset = cached.size;
+  while (offset < size) {
+    const { bytesRead } = await fh.read(buf, 0, Math.min(buf.length, size - offset), offset);
+    if (!bytesRead) return false; // Truncated during the read. Reopen from scratch.
+    const chunk = buf.subarray(0, bytesRead);
+    const end = chunk.lastIndexOf(10) + 1;
+    if (end) {
+      let start = 0;
+      if (pending) {
+        start = chunk.indexOf(10) + 1;
+        const line = Buffer.alloc(pending + start);
+        const prefix = await fh.read(line, 0, pending, offset - pending);
+        if (prefix.bytesRead !== pending) return false;
+        chunk.copy(line, pending, 0, start);
+        await parseSessionRecords(line, 0, cached.parsed, cached.parseContext, false);
+        pending = 0;
+      }
+      if (start < end) {
+        await parseSessionRecords(chunk.subarray(0, end), start, cached.parsed, cached.parseContext, false);
+      }
+    }
+    pending += bytesRead - end;
+    offset += bytesRead;
+    if (offset < size) await new Promise<void>(resolve => setImmediate(resolve));
+  }
+  cached.partialLineBytes = pending;
+  return true;
+}
+
+/** Preserve a valid last record in files saved without a newline. A
+ * malformed suffix may be the start of a record still being written. */
+function incompleteTailBytes(buf: Buffer): number {
+  const start = buf.lastIndexOf(10) + 1;
+  if (start === buf.length) return 0;
+  try {
+    JSON.parse(buf.toString("utf8", start));
+    return 0;
+  } catch {
+    return buf.length - start;
+  }
 }
 
 /** Keep at least the old bounded recent tail, and widen it only when needed
@@ -2012,12 +2079,24 @@ export async function tailParseSessionFile(
   headBytes: number = HEAD_META_BYTES,
   context: CodexParseContext = { sourcePath: path },
 ): Promise<NormalizedSession> {
-  if (agent !== "claude" && agent !== "codex") return emptySession(agent);
+  const tail = await readSessionTail(agent, path, tailBytes, headBytes, context);
+  return tail?.parsed ?? emptySession(agent);
+}
+
+async function readSessionTail(
+  agent: AgentKind,
+  path: string,
+  tailBytes: number,
+  headBytes: number,
+  context: CodexParseContext,
+  allowWidening = false,
+) {
+  if (agent !== "claude" && agent !== "codex") return;
   const fh = await open(path, "r").catch(() => null);
-  if (!fh) return emptySession(agent);
+  if (!fh) return;
   try {
     const st = await fh.stat();
-    if (st.size === 0) return emptySession(agent);
+    if (!st.size) return { parsed: emptySession(agent), st, partialLineBytes: 0 };
     // Always read the head first so cwd / sessionId reflect where the
     // session started, even when an intermediate message recorded a
     // subdirectory cwd.
@@ -2036,42 +2115,26 @@ export async function tailParseSessionFile(
     const codexSeam = agent === "codex"
       ? await primeCodexNormalizerBeforeTail(fh, startPos, headBytes, context)
       : undefined;
-    let text: string;
-    // Drop the first (potentially partial) line if we didn't start at offset 0.
-    if (startPos > 0) {
-      if (agent !== "codex" || codexSeam !== null) {
-        const firstNewline = buf.indexOf(0x0a);
-        if (firstNewline === -1) {
-          const empty = emptySession(agent);
-          if (headMeta.cwd) empty.cwd = headMeta.cwd;
-          if (headMeta.sessionId) empty.sessionId = headMeta.sessionId;
-          if (headMeta.startedAt) empty.startedAt = headMeta.startedAt;
-          return empty;
-        }
-        if (agent === "codex" && codexSeam !== undefined) {
-          primeCodexNormalizerWithSeam(
-            codexSeam,
-            buf.subarray(0, firstNewline),
-            context,
-          );
-        }
-        text = buf.subarray(firstNewline + 1).toString("utf-8");
-      } else {
-        text = buf.toString("utf-8");
+    let cursor = 0;
+    if (startPos > 0 && (agent !== "codex" || codexSeam !== null)) {
+      const firstNewline = buf.indexOf(10);
+      if (firstNewline >= 0 && codexSeam != null) {
+        primeCodexNormalizerWithSeam(codexSeam, buf.subarray(0, firstNewline), context);
       }
-    } else {
-      text = buf.toString("utf-8");
+      cursor = firstNewline < 0 ? buf.length : firstNewline + 1;
     }
-    const parsed =
-      agent === "claude"
-        ? parseClaudeJsonl(text)
-        : parseCodexJsonl(text, context);
+
+    const parsed = emptySession(agent);
+    const checkPrefix = allowWidening && startPos > 0 && readSize < MAX_TAIL_BYTES;
+    if (await parseSessionRecords(buf, cursor, parsed, context, checkPrefix)) {
+      return { widen: true as const };
+    }
     // Overlay head meta — the head wins for identity fields. The tail
     // keeps the messages (those are the recent ones the UI wants).
     if (headMeta.cwd) parsed.cwd = headMeta.cwd;
     if (headMeta.sessionId) parsed.sessionId = headMeta.sessionId;
     if (headMeta.startedAt) parsed.startedAt = headMeta.startedAt;
-    return parsed;
+    return { parsed, st, partialLineBytes: incompleteTailBytes(buf) };
   } finally {
     await fh.close();
   }
@@ -2080,25 +2143,55 @@ export async function tailParseSessionFile(
 async function tailParseSessionFileForCache(
   agent: AgentKind,
   path: string,
-  fileSize: number,
-  maxMessages: number = MAX_CACHED_MESSAGES,
-): Promise<{ parsed: NormalizedSession; context: CodexParseContext }> {
-  let tailBytes = Math.min(TAIL_BYTES, fileSize);
+  maxMessages: number,
+) {
+  let tailBytes = TAIL_BYTES;
   while (true) {
     const context: CodexParseContext = { sourcePath: path };
-    const parsed = await tailParseSessionFile(
-      agent,
-      path,
-      tailBytes,
-      HEAD_META_BYTES,
-      context,
-    );
-    if (!tailNeedsMoreHistory(parsed, maxMessages)) return { parsed, context };
-    if (tailBytes >= fileSize || tailBytes >= MAX_TAIL_BYTES) {
-      return { parsed, context };
+    const tail = await readSessionTail(agent, path, tailBytes, HEAD_META_BYTES, context, true);
+    if (!tail) return;
+    if (!tail.widen && (tailBytes >= tail.st.size || tailBytes >= MAX_TAIL_BYTES ||
+        !tailNeedsMoreHistory(tail.parsed, maxMessages))) {
+      return { ...tail, context };
     }
-    tailBytes = Math.min(tailBytes * 2, fileSize, MAX_TAIL_BYTES);
+    tailBytes = Math.min(tailBytes * 2, MAX_TAIL_BYTES);
   }
+}
+
+/** Include the file identity so a replacement cannot validate an old
+ * cursor, even when the new file has the same size and timestamp. */
+function sessionFileEtag(st: { dev: number; ino: number; size: number; mtimeMs: number }): string {
+  return `"${st.dev}.${st.ino}:${st.mtimeMs}-${st.size}"`;
+}
+
+// Two windows may poll the same file concurrently. Serialize only that
+// file's read and cursor update so an append is never applied twice.
+const sessionReads = new Map<string, Promise<unknown>>();
+
+function getSessionResponseData(
+  agent: AgentKind,
+  path: string,
+  manualTitle?: string,
+  minMessages?: number,
+) {
+  const read = () => readSessionResponseData(agent, path, manualTitle, minMessages);
+  const previous = sessionReads.get(path);
+  const request = previous ? previous.then(read, read) : read();
+  sessionReads.set(path, request);
+  return request.finally(() => {
+    if (sessionReads.get(path) === request) sessionReads.delete(path);
+  });
+}
+
+function cachedResponse(entry: SessionCacheEntry, etag: string, manualTitle?: string) {
+  return {
+    etag,
+    session: withManualTitle(entry.parsed, manualTitle),
+    get body() {
+      entry.jsonNoTitle ??= JSON.stringify(entry.parsed);
+      return injectManualTitle(entry.jsonNoTitle, manualTitle);
+    },
+  };
 }
 
 /**
@@ -2106,7 +2199,7 @@ async function tailParseSessionFileForCache(
  * tail-based parsed-session cache. Batch callers use `session` to compute
  * hashes/patches without reparsing the JSON body they are about to send.
  */
-async function getSessionResponseData(
+async function readSessionResponseData(
   agent: AgentKind,
   path: string,
   manualTitle?: string,
@@ -2123,7 +2216,7 @@ async function getSessionResponseData(
       session: withManualTitle(session, manualTitle),
     };
   }
-  const etag = `"${st.mtimeMs}-${st.size}"`;
+  const etag = sessionFileEtag(st);
 
   // Ollama: bypass the tail-cache. The captured PTY transcripts are
   // small (spinner braille is stripped at capture, conversations
@@ -2144,10 +2237,10 @@ async function getSessionResponseData(
     };
   }
 
-  const cached = sessionCache.get(path);
+  const entry = sessionCache.get(path);
+  const cached = entry && entry.ino === st.ino && entry.dev === st.dev ? entry : undefined;
 
-  // Cache hit, file unchanged: return the pre-stringified body. No
-  // parse, no stringify, no Buffer alloc — the cheapest possible path.
+  // Unchanged files reuse any serialized body from an earlier full read.
   if (
     cached &&
     cached.mtimeMs === st.mtimeMs &&
@@ -2156,11 +2249,7 @@ async function getSessionResponseData(
     !hasOrphanedTrimHead(cached.parsed, cached.maxMessages)
   ) {
     touch(path, cached);
-    return {
-      body: injectManualTitle(cached.jsonNoTitle, manualTitle),
-      etag,
-      session: withManualTitle(cached.parsed, manualTitle),
-    };
+    return cachedResponse(cached, etag, manualTitle);
   }
 
   // Cache hit, file grew: incremental append. We don't gate on mtimeMs here
@@ -2177,28 +2266,20 @@ async function getSessionResponseData(
     const fh = await open(path, "r").catch(() => null);
     if (fh) {
       try {
-        const length = st.size - cached.size;
-        const buf = Buffer.alloc(length);
-        await fh.read(buf, 0, length, cached.size);
-        const chunk = cached.partialLine + buf.toString("utf-8");
-        const newPartial = appendChunk(
-          agent,
-          chunk,
-          cached.parsed,
-          cached.parseContext,
-        );
-        cached.partialLine = newPartial;
-        cached.size = st.size;
-        cached.mtimeMs = st.mtimeMs;
-        trimMessages(cached.parsed, cached.maxMessages);
-        attachSessionInlineMediaUrls(cached.parsed, path);
-        cached.jsonNoTitle = JSON.stringify(cached.parsed);
-        touch(path, cached);
-        return {
-          body: injectManualTitle(cached.jsonNoTitle, manualTitle),
-          etag,
-          session: withManualTitle(cached.parsed, manualTitle),
-        };
+        if (await appendRecords(fh, cached, st.size)) {
+          cached.size = st.size;
+          cached.mtimeMs = st.mtimeMs;
+          trimMessages(cached.parsed, cached.maxMessages);
+          attachSessionInlineMediaUrls(cached.parsed, path);
+          cached.jsonNoTitle = undefined;
+          touch(path, cached);
+          return cachedResponse(cached, etag, manualTitle);
+        }
+        sessionCache.delete(path);
+      } catch (error) {
+        // A later chunk may fail after earlier records changed the parser.
+        sessionCache.delete(path);
+        throw error;
       } finally {
         await fh.close();
       }
@@ -2207,30 +2288,24 @@ async function getSessionResponseData(
 
   // Cache miss, or file shrank/got rewritten: tail-read only the last
   // TAIL_BYTES and parse those lines.
-  const { parsed, context: parseContext } = await tailParseSessionFileForCache(
-    agent,
-    path,
-    st.size,
-    maxMessages,
-  );
+  const tail = await tailParseSessionFileForCache(agent, path, maxMessages);
+  const parsed = tail?.parsed ?? emptySession(agent);
+  const snapshot = tail?.st ?? st;
   trimMessages(parsed, maxMessages);
   attachSessionInlineMediaUrls(parsed, path);
-  const jsonNoTitle = JSON.stringify(parsed);
-  sessionCache.set(path, {
-    mtimeMs: st.mtimeMs,
-    size: st.size,
+  const fresh: SessionCacheEntry = {
+    mtimeMs: snapshot.mtimeMs,
+    size: snapshot.size,
+    ino: snapshot.ino,
+    dev: snapshot.dev,
     parsed,
-    parseContext,
+    parseContext: tail?.context ?? {},
     maxMessages,
-    partialLine: "",
-    jsonNoTitle,
-  });
-  evictLRU();
-  return {
-    body: injectManualTitle(jsonNoTitle, manualTitle),
-    etag,
-    session: withManualTitle(parsed, manualTitle),
+    partialLineBytes: tail?.partialLineBytes ?? 0,
   };
+  sessionCache.set(path, fresh);
+  evictLRU();
+  return cachedResponse(fresh, sessionFileEtag(snapshot), manualTitle);
 }
 
 export async function getSessionResponseJson(
@@ -2246,6 +2321,22 @@ export async function getSessionResponseJson(
     minMessages,
   );
   return { body, etag };
+}
+
+/** Called after the route has authorized this source. A quiet poll needs
+ * only the file identity, even when the parsed body has been evicted. */
+export async function readSessionIfChanged(
+  agent: AgentKind,
+  source: string,
+  clientEtag: string | null,
+  loadTitle: () => Promise<string | undefined>,
+): Promise<{ status: 304; etag: string } | { status: 200; etag: string; body: string }> {
+  if (clientEtag) {
+    const st = await stat(source).catch(() => null);
+    if (st && clientEtag === sessionFileEtag(st)) return { status: 304, etag: clientEtag };
+  }
+  const { body, etag } = await getSessionResponseJson(agent, source, await loadTitle());
+  return etag === clientEtag ? { status: 304, etag } : { status: 200, etag, body };
 }
 
 function cachedSessionCanSatisfy(
@@ -2288,11 +2379,19 @@ export interface BatchSessionCursor {
   hash: string;
 }
 
+// Appending creates new messages. The retained ones keep their identity
+// after clipping and inline media resolution, even when the window slides.
+const retainedHashes = new WeakMap<NormalizedMessage, string>();
+
 function hashMessage(message: NormalizedMessage): string {
-  return createHash("sha1")
+  const cached = retainedHashes.get(message);
+  if (cached) return cached;
+  const hash = createHash("sha1")
     .update(JSON.stringify(message))
     .digest("base64url")
     .slice(0, 16);
+  retainedHashes.set(message, hash);
+  return hash;
 }
 
 function messageHashes(messages: readonly NormalizedMessage[]): string[] {
@@ -2382,6 +2481,10 @@ export async function getSessionsBatchResults(
   resolveAgent: (source: string) => AgentKind | null,
   getTitle: (source: string) => string | undefined,
 ): Promise<BatchSessionResult[]> {
+  // Each cold reader can hold an 8–64 MiB tail while yielding to its
+  // peers. Limit this batch only, so another window or a warm append
+  // never waits behind an entire dashboard of cold history.
+  const limitCold = createLimiter(4);
   return Promise.all(
     items.map(
       async ({
@@ -2394,7 +2497,6 @@ export async function getSessionsBatchResults(
         if (!agent) return { source, status: 403 };
 
         // Quick stat ETag: skip the parse entirely when the file is unchanged.
-        // Matches getSessionResponseJson's `"<mtimeMs>-<size>"` scheme.
         const cacheAlreadySatisfiesRequest = cachedSessionCanSatisfy(
           source,
           minMessages,
@@ -2402,32 +2504,27 @@ export async function getSessionsBatchResults(
         if (etag) {
           const st = await stat(source).catch(() => null);
           if (st) {
-            const quick = `"${st.mtimeMs}-${st.size}"`;
+            const quick = sessionFileEtag(st);
             if (etag === quick && cacheAlreadySatisfiesRequest) {
               return { source, status: 304, etag: quick };
             }
           }
         }
 
-        const {
-          body,
-          etag: full,
-          session,
-        } = await getSessionResponseData(
-          agent,
-          source,
-          getTitle(source),
-          minMessages,
-        );
+        const read = () => getSessionResponseData(agent, source, getTitle(source), minMessages);
+        const data = await (cacheAlreadySatisfiesRequest ? read() : limitCold(read));
+        const { etag: full, session } = data;
         if (etag && etag === full && cacheAlreadySatisfiesRequest) {
           return { source, status: 304, etag: full };
         }
         const hashes = messageHashes(session.messages);
-        if (etag) {
+        // Identical messages in a replacement are not a continuation.
+        const identityEnd = full.indexOf(":") + 1;
+        if (etag && identityEnd && etag.startsWith(full.slice(0, identityEnd))) {
           const patch = patchFromCursor(session, hashes, messageCursor);
           if (patch) return { source, status: 206, etag: full, ...patch };
         }
-        return { source, status: 200, etag: full, body, messageHashes: hashes };
+        return { source, status: 200, etag: full, body: data.body, messageHashes: hashes };
       },
     ),
   );

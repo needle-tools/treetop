@@ -102,7 +102,7 @@ import {
   markCodexCliInterrupted,
 } from "./activity";
 import {
-  getSessionResponseJson,
+  readSessionIfChanged,
   getSessionsBatchResults,
   getSessionFileStats,
   sessionCacheStats,
@@ -4445,47 +4445,22 @@ const server = Bun.serve<TermWsData, never>({
             { status: 403 },
           );
         }
-        // Cheap 304 short-circuit BEFORE calling getSessionResponseJson.
-        // The full ETag (and the response body inside getSessionResponseJson)
-        // is derived from stat()'s mtimeMs + size, so a single stat() call
-        // is enough to detect "nothing changed". This route is polled at
-        // ~22 Hz while a session is interactive — skipping the cache walk
-        // + manualTitle injection + JSON stringify on every quiet poll is
-        // the entire point of the optimisation. Falls through to the full
-        // path on cache miss / first hit / unparseable etag.
-        const clientEtag = req.headers.get("If-None-Match");
-        if (clientEtag) {
-          const _t304 = performance.now();
-          const st = await fsStat(source).catch(() => null);
-          if (st) {
-            const quickEtag = `"${st.mtimeMs}-${st.size}"`;
-            if (clientEtag === quickEtag) {
-              record("session-304-path", performance.now() - _t304);
-              return new Response(null, {
-                status: 304,
-                headers: { ETag: quickEtag, ...CORS },
-              });
-            }
-          }
-        }
-        const _tFull = performance.now();
-        const agentKind = resolved.agent;
-        const titles = await workspace.listSessionTitles();
-        const { body, etag } = await getSessionResponseJson(
-          agentKind,
+        const started = performance.now();
+        const result = await readSessionIfChanged(
+          resolved.agent,
           source,
-          titles[source],
+          req.headers.get("If-None-Match"),
+          async () => (await workspace.listSessionTitles())[source],
         );
-        if (clientEtag && clientEtag === etag) {
-          record("session-full-path", performance.now() - _tFull);
+        record(result.status === 304 ? "session-304-path" : "session-full-path", performance.now() - started);
+        if (result.status === 304) {
           return new Response(null, {
             status: 304,
-            headers: { ETag: etag, ...CORS },
+            headers: { ETag: result.etag, ...CORS },
           });
         }
-        record("session-full-path", performance.now() - _tFull);
-        return new Response(body, {
-          headers: { "Content-Type": "application/json", ETag: etag, ...CORS },
+        return new Response(result.body, {
+          headers: { "Content-Type": "application/json", ETag: result.etag, ...CORS },
         });
       }
 
