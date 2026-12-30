@@ -127,7 +127,9 @@
     anchorRowFor,
     buildAnchorRowMap,
     cachedRowRect,
+    createStickyLayoutScheduler,
     sameNotePositions,
+    updateStickyRowMargins,
     mutationsAffectStickyNoteLayout,
     shouldMeasureStickyRowMargins,
     shouldMountStickyNote,
@@ -161,6 +163,9 @@
    *  refetches if a note was created/updated/deleted via another tab
    *  or by hand on disk. */
   export let changeKey = 0;
+  /** Temporarily focus a single row without losing dashboard layout. */
+  export let zen = false;
+  export let suspendAnchors = false;
   /** Live repos snapshot — passed down to each StickyNote so the
    *  in-edit Move-to / Copy-to picker can list all anchorable
    *  destinations without each note re-fetching /api/repos. */
@@ -870,6 +875,9 @@
         y: fly.fromY + (fly.toY - fly.fromY) * e,
       };
     }
+    // Zen exit can run before either the row or its ancestor is visible.
+    // Reuse the dashboard snapshot until the next layout tick.
+    if (wasZen && !zen) return dashboardPositions[note.id] ?? null;
     const li = anchorRowFor(rows, note.anchors);
     if (!li) return null;
     const r = cachedRowRect(rowRects, li, (row) => row.getBoundingClientRect());
@@ -920,7 +928,14 @@
    *  move the note, and the row's-bottom anchor wouldn't follow when
    *  the page scrolled. */
   let positionsByNoteId: Record<string, { x: number; y: number } | null> = {};
+  // Keep only notes that were already visible when focus changed. Opening
+  // a workspace directly in Zen must not mount the entire notes collection.
+  let wasZen = false;
+  let dashboardPositions: typeof positionsByNoteId = {};
+  $: if (!zen) dashboardPositions = positionsByNoteId;
   $: {
+    void suspendAnchors;
+    void zen;
     void notes;
     void offsets;
     void staging;
@@ -928,15 +943,16 @@
     rowMarginsDirty = true;
   }
   $: {
-    // Touch every reactive dep so the Svelte compiler binds this
-    // statement to all three.
+    // Recompute on exit in the same update that releases the retained
+    // positions, before the mutation observer's next animation frame.
+    void zen;
     void tick;
     void offsets;
     void staging;
     void flyingNotes;
     if (notes.length === 0 && Object.keys(positionsByNoteId).length > 0) {
       positionsByNoteId = {};
-    } else if (notes.length > 0) {
+    } else if (notes.length > 0 && !suspendAnchors) {
       const next: Record<string, { x: number; y: number } | null> = {};
       // One row-snapshot query for the whole pass — this block re-runs on
       // every tick (scroll/resize/mutation), so a per-note document-wide
@@ -2653,18 +2669,10 @@
 
   // Schedule a tick on the next animation frame so coalesced
   // scroll/resize/mutation bursts only repaint once per frame.
-  let rafPending = false;
-  function scheduleTick(): void {
-    if (rafPending) return;
-    rafPending = true;
-    requestAnimationFrame(() => {
-      rafPending = false;
-      tick++;
-    });
-  }
+  const anchorLayout = createStickyLayoutScheduler(() => { tick++; });
   function scheduleLayoutTick(): void {
     rowMarginsDirty = true;
-    scheduleTick();
+    anchorLayout.schedule();
   }
 
   let mutationObs: MutationObserver | null = null;
@@ -2683,7 +2691,7 @@
   /** Rows we previously pushed down with margin-bottom. Tracked so
    *  we can clear the inline style when a row no longer has any
    *  visible notes anchored to it. */
-  let marginedRows = new Set<HTMLElement>();
+  const marginedRows = new Set<HTMLElement>();
 
   /** Measure every rendered note and apply just-enough margin-bottom
    *  on each anchored row's `<li>` so the rows below don't overlap.
@@ -2697,7 +2705,13 @@
    *  from the per-note ResizeObserver (typing in edit mode resizes the
    *  note's textarea, which we'd otherwise miss). */
   function applyRowMargins(): void {
-    if (!layerEl) return;
+    if (!layerEl || suspendAnchors) return;
+    if (zen) {
+      // A repo can disappear while focus stays on a different row.
+      for (const row of marginedRows) {
+        if (!row.isConnected) marginedRows.delete(row);
+      }
+    }
     const stickiesById = new Map<string, HTMLElement>();
     for (const el of layerEl.querySelectorAll<HTMLElement>(
       ".sticky[data-note-id]",
@@ -2706,8 +2720,7 @@
       if (id !== undefined && !stickiesById.has(id)) stickiesById.set(id, el);
     }
     if (!shouldMeasureStickyRowMargins(notes.length, stickiesById.size)) {
-      for (const li of marginedRows) li.style.marginBottom = "";
-      marginedRows.clear();
+      updateStickyRowMargins(marginedRows, new Map(), zen);
       for (const el of observedNoteEls) noteResizeObs?.unobserve(el);
       observedNoteEls.clear();
       return;
@@ -2769,41 +2782,10 @@
         observedNoteEls.delete(el);
       }
     }
-    // Clear margin on rows that no longer need it.
-    for (const li of marginedRows) {
-      if (!need.has(li)) {
-        li.style.marginBottom = "";
-      }
-    }
-    // Apply margin to anchored rows. Compare with the current inline
-    // value so we only write when it actually changes — otherwise the
-    // ResizeObserver fires for our own writes and we loop.
-    let changed = false;
-    for (const [li, pad] of need) {
-      const cur = parseFloat(li.style.marginBottom || "0") || 0;
-      if (Math.abs(cur - pad) > 0.5) {
-        li.style.marginBottom = `${pad}px`;
-        changed = true;
-      }
-    }
-    marginedRows = new Set(need.keys());
-    // When a row's padding-bottom actually changed it kicks a 180ms
-    // CSS transition. The transition itself doesn't fire any DOM
-    // events, so without a manual nudge our layer wouldn't repaint
-    // and a note pinned to a *sibling* row (which is sliding down
-    // because the row above it just gained padding) would visually
-    // detach from its row for the duration of the slide. The rAF
-    // loop ticks every frame for slightly longer than the transition,
-    // so each repaint repositions the note from its anchor's
-    // currently-interpolated rect.
-    if (changed) startTransitionLoop();
+    const changed = updateStickyRowMargins(marginedRows, need, zen);
+    if (changed) anchorLayout.followTransition();
   }
 
-  /** Run a rAF loop that bumps `tick` every frame until `now` reaches
-   *  `transitionEndMs`. Extends rather than restarts if called again
-   *  while a loop is in flight (consecutive padding changes keep the
-   *  loop alive). Idle cost is zero — the loop self-terminates the
-   *  frame after the transition window ends. */
   /** rAF loop that pumps `tick++` (and prunes finished entries from
    *  `flyingNotes`) for as long as at least one note is mid-fly.
    *  Idempotent — calling it while already active is a no-op. */
@@ -2834,24 +2816,15 @@
     requestAnimationFrame(step);
   }
 
-  let transitionEndMs = 0;
-  let transitionRafActive = false;
-  function startTransitionLoop(durationMs = 220): void {
-    transitionEndMs = Math.max(transitionEndMs, performance.now() + durationMs);
-    if (transitionRafActive) return;
-    transitionRafActive = true;
-    const step = () => {
-      if (performance.now() >= transitionEndMs) {
-        transitionRafActive = false;
-        return;
-      }
-      tick++;
-      requestAnimationFrame(step);
-    };
-    requestAnimationFrame(step);
-  }
-
   afterUpdate(() => {
+    const leavingZen = wasZen && !zen;
+    wasZen = zen;
+    if (leavingZen) {
+      // Sibling rows and note hosts can still have Zen geometry during
+      // this flush. Keep the saved margins through scroll restoration.
+      scheduleLayoutTick();
+      return;
+    }
     if (rowMarginsDirty) {
       rowMarginsDirty = false;
       applyRowMargins();
@@ -2886,7 +2859,7 @@
     // bookkeeping. Window/main resize only changes anchor positions;
     // per-note ResizeObserver owns row-margin recompute when rendered
     // note geometry itself changes.
-    window.addEventListener("resize", scheduleTick);
+    window.addEventListener("resize", anchorLayout.schedule);
     window.addEventListener("pointermove", onWindowPointerMove);
     window.addEventListener("mousemove", onWindowMouseMove);
     window.addEventListener("dragover", onWindowDragOver);
@@ -2930,7 +2903,7 @@
   onDestroy(() => {
     _unregisterLayer();
     _unregisterFlyRestore();
-    window.removeEventListener("resize", scheduleTick);
+    window.removeEventListener("resize", anchorLayout.schedule);
     window.removeEventListener("pointermove", onWindowPointerMove);
     window.removeEventListener("mousemove", onWindowMouseMove);
     window.removeEventListener("dragover", onWindowDragOver);
@@ -2942,8 +2915,7 @@
     mutationObs?.disconnect();
     noteResizeObs?.disconnect();
     observedNoteEls.clear();
-    // Tell the rAF loop to exit on its next frame.
-    transitionEndMs = 0;
+    anchorLayout.destroy();
     // Clear pending undo timers so a hot reload doesn't fire them
     // against a torn-down component.
     for (const u of undoables) clearTimeout(u.timeoutId);
@@ -2976,18 +2948,18 @@
       attachmentDropNoteId === note.id ||
       attachmentDropCandidateNoteId === note.id ||
       attachmentDragSourceNoteId === note.id}
-    {#if shouldMountStickyNote( { hasPosition: !!pos, editing: stickyEditing, staged: stickyStaged, flying: stickyFlying, removing: stickyRemoving, dragging: stickyDragging, attachmentDropActive: stickyAttachmentDrop }, )}
+    {#if shouldMountStickyNote( { hasPosition: !!pos || (zen && !!dashboardPositions[note.id]), editing: stickyEditing, staged: stickyStaged, flying: stickyFlying, removing: stickyRemoving, dragging: stickyDragging, attachmentDropActive: stickyAttachmentDrop }, )}
       <div
         class="sticky-host"
-        class:hidden={!pos}
+        class:hidden={!pos || (suspendAnchors && !stickyStaged && !stickyFlying)}
         class:flying={stickyFlying}
         class:removing={stickyRemoving}
         style="z-index: {zIndexById[note.id] ?? 1000};"
       >
         <StickyNote
           {note}
-          x={pos?.x ?? 0}
-          y={pos?.y ?? 0}
+          x={pos?.x ?? dashboardPositions[note.id]?.x ?? 0}
+          y={pos?.y ?? dashboardPositions[note.id]?.y ?? 0}
           tilt={tiltFor(note.id)}
           rotation={offsets[note.id]?.rotation ?? 0}
           grabXFrac={offsets[note.id]?.grabXFrac ?? 0}

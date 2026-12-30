@@ -13623,6 +13623,8 @@
 />
 
 <StickyNotesLayer
+  zen={zenRowKey !== null}
+  suspendAnchors={zenRowKey !== null && !notesShownInZen}
   changeKey={notesChangeKey}
   {repos}
   {remoteDaemons}

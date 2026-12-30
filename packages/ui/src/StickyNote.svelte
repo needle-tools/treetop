@@ -2380,6 +2380,37 @@
   }
 
   // Keep the parsed parts stable across repo, picker and popover updates.
+  // Large Markdown checklists can contain thousands of native controls.
+  // Only skip their descendants once the browser has laid out a full-height
+  // scrollport. Keep partially read notes live so their scrollTop survives.
+  function deferLongPaper(node: HTMLElement, body: string) {
+    let observer: ResizeObserver | undefined;
+    let capped = false;
+    function sync() {
+      node.classList.toggle("sticky-body-capped", capped && !node.scrollTop);
+    }
+    function disconnect() {
+      observer?.disconnect();
+      node.removeEventListener("scroll", sync);
+    }
+    function observe(text: string) {
+      disconnect();
+      capped = false;
+      sync();
+      if (text.length < 1000) return;
+      observer ??= new ResizeObserver(([entry]) => {
+        if (!entry?.contentRect.height) return;
+        // Match the paper's 50vh cap. An edit starts with natural sizing.
+        capped = entry.contentRect.height >= Math.floor(window.innerHeight / 2);
+        sync();
+      });
+      observer.observe(node);
+      node.addEventListener("scroll", sync, { passive: true });
+    }
+    observe(body);
+    return { update: observe, destroy: disconnect };
+  }
+
   $: noteBody = note.body;
   $: bodyParts = parseInlineAttachments(noteBody);
   $: {
@@ -3105,6 +3136,7 @@
     {:else}
       <div
         class="sticky-body"
+        use:deferLongPaper={noteBody}
         class:secret-hidden={bodyHidden}
         role="textbox"
         tabindex="0"

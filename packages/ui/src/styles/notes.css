@@ -1071,8 +1071,13 @@
 
 .sticky-body {
   word-break: break-word;
-  max-height: 50vh;
+  --paper-limit: 50vh;
+  max-height: var(--paper-limit);
   overflow-y: auto;
+}
+.sticky-body.sticky-body-capped {
+  content-visibility: auto;
+  contain-intrinsic-block-size: var(--paper-limit);
 }
 
 /* Secret notes — the body is blurred and un-selectable until the

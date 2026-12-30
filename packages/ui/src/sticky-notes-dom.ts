@@ -110,6 +110,65 @@ export function shouldMountStickyNote(state: StickyNoteMountState): boolean {
   );
 }
 
+/** Resize and DOM observers can fire during the same row transition.
+ * Sample anchors once per frame, including the first frame after the
+ * transition ends even if the browser missed the whole slide. */
+export function createStickyLayoutScheduler(
+  reposition: () => void,
+  request: (callback: () => void) => void = callback => requestAnimationFrame(callback),
+  now = () => performance.now(),
+) {
+  let pending = false;
+  let destroyed = false;
+  let until = 0;
+  function schedule() {
+    if (pending || destroyed) return;
+    pending = true;
+    request(() => {
+      pending = false;
+      if (destroyed) return;
+      reposition();
+      if (now() < until) schedule();
+    });
+  }
+  return {
+    schedule,
+    followTransition() {
+      until = now() + 220; // 180ms margin transition plus a frame of slack
+      schedule();
+    },
+    destroy() { destroyed = true; },
+  };
+}
+
+/** In Zen the hidden rows are outside the flow. Preserve their last
+ * measured spacing so exit can scroll to the same row before the next
+ * ResizeObserver pass. Reconcile edits and removals on reveal. */
+export function updateStickyRowMargins<Row extends { style: { marginBottom: string } }>(
+  previous: Set<Row>,
+  measured: ReadonlyMap<Row, number>,
+  preserveHidden: boolean,
+): boolean {
+  let changed = false;
+  if (!preserveHidden) {
+    for (const row of previous) {
+      if (measured.has(row)) continue;
+      row.style.marginBottom = "";
+      previous.delete(row);
+      changed = true;
+    }
+  }
+  for (const [row, margin] of measured) {
+    const current = parseFloat(row.style.marginBottom || "0") || 0;
+    if (Math.abs(current - margin) > 0.5) {
+      row.style.marginBottom = `${margin}px`;
+      changed = true;
+    }
+    previous.add(row);
+  }
+  return changed;
+}
+
 export function shouldMeasureStickyRowMargins(
   noteCount: number,
   renderedStickyCount: number,
@@ -231,6 +290,13 @@ export function mutationsAffectStickyNoteLayout(
   if (mutationsAllInsideTerminal(records)) return false;
   for (const record of records) {
     if (isSessionStripChildMutation(record)) continue;
+    // VisualTranscript's scrollport has size and layout containment.
+    // Descendant class changes during streaming cannot move any anchor.
+    // Keep observing the scrollport itself (and row structure above it).
+    if (
+      record.type === "attributes" && record.attributeName === "class" &&
+      closestTarget(record.target?.parentElement ?? null, ".messages")
+    ) continue;
     if (!isNonLayoutVisibilityClassMutation(record)) return true;
   }
   return false;

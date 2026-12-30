@@ -18,9 +18,6 @@
  *     schedule a tick;
  *   - `buildAnchorRowMap` + `anchorRowFor` replace the per-note
  *     document-wide queries with ONE scoped querySelectorAll per pass.
- * Pure helpers are unit-tested with fakes (bun test has no DOM); the
- * component wiring is pinned by source-level guards, same approach as
- * terminal-view-mount.test.ts.
  */
 import { describe, expect, test } from "bun:test";
 import {
@@ -28,7 +25,9 @@ import {
   anchorRowFor,
   buildAnchorRowMap,
   cachedRowRect,
+  createStickyLayoutScheduler,
   sameNotePositions,
+  updateStickyRowMargins,
   mutationsAffectStickyNoteLayout,
   mutationsAllInsideTerminal,
   shouldMeasureStickyRowMargins,
@@ -47,6 +46,50 @@ function fakeRoot(rows: FakeRow[], onQuery?: (sel: string) => void) {
     },
   };
 }
+
+describe("note anchors during row transitions", () => {
+  function scene() {
+    const frames: Array<() => void> = [];
+    let now = 0;
+    const painted: number[] = [];
+    const layout = createStickyLayoutScheduler(
+      () => painted.push(now),
+      callback => frames.push(callback),
+      () => now,
+    );
+    function frame(at: number) {
+      now = at;
+      for (const callback of frames.splice(0)) callback();
+    }
+    return { layout, painted, frames, frame };
+  }
+
+  test("a stalled frame still positions notes at the end of the slide", () => {
+    const { layout, painted, frames, frame } = scene();
+    layout.followTransition();
+    frame(600);
+    expect(painted).toEqual([600]);
+    expect(frames).toHaveLength(0);
+  });
+
+  test("resize, mutations and an extended slide only reposition once per frame", () => {
+    const { layout, painted, frames, frame } = scene();
+    layout.schedule();
+    layout.followTransition();
+    frame(150);
+    layout.followTransition();
+    layout.schedule();
+    layout.schedule();
+    frame(250);
+    frame(400);
+    expect(painted).toEqual([150, 250, 400]);
+    expect(frames).toHaveLength(0);
+    layout.schedule();
+    layout.destroy();
+    frame(500);
+    expect(painted).toEqual([150, 250, 400]);
+  });
+});
 
 describe("buildAnchorRowMap", () => {
   test("maps rows by their worktree path using the visible-row selector", () => {
@@ -148,6 +191,25 @@ describe("shouldMountStickyNote", () => {
   });
 });
 
+test("Zen preserves dashboard spacing until normal note layout resumes", () => {
+  const hidden = { style: { marginBottom: "140px" } };
+  const focused = { style: { marginBottom: "75px" } };
+  const rows = new Set([hidden, focused]);
+  expect(updateStickyRowMargins(rows, new Map(), true)).toBe(false);
+  expect(hidden.style.marginBottom).toBe("140px");
+  expect(focused.style.marginBottom).toBe("75px");
+  expect(rows.size).toBe(2);
+  // Showing a note on the focused row can still resize it.
+  expect(updateStickyRowMargins(rows, new Map([[focused, 96]]), true)).toBe(true);
+  expect(focused.style.marginBottom).toBe("96px");
+  expect(hidden.style.marginBottom).toBe("140px");
+  // A note removed while hidden must no longer reserve space after exit.
+  updateStickyRowMargins(rows, new Map([[focused, 75]]), false);
+  expect(hidden.style.marginBottom).toBe("");
+  expect(focused.style.marginBottom).toBe("75px");
+  expect([...rows]).toEqual([focused]);
+});
+
 describe("shouldMeasureStickyRowMargins", () => {
   test("skips row-map work when no note components rendered", () => {
     expect(shouldMeasureStickyRowMargins(12, 0)).toBe(false);
@@ -245,6 +307,20 @@ describe("mutationsAffectStickyNoteLayout", () => {
         },
       ]),
     ).toBe(false);
+  });
+
+  test("streaming class changes inside contained transcripts do not reposition notes", () => {
+    const row = { closest: (selector: string) => selector === ".messages" ? {} : null };
+    const streamed = {
+      type: "attributes", attributeName: "class", oldValue: "work",
+      target: { ...target("work complete", () => false), parentElement: row },
+    };
+    expect(mutationsAffectStickyNoteLayout([streamed])).toBe(false);
+    // Keep measuring changes to the scrollport itself or an unrelated sibling.
+    expect(mutationsAffectStickyNoteLayout([
+      streamed,
+      { ...streamed, target: target("messages collapsed", () => false) },
+    ])).toBe(true);
   });
 
   test("ignores session-strip child churn that cannot move note anchors", () => {

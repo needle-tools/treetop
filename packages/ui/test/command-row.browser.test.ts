@@ -496,7 +496,7 @@ test("command URL hover preserves horizontal scrolling and remains clickable", {
   }
 });
 
-test("standalone notes refresh command cards and mentions without reprocessing Markdown", { timeout: 60000 }, async () => {
+test("standalone notes preserve Zen spacing and reader position and refresh mentions without reprocessing Markdown", { timeout: 120000 }, async () => {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const fixture = await mkdtemp(join(root, "test/.command-notes-"));
   let server, browser;
@@ -526,17 +526,23 @@ test("standalone notes refresh command cards and mentions without reprocessing M
     await writeFile(join(fixture, "Harness.svelte"), `
       <script>
         import Notes from "/src/StickyNotesLayer.svelte";
-        let version = 0, changeKey = 0;
+        import { tick } from "svelte";
+        let version = 0, changeKey = 0, zen = false;
+        window.setNoteFocus = async value => {
+          zen = value;
+          await tick();
+          return document.querySelector("[data-wt-row]").style.marginBottom;
+        };
         $: repos = [{
           id: "project", path: "/project",
           customLinks: [{ kind: "command", id: "dev", name: "Server " + version }],
           worktrees: [{ path: "/project", agents: [{ source: "demo", sessionId: "demo", manualTitle: "Chat " + version }] }]
         }];
       </script>
-      <main><div data-wt-row="/project" style="height:100px"></div></main>
+      <main class:focused={zen}><div class:row-notes-hidden={zen} data-wt-row="/project" style="height:100px"></div></main>
       <button on:click={() => version++}>Refresh project</button>
       <button on:click={() => changeKey++}>Refresh notes</button>
-      <Notes {repos} {changeKey} remoteDaemons={[{ id: "peer" }]} runningCommandIds={new Set(version ? ["dev"] : [])}
+      <Notes {repos} {changeKey} {zen} suspendAnchors={zen} remoteDaemons={[{ id: "peer" }]} runningCommandIds={new Set(version ? ["dev"] : [])}
         commandUrls={{dev: ["http://localhost:" + (3000 + version)]}} />
     `);
     server = await createServer({
@@ -546,7 +552,8 @@ test("standalone notes refresh command cards and mentions without reprocessing M
       resolve: { alias: { "@treetop/nicifier": resolve(root, "../nicifier/src/index.ts") } },
       optimizeDeps: { entries: [join(fixture, "index.html")] },
       plugins: [svelte()],
-      server: { host: "127.0.0.1", port: 0, watch: null, hmr: false },
+      appType: "mpa",
+      server: { host: "127.0.0.1", port: 0, watch: null, hmr: false, preTransformRequests: false },
       logLevel: "error",
     });
     await server.listen();
@@ -555,6 +562,7 @@ test("standalone notes refresh command cards and mentions without reprocessing M
     browser = await chromium.launch({ channel: process.platform === "win32" ? "msedge" : "chrome" });
     const page = await browser.newPage();
     page.setDefaultTimeout(6000);
+    await page.route("**/api/**", route => route.fulfill({ json: [] }));
     await page.route("**/api/daemons/peer/notes", route => route.fulfill({ json: [
       { id: "private", anchors: ["worktree:/project"], body: "Hidden text", secret: true },
     ] }));
@@ -566,7 +574,13 @@ test("standalone notes refresh command cards and mentions without reprocessing M
       { id: "card", anchors: ["worktree:/project"], kind: "link", target: { type: "command", value: "dev" }, body: "" },
       { id: "paper", anchors: ["worktree:/project"], body },
     ] }));
-    await page.goto(`http://127.0.0.1:${address.port}/test/${fixture.split(/[\\/]/).pop()}/index.html`);
+    await page.goto(`http://127.0.0.1:${address.port}/test/${fixture.split(/[\\/]/).pop()}/index.html`, { timeout: 30000 });
+    // Reproduce the dashboard's row visibility and absolute note layout.
+    await page.addStyleTag({ content: `
+      main.focused > div, .sticky-host.hidden { display:none }
+      .sticky-layer { position:absolute; top:0; left:300px }
+      .sticky { position:absolute; min-height:140px; width:240px }
+    ` });
     const paper = page.locator('[data-note-id="paper"]');
     await paper.getByText("@Chat 0").waitFor({ timeout: 5000 });
     assert.equal(await page.evaluate(() => (window as any).keyListeners.size), 0);
@@ -580,7 +594,7 @@ test("standalone notes refresh command cards and mentions without reprocessing M
     assert.equal(await page.locator(".command-url-port").textContent(), "3001");
     assert.equal(await page.evaluate(() => (window as any).sanitized), count);
     body = '**Updated** <img src="invalid" onerror="alert(1)">';
-    await page.getByText("Refresh notes").click();
+    await page.getByText("Refresh notes").dispatchEvent("click");
     await paper.getByText("Updated").waitFor({ timeout: 3000 });
     assert.equal(await paper.locator("[onerror]").count(), 0);
 
@@ -590,13 +604,78 @@ test("standalone notes refresh command cards and mentions without reprocessing M
     await paper.locator("textarea").waitFor({ state: "detached" });
 
     body = await page.evaluate(() => (window as any).attachment);
-    await page.getByText("Refresh notes").click();
+    await page.getByText("Refresh notes").dispatchEvent("click");
     await paper.locator(".sticky-detached-note").dispatchEvent("click");
     await page.locator(".attachment-media-modal").waitFor();
     await page.keyboard.press("Escape");
     await page.locator(".attachment-media-modal").waitFor({ state: "detached" });
     assert.equal(await page.evaluate(() => (window as any).keyListeners.size), 0);
 
+    const margins = await page.evaluate(async () => {
+      const row = document.querySelector<HTMLElement>("[data-wt-row]")!;
+      const settle = async () => {
+        for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame);
+      };
+      await settle();
+      const before = row.style.marginBottom;
+      await (window as any).setNoteFocus(true);
+      await settle();
+      const hidden = document.querySelector<HTMLElement>('[data-note-id="paper"]')!.offsetHeight;
+      const atExit = await (window as any).setNoteFocus(false);
+      await settle();
+      return { before, hidden, atExit, after: row.style.marginBottom };
+    });
+    assert(parseFloat(margins.before) > 0);
+    assert.equal(margins.hidden, 0);
+    assert.equal(margins.atExit, margins.before);
+    assert.equal(margins.after, margins.before);
+
+    // A tall paper retains the same scrollport and row spacing before
+    // and after leaving the viewport. A subsequent short edit must shrink.
+    const notesStyle = await page.addStyleTag({ path: join(root, "src/styles/notes.css") });
+    body = "## Checklist\n\n" + "- [ ] Verify change\n".repeat(300);
+    await page.getByText("Refresh notes").dispatchEvent("click");
+    const content = paper.locator(".sticky-body");
+    await content.getByText("Checklist").waitFor();
+    await page.waitForFunction(() => {
+      const body = document.querySelector('[data-note-id="paper"] .sticky-body');
+      return body && getComputedStyle(body).contentVisibility === "auto";
+    });
+    const dimensions = await content.evaluate(async (el) => {
+      const row = document.querySelector<HTMLElement>("[data-wt-row]")!;
+      const settle = async () => {
+        for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame);
+      };
+      await settle();
+      document.body.style.minHeight = "12000px";
+      const originalHeight = el.clientHeight;
+      window.scrollTo(0, 10000);
+      await settle();
+      const cappedHeight = el.clientHeight;
+      window.scrollTo(0, 0);
+      await settle();
+      el.scrollTop = 90;
+      await settle();
+      const before = [el.clientHeight, el.scrollHeight, el.scrollTop, row.style.marginBottom];
+      window.scrollTo(0, 10000);
+      await settle();
+      const away = el.clientHeight;
+      window.scrollTo(0, 0);
+      await settle();
+      const after = [el.clientHeight, el.scrollHeight, el.scrollTop, row.style.marginBottom];
+      document.body.style.minHeight = "";
+      return { originalHeight, cappedHeight, before, away, after };
+    });
+    assert.equal(dimensions.cappedHeight, dimensions.originalHeight);
+    assert.equal(dimensions.before[2], 90, JSON.stringify(dimensions));
+    assert.equal(dimensions.away, dimensions.before[0]);
+    assert.deepEqual(dimensions.after, dimensions.before);
+    body = "Short replacement";
+    await page.getByText("Refresh notes").dispatchEvent("click");
+    await content.getByText(body).waitFor();
+    assert(await content.evaluate((el) => el.clientHeight < innerHeight / 2 && el.scrollTop === 0));
+
+    await notesStyle.evaluate((el) => el.remove());
     const remote = page.locator('[data-note-id="private"]');
     const remove = remote.getByRole("button", { name: "Delete", exact: true });
     await remove.dispatchEvent("click");

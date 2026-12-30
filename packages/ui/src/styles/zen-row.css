@@ -64,6 +64,12 @@ main.zen-row > .menubar-stack:has(.agents-popover) {
   box-sizing: border-box;
 }
 
+/* The dashboard margin is retained inline so exiting Zen restores the
+   row offsets immediately. It must not shrink the fixed focus viewport. */
+.row.row-zen.row-notes-hidden {
+  margin-bottom: 0 !important;
+}
+
 /* In zen, .row-content is a viewport-pinned column flex. We anchor
    each section explicitly so any extra siblings (new-wt-form, etc.)
    can't shift the "elastic" slot onto the wrong child:
