@@ -670,6 +670,38 @@ test("standalone notes preserve Zen spacing and reader position and refresh ment
     assert.equal(dimensions.before[2], 90, JSON.stringify(dimensions));
     assert.equal(dimensions.away, dimensions.before[0]);
     assert.deepEqual(dimensions.after, dimensions.before);
+    await paper.dispatchEvent("dblclick");
+    const editor = paper.locator("textarea");
+    await editor.waitFor();
+    // A long draft is capped. Below that limit, check both directions
+    // of autosizing and count synchronous layout reads during typing.
+    await editor.fill("Short draft");
+    const sizing = await editor.evaluate((el: HTMLTextAreaElement) => {
+      const initial = el.clientHeight;
+      // Count synchronous reads by the app without changing their result.
+      const height = Object.getOwnPropertyDescriptor(Element.prototype, "scrollHeight")!.get!;
+      let reads = 0;
+      Object.defineProperty(el, "scrollHeight", { get() {
+        reads++;
+        return height.call(el);
+      } });
+      el.setRangeText("\n".repeat(12) + "Next step", el.value.length, el.value.length, "end");
+      el.dispatchEvent(new InputEvent("input", { bubbles: true }));
+      return {
+        initial, expanded: el.clientHeight, overflow: height.call(el) - el.clientHeight,
+        reads, native: CSS.supports("field-sizing", "content"),
+        focused: document.activeElement === el && el.selectionStart === el.value.length,
+      };
+    });
+    assert(sizing.focused);
+    assert(sizing.expanded > sizing.initial);
+    assert(sizing.overflow <= 1);
+    if (sizing.native) assert.equal(sizing.reads, 0);
+    await editor.fill("Short draft");
+    assert(await editor.evaluate(el => el.clientHeight) === sizing.initial);
+    await page.keyboard.press("Escape");
+    await content.getByText("Checklist").waitFor();
+
     body = "Short replacement";
     await page.getByText("Refresh notes").dispatchEvent("click");
     await content.getByText(body).waitFor();

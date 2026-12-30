@@ -1071,6 +1071,12 @@
 
 .sticky-body {
   word-break: break-word;
+}
+/* Keep a long editor in the same footprint as its scrollable paper.
+   Otherwise moving the caret to the end can scroll past entire rows
+   of sessions before the note's row margin catches up. */
+.sticky-body,
+.sticky .sticky-textarea {
   --paper-limit: 50vh;
   max-height: var(--paper-limit);
   overflow-y: auto;
@@ -1280,11 +1286,7 @@
   font-size: inherit;
   line-height: inherit;
   color: inherit;
-  /* No manual resize grip — the `autosize` Svelte action in
-     StickyNote.svelte rewrites `height` on every input event so the
-     textarea matches its content. Browsers that ship `field-sizing:
-     content` get the same behaviour natively without the JS round
-     trip (Chrome 123+, Safari 18+); older ones rely on the action. */
+  /* StickyNote supplies a JS fallback only on older engines. */
   resize: none;
   field-sizing: content;
   outline: none;
@@ -2017,12 +2019,19 @@
   align-items: center;
   justify-content: center;
 }
-.sticky-inline-sticker-img {
+.sticky-inline-sticker-img,
+.sticky-emoji-sticker-img {
+  position: relative;
+  overflow: clip;
   display: block;
   width: 1em;
   height: 1em;
-  background-repeat: no-repeat;
-  background-color: transparent;
+}
+.sticky-inline-sticker-img > img,
+.sticky-emoji-sticker-img > img {
+  position: absolute;
+  max-width: none;
+  pointer-events: none;
 }
 .missing-object-preview {
   display: inline-flex;
@@ -2541,11 +2550,6 @@
   user-select: none;
 }
 .sticky-emoji-sticker-img {
-  width: 1em;
-  height: 1em;
-  display: block;
-  background-repeat: no-repeat;
-  background-color: transparent;
   pointer-events: none;
   -webkit-user-drag: none;
   user-select: none;

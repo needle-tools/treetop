@@ -3490,13 +3490,20 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     const connections = new Set<number>();
     const sockets = new Set<WebSocketRoute>();
-    const notes = Array.from({ length: 250 }, (_, i) => ({
-      id: "paper-" + i, anchors: ["worktree:/project/" + i % 25], tags: [],
-      body: i < 25
-        ? "## Review\n\n" + "- [ ] Check the branch and test the changes\n".repeat(140 + 10 * i)
-        : "Review item **" + i + "**\n\n" + "Some longer text. ".repeat(i % 12),
-      createdAt: "2026-03-01T10:00:00Z", updatedAt: "2026-03-01T10:00:00Z",
-    }));
+    const notes = Array.from({ length: 250 }, (_, i) => {
+      const sticker = i >= 35 && i < 73;
+      const sheet = i % 10 === 5 ? "Stargaze/glow" : "Jungle/animals";
+      return {
+        id: "paper-" + i, anchors: ["worktree:/project/" + i % 25], tags: [],
+        kind: sticker ? "emoji" : undefined,
+        body: sticker
+          ? `sticker:${sheet}_4x4/${(i - 35 + 9) % 16}`
+          : i < 25
+            ? "## Review\n\n" + "- [ ] Check the branch and test the changes\n".repeat(140 + 10 * i)
+            : "Review item **" + i + "**\n\n" + "Some longer text. ".repeat(i % 12),
+        createdAt: "2026-03-01T10:00:00Z", updatedAt: "2026-03-01T10:00:00Z",
+      };
+    });
     let tick = 0;
     const timer = setInterval(() => {
       if (!sockets.size) return;
@@ -3536,6 +3543,12 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       };
       await ready(0);
       await waitForCondition(() => connections.size === 25, "Missing terminal subscriptions");
+      // Row positions are provisional until the notes reserve space.
+      // Every fixture row carries a full-height checklist.
+      await page.waitForFunction(() => {
+        const rows = document.querySelectorAll<HTMLElement>("main > [data-wt-row]");
+        return rows.length === 25 && [...rows].every(row => parseFloat(row.style.marginBottom) > 0);
+      });
       const scroll = (i: number) => rows.nth(i).evaluate(async el => {
         const frame = () => new Promise<number>(resolve => requestAnimationFrame(resolve));
         const start = scrollY, end = el.getBoundingClientRect().top + start;
@@ -3550,9 +3563,28 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
         return gaps;
       });
       const down = await scroll(22);
+      const landed = await rows.nth(22).evaluate(el => ({
+        top: el.getBoundingClientRect().top, y: scrollY, height: innerHeight,
+      }));
+      assert(Math.abs(landed.top) < landed.height / 2, JSON.stringify(landed));
       await ready(22);
       const up = await scroll(0);
       await ready(0);
+      // Cell 9 is column 1, row 2 on the 4x4 sheet. Check the actual
+      // image crop, including whether the offscreen asset decodes.
+      const stickers = page.locator(".sticky-emoji-sticker-img");
+      assert.equal(await stickers.count(), 38);
+      const sticker = page.locator('[data-note-id="paper-35"] .sticky-emoji-sticker-img');
+      const crop = await sticker.evaluate(async el => {
+        const image = el.querySelector("img");
+        if (!image) return null;
+        await image.decode();
+        const { clientWidth: w, clientHeight: h } = el;
+        return [image.decoding, getComputedStyle(el).overflow,
+          image.offsetWidth / w, image.offsetHeight / h,
+          image.offsetLeft / w, image.offsetTop / h];
+      });
+      assert.deepEqual(crop, ["async", "clip", 4, 4, -1, -2]);
       const gaps = [...down, ...up].sort((a, b) => a - b);
       const opened = await rows.evaluateAll(rows =>
         rows.flatMap((row, i) => row.querySelector(".xterm") ? [i] : []),
@@ -3565,6 +3597,30 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       assert.deepEqual(opened.filter(i => i > 1 && Math.abs(i - 22) > 1), []);
       assert.equal(await rows.first().evaluate(el => Math.round(el.getBoundingClientRect().top)), 0);
       await waitForCondition(() => sockets.size === 25, "Lost a terminal while scrolling");
+
+      // Editing a tall checklist should not move the next session by
+      // thousands of pixels or open terminals while the caret settles.
+      const paper = page.locator('[data-note-id="paper-0"]');
+      const rowTop = () => rows.nth(1).evaluate(el => el.getBoundingClientRect().top + scrollY);
+      const before = await rowTop();
+      await paper.dispatchEvent("dblclick");
+      const editor = paper.locator("textarea");
+      await editor.waitFor();
+      const position = await editor.evaluate((el: HTMLTextAreaElement) => ({
+        height: el.clientHeight, remaining: el.scrollHeight - el.scrollTop - el.clientHeight,
+        atEnd: el.selectionStart === el.value.length,
+      }));
+      assert(position.height <= 400 && position.height > 100, JSON.stringify(position));
+      assert(position.atEnd && Math.abs(position.remaining) <= 1, JSON.stringify(position));
+      await page.keyboard.type("Added detail");
+      await page.keyboard.press("Shift+Enter");
+      assert(Math.abs(await rowTop() - before) < 150);
+      assert.equal(await editor.evaluate(el => document.activeElement === el), true);
+      await page.keyboard.press("Escape");
+      await editor.waitFor({ state: "detached" });
+      assert.deepEqual(await rows.evaluateAll(items =>
+        items.flatMap((row, i) => row.querySelector(".xterm") ? [i] : []),
+      ), opened);
     } finally {
       clearInterval(timer);
       await page.close();

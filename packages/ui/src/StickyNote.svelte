@@ -36,7 +36,7 @@
   import {
     isLikelyMissingStickerToken,
     stickerFromToken,
-    stickerPreviewStyle,
+    type Sticker,
   } from "./sticker-packs";
   import DOMPurify from "dompurify";
   import AnchorPicker from "./AnchorPicker.svelte";
@@ -1646,10 +1646,8 @@
       // focus to MentionPicker, which manages its own input.
       queueMicrotask(() => {
         if (!textareaEl) return;
-        textareaEl.focus();
-        const end = textareaEl.value.length;
-        textareaEl.setSelectionRange(end, end);
         textareaEl.dispatchEvent(new Event("input", { bubbles: true }));
+        focusDraftEnd(textareaEl);
       });
     }
     return () => {
@@ -1881,6 +1879,14 @@
     }, DELETE_GRACE_MS);
   }
 
+  function focusDraftEnd(editor: HTMLTextAreaElement): void {
+    editor.focus();
+    const end = editor.value.length;
+    editor.setSelectionRange(end, end);
+    // Setting a range doesn't always reveal it in an overflowing textarea.
+    editor.scrollTop = editor.scrollHeight;
+  }
+
   function startEdit(): void {
     // Editing implies "I want to keep this note, just change it" —
     // cancel any in-flight delete so the user doesn't see their
@@ -1891,11 +1897,7 @@
     play("note-edit-start");
     if (!isLink) {
       queueMicrotask(() => {
-        if (textareaEl) {
-          textareaEl.focus();
-          const end = textareaEl.value.length;
-          textareaEl.setSelectionRange(end, end);
-        }
+        if (textareaEl) focusDraftEnd(textareaEl);
       });
     }
     // Link-kind: MentionPicker auto-focuses its own search input.
@@ -2436,15 +2438,13 @@
   );
   $: bottomVisualParts = visualPartsFor(bodyParts);
 
-  /** Svelte action: keep a textarea's height in lockstep with its
-   *  content so the user never sees a scrollbar or has to grab the
-   *  resize corner. The CSS sets `resize: none` + `field-sizing:
-   *  content` for browsers that support the modern property — this
-   *  is the JS fallback for everywhere else. Reset to 0 before
-   *  reading scrollHeight so shrinking back to a smaller value works
-   *  (scrollHeight is min-bounded by the current height in some
-   *  layout passes). */
+  // Native field sizing grows and shrinks with the draft. Explicitly
+  // resetting height and reading scrollHeight on every input would
+  // override that sizing and force layout before the next paint.
   function autosize(node: HTMLTextAreaElement) {
+    if (CSS.supports("field-sizing", "content")) return;
+    // Older engines need to clear the previous height before measuring
+    // or scrollHeight cannot shrink when text is deleted.
     const resize = () => {
       node.style.height = "0";
       node.style.height = `${node.scrollHeight}px`;
@@ -2603,6 +2603,25 @@
   </span>
 {/snippet}
 
+<!-- A background image can block a compositor commit while a large
+     sheet decodes on first scroll. Let the browser paint the frame
+     independently and crop to the same grid cell as the picker. -->
+{#snippet stickerCell(sticker: Sticker, className: string)}
+  {@const { cols, rows } = sticker.sheet.grid}
+  <span class={className}>
+    <img
+      src={sticker.sheet.url}
+      decoding="async"
+      draggable="false"
+      alt={sticker.label}
+      style:width={cols * 100 + "%"}
+      style:height={rows * 100 + "%"}
+      style:left={-(sticker.index % cols) * 100 + "%"}
+      style:top={-Math.floor(sticker.index / cols) * 100 + "%"}
+    />
+  </span>
+{/snippet}
+
 {#snippet attachmentPreview(
   attachment: InlineAttachment,
   mode: "detached" | "stack" | "media",
@@ -2646,11 +2665,7 @@
           : "sticky-detached-emoji"}
         class:sticky-trailing-sticker={sticker !== null}
         class:sticky-detached-sticker={sticker !== null}
-        >{#if sticker !== null}<span
-            class="sticky-inline-sticker-img"
-            style={stickerPreviewStyle(sticker)}
-            aria-label={sticker.label}
-          ></span>{:else}{attachment.body}{/if}</span
+        >{#if sticker !== null}{@render stickerCell(sticker, "sticky-inline-sticker-img")}{:else}{attachment.body}{/if}</span
       >
     {/if}
   {:else if attachment.kind === "note"}
@@ -2903,11 +2918,7 @@
         ? `Missing sticker: ${note.body}`
         : "Drag to move — double-click to resize"}
       >{#if bodySticker !== null}
-        <span
-          class="sticky-emoji-sticker-img"
-          style={stickerPreviewStyle(bodySticker)}
-          aria-label={bodySticker.label}
-        ></span>
+        {@render stickerCell(bodySticker, "sticky-emoji-sticker-img")}
       {:else if shouldRenderMissingSticker}
         {@render missingObjectPreview(note.body, "sticker", "sticker")}
       {:else if isAppIconBody && appIconName}
