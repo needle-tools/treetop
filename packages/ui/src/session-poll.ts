@@ -172,8 +172,8 @@ export interface SessionPollerDeps {
 
 export interface SessionPoller {
   register: (reg: SessionPollReg) => () => void;
-  /** Run one poll cycle now. Resolves when all daemons' requests settle. */
-  tick: () => Promise<void>;
+  /** Timer/resume polls all daemons. A column only needs its own daemon. */
+  tick: (scope?: { daemonId: string | undefined }) => Promise<void>;
   /** Number of registered sources (for the singleton's timer lifecycle). */
   size: () => number;
 }
@@ -186,15 +186,13 @@ function sessionCacheKey(daemonId: string | undefined, source: string): string {
 }
 
 export function createSessionPoller(deps: SessionPollerDeps): SessionPoller {
-  const regs = new Map<symbol, RegState>();
+  const byDaemon = new Map<string | undefined, Set<RegState>>();
   const sessionCache = new Map<string, CachedSessionBody>();
   let sessionCacheChars = 0;
   // Per-daemon active-sends cache so a 304 (nothing in flight) still lets us
   // recompute slices for newly-registered columns without a re-fetch.
   const activeSendsEtag = new Map<string | undefined, string>();
   const activeSendsList = new Map<string | undefined, InflightRec[]>();
-  let runningTick: Promise<void> | null = null;
-  let rerunRequested = false;
 
   function cachedSession(key: string): CachedSessionBody | undefined {
     const cached = sessionCache.get(key);
@@ -236,23 +234,25 @@ export function createSessionPoller(deps: SessionPollerDeps): SessionPoller {
   }
 
   function register(reg: SessionPollReg): () => void {
-    const key = Symbol(reg.source);
+    const group = byDaemon.get(reg.daemonId) ?? new Set<RegState>();
+    byDaemon.set(reg.daemonId, group);
     const cacheKey = sessionCacheKey(reg.daemonId, reg.source);
     const allowSessionBody = reg.shouldPollSession?.() !== false;
     const cached = allowSessionBody ? cachedSession(cacheKey) : undefined;
-    regs.set(key, {
+    const state: RegState = {
       reg,
       etag: cached?.etag ?? undefined,
       lastBody: cached?.body,
       messageHashes: cached?.messageHashes,
-    });
+    };
+    group.add(state);
     if (cached) {
       queueMicrotask(() => {
-        if (regs.has(key)) reg.onSession(cached.body, cached.etag);
+        if (group.has(state)) reg.onSession(cached.body, cached.etag);
       });
     }
     return () => {
-      regs.delete(key);
+      if (group.delete(state) && !group.size) byDaemon.delete(reg.daemonId);
     };
   }
 
@@ -273,9 +273,9 @@ export function createSessionPoller(deps: SessionPollerDeps): SessionPoller {
     return Number.isInteger(value) && value && value > 0 ? value : undefined;
   }
 
-  async function pollDaemon(daemonId: string | undefined, group: RegState[]) {
+  async function pollSessions(daemonId: string | undefined, group: Set<RegState>) {
     // 1) One batched session request for every source on this daemon.
-    const sessionGroup = group.filter(
+    const sessionGroup = [...group].filter(
       (g) => g.reg.shouldPollSession?.() !== false,
     );
     if (sessionGroup.length > 0) {
@@ -318,7 +318,7 @@ export function createSessionPoller(deps: SessionPollerDeps): SessionPoller {
           const bySource = new Map(sessionGroup.map((g) => [g.reg.source, g]));
           for (const result of results) {
             const g = bySource.get(result.source);
-            if (!g) continue;
+            if (!g || !group.has(g)) continue;
             if (result.status === 200) {
               g.etag = result.etag;
               g.messageHashes = result.messageHashes;
@@ -379,7 +379,9 @@ export function createSessionPoller(deps: SessionPollerDeps): SessionPoller {
         // Network blip — keep cached state, try again next tick.
       }
     }
+  }
 
+  async function pollActiveSends(daemonId: string | undefined, group: Set<RegState>) {
     // 2) One global active-sends poll for this daemon, sliced per column.
     let list = activeSendsList.get(daemonId) ?? [];
     try {
@@ -434,39 +436,46 @@ export function createSessionPoller(deps: SessionPollerDeps): SessionPoller {
     );
   }
 
-  async function runTick(): Promise<void> {
-    if (deps.isIdle()) return;
-    if (regs.size === 0) return;
-    const byDaemon = new Map<string | undefined, RegState[]>();
-    for (const g of regs.values()) {
-      const arr = byDaemon.get(g.reg.daemonId);
-      if (arr) arr.push(g);
-      else byDaemon.set(g.reg.daemonId, [g]);
-    }
-    await Promise.all(
-      [...byDaemon].map(([daemonId, group]) => pollDaemon(daemonId, group)),
-    );
-  }
-
-  function tick(): Promise<void> {
-    if (runningTick) {
-      rerunRequested = true;
-      return runningTick;
-    }
-    runningTick = (async () => {
-      try {
-        do {
-          rerunRequested = false;
-          await runTick();
-        } while (rerunRequested);
-      } finally {
-        runningTick = null;
+  // One pending refresh per endpoint and daemon. A slow peer or send
+  // indicator must not block a newly visible transcript. Re-read the
+  // registrations at dispatch time so a queued request uses the latest
+  // viewport, cursors and requested history window.
+  function coalesce(
+    poll: typeof pollSessions,
+    after?: (daemonId: string | undefined) => Promise<void>,
+  ) {
+    type Flight = { request: Promise<void>; next?: Promise<void> };
+    const running = new Map<string | undefined, Flight>();
+    function request(daemonId: string | undefined): Promise<void> {
+      const group = byDaemon.get(daemonId);
+      if (!group || deps.isIdle()) return Promise.resolve();
+      const active = running.get(daemonId);
+      if (active) {
+        return active.next ??= active.request.then(() => request(daemonId));
       }
-    })();
-    return runningTick;
+      const pending = poll(daemonId, group).finally(() => running.delete(daemonId));
+      running.set(daemonId, { request: pending });
+      // Run the follow-up once per actual batch, outside the batch lock.
+      // The first body may supply the session ID used for send indicators.
+      return after ? pending.then(() => after(daemonId)) : pending;
+    }
+    return request;
   }
 
-  return { register, tick, size: () => regs.size };
+  const sends = coalesce(pollActiveSends);
+  const sessions = coalesce(pollSessions, sends);
+  async function tick(scope?: { daemonId: string | undefined }): Promise<void> {
+    if (scope) return sessions(scope.daemonId);
+    await Promise.all([...byDaemon.keys()].map(sessions));
+  }
+
+  function size(): number {
+    let count = 0;
+    for (const group of byDaemon.values()) count += group.size;
+    return count;
+  }
+
+  return { register, tick, size };
 }
 
 // --- Module singleton: real fetch + idle gate + a single 2 s interval -------
@@ -517,9 +526,8 @@ function queueImmediateTick() {
   }, INITIAL_TICK_GRACE_MS);
 }
 
-export function requestSessionPollNow(): Promise<void> {
-  if (singleton.size() === 0) return Promise.resolve();
-  return singleton.tick();
+export function requestSessionPollNow(scope?: { daemonId: string | undefined }): Promise<void> {
+  return singleton.tick(scope);
 }
 
 /**

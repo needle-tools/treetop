@@ -94,13 +94,6 @@ export function dockToggleOffset(opts: {
   return Math.max(-slack, Math.min(slack, wanted));
 }
 
-export function shouldMeasureDockBackdrop(
-  showLabels: boolean,
-  dotCount: number,
-): boolean {
-  return showLabels && dotCount > 0;
-}
-
 /** Preserve the dock's two-bounces-per-ten-seconds cadence while removing the
  * active CSS timeline during the long still portion. A completed finite
  * animation can be de-promoted; an `infinite` animation whose keyframes happen

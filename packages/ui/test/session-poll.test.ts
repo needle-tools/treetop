@@ -168,6 +168,131 @@ describe("createSessionPoller", () => {
     expect(got).toEqual(['{"v":1}']);
   });
 
+  test("a newly visible transcript loads while a peer batch and local send indicators are stalled", async () => {
+    const blocked = Promise.withResolvers<void>();
+    const sendsStarted = Promise.withResolvers<void>();
+    const batches: string[][] = [];
+    let peerBatches = 0;
+    let activeReads = 0;
+    const poller = createSessionPoller({
+      isIdle: () => false,
+      fetchImpl: async (url, init) => {
+        if (String(url).includes("batch")) {
+          const sources = JSON.parse(String(init?.body)).sources.map((s: {source: string}) => s.source);
+          if (String(url).includes("/daemons/")) {
+            peerBatches++;
+            await blocked.promise;
+          } else batches.push(sources);
+          return jsonResponse({ results: sources.map((source: string) => ({
+            source, status: 200, body: source, etag: "v1",
+          })) });
+        }
+        activeReads++;
+        sendsStarted.resolve();
+        await blocked.promise;
+        return jsonResponse([]);
+      },
+    });
+    let visible = "first";
+    const seen: string[] = [];
+    for (const source of ["first", "next", "peer"]) {
+      poller.register({
+        source, daemonId: source === "peer" ? "remote" : undefined,
+        shouldPollSession: () => source === "peer" || visible === source,
+        getSessionId: () => source, onSession: text => seen.push(text), onInflight: noop,
+      });
+    }
+    const first = poller.tick();
+    await sendsStarted.promise;
+    visible = "next";
+    const second = poller.tick();
+    try {
+      // Give the already available local response a turn to dispatch.
+      await Bun.sleep(0);
+      expect(batches).toEqual([["first"], ["next"]]);
+      expect(seen).toEqual(["first", "next"]);
+      expect(peerBatches).toBe(1);
+      expect(activeReads).toBe(1);
+    } finally {
+      blocked.resolve();
+      await Promise.all([first, second]);
+    }
+    expect(seen).toEqual(["first", "next", "peer"]);
+    expect(peerBatches).toBe(2);
+  });
+
+  test("a source replaced mid-request cannot deliver old messages or badges into its former column", async () => {
+    const batch = Promise.withResolvers<Response>();
+    const delivered: string[] = [];
+    const poller = createSessionPoller({
+      isIdle: () => false,
+      fetchImpl: async url => String(url).includes("batch")
+        ? batch.promise : jsonResponse([{ id: "send", sessionId: "old" }]),
+    });
+    const unregister = poller.register({
+      source: "old", getSessionId: () => "old",
+      onSession: body => delivered.push(body), onInflight: () => delivered.push("badge"),
+    });
+    const inProgress = poller.tick();
+    unregister();
+    batch.resolve(jsonResponse({ results: [
+      { source: "old", status: 200, body: "old body", etag: "v1" },
+    ] }));
+    await inProgress;
+    expect(delivered).toEqual([]);
+  });
+
+  test("a burst during a poll coalesces into one fresh read of the latest viewport", async () => {
+    const gate = Promise.withResolvers<void>();
+    const batches: string[][] = [];
+    let sends = 0;
+    let visible = 0;
+    const poller = createSessionPoller({
+      isIdle: () => false,
+      fetchImpl: async (url, init) => {
+        if (String(url).includes("batch")) {
+          batches.push(JSON.parse(String(init?.body)).sources.map((s: {source: string}) => s.source));
+          await gate.promise;
+          return jsonResponse({ results: [] });
+        }
+        sends++;
+        return jsonResponse([]);
+      },
+    });
+    for (let i = 0; i < 50; i++) {
+      poller.register({
+        source: String(i), shouldPollSession: () => visible === i,
+        getSessionId: () => undefined, onSession: noop, onInflight: noop,
+      });
+    }
+    const requests = Array.from({ length: 50 }, (_, i) => {
+      visible = i;
+      return poller.tick();
+    });
+    gate.resolve();
+    await Promise.all(requests);
+    expect(batches).toEqual([["0"], ["49"]]);
+    expect(sends).toBe(2);
+  });
+
+  test("explicit local and remote refreshes only request their own daemon", async () => {
+    const { fn, calls } = makeFetch(url => jsonResponse(url.includes("batch") ? { results: [] } : []));
+    const poller = createSessionPoller({ fetchImpl: fn, isIdle: () => false });
+    for (const daemonId of [undefined, "peer"]) {
+      poller.register({
+        source: "work", daemonId,
+        getSessionId: () => undefined, onSession: noop, onInflight: noop,
+      });
+    }
+    await poller.tick({ daemonId: undefined });
+    expect(calls.map(c => c.url)).toEqual(["/api/sessions/batch", "/api/active-sends"]);
+    calls.length = 0;
+    await poller.tick({ daemonId: "peer" });
+    expect(calls.map(c => c.url)).toEqual([
+      "/api/daemons/peer/sessions/batch", "/api/daemons/peer/active-sends",
+    ]);
+  });
+
   test("times out stuck requests so later session polls can recover", async () => {
     const calls: string[] = [];
     let batchAttempt = 0;

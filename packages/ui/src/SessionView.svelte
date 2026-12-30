@@ -1078,12 +1078,13 @@
       cancelReveal = scheduleDashboardReveal(() => {
         cancelReveal = undefined;
         columnNearViewport = true;
-        void requestSessionPollNow();
+        // Live app-server columns hydrate via their own event stream.
+        if (unregisterPoll) void requestSessionPollNow({ daemonId });
       });
       return;
     }
+    // Initial registration queues one shared refresh after mount.
     columnNearViewport = near;
-    if (near) void requestSessionPollNow();
   }
 
   function observeSessionVisibility(): void {
@@ -2319,7 +2320,7 @@
       scrollTop: el.scrollTop,
     };
     setVisualTailFollowPaused(true);
-    void requestSessionPollNow().finally(() => {
+    void requestSessionPollNow({ daemonId }).finally(() => {
       visualHistoryRequestInFlight = false;
     });
   }
@@ -2713,7 +2714,7 @@
     loading = true;
     error = "";
     try {
-      await requestSessionPollNow();
+      await requestSessionPollNow({ daemonId });
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     } finally {
@@ -6226,10 +6227,14 @@
       daemonId,
       getSessionId: () => session?.sessionId,
       getMinMessages: () => visualHistoryMinMessages,
+      // Skip passing rows before reading layout. Keep the geometry check
+      // for a previously visible row that just folded or entered Zen,
+      // before its observer has delivered the exit.
       shouldPollSession: () =>
-        sessionElementNearViewport() &&
+        columnNearViewport &&
         ollamaStreamingIdx === null &&
-        !codexAppHistorySourceActive,
+        !codexAppHistorySourceActive &&
+        sessionElementNearViewport(),
       onSession: (bodyText, etag) => {
         if (ollamaStreamingIdx !== null || codexAppHistorySourceActive) return;
         if (bodyText === lastResponseBody) return;

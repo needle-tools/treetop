@@ -3519,6 +3519,23 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       }));
     }, 60);
     try {
+      const requested = new Set<number>();
+      let batches = 0;
+      await page.route("**/api/sessions/batch", route => {
+        batches++;
+        const { sources } = route.request().postDataJSON();
+        const results = sources.map(({ source }: { source: string }) => {
+          const index = Number(source.split("/")[2]);
+          requested.add(index);
+          if (!source.endsWith("/claude.jsonl")) return { source, status: 304 };
+          const body = JSON.stringify({
+            agent: "claude", sessionId: "mixed-" + index, cwd: "/project/" + index,
+            messages: [{ role: "user", blocks: [{ type: "text", text: "Review project " + index }] }],
+          });
+          return { source, body, status: 200, etag: "v1" };
+        });
+        return route.fulfill({ json: { results } });
+      });
       await page.route("**/api/notes", route => route.fulfill({ json: notes }));
       await page.route("**/api/codex-app/thread?**", route => {
         const data = threadPage(false);
@@ -3550,12 +3567,17 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
         return rows.length === 25 && [...rows].every(row => parseFloat(row.style.marginBottom) > 0);
       });
       const scroll = (i: number) => rows.nth(i).evaluate(async el => {
+        const path = "/src/session-poll.ts";
+        const { requestSessionPollNow } = await import(/* @vite-ignore */path);
         const frame = () => new Promise<number>(resolve => requestAnimationFrame(resolve));
         const start = scrollY, end = el.getBoundingClientRect().top + start;
         const gaps: number[] = [];
         let last = await frame();
         for (let step = 1; step <= 64; step++) {
           window.scrollTo(0, start + (end - start) * step / 64);
+          // Exercise the same shared refresh as a timer or app resume
+          // while rows are still crossing the viewport.
+          if (step % 8 === 0) void requestSessionPollNow();
           const next = await frame();
           gaps.push(next - last);
           last = next;
@@ -3589,12 +3611,13 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       const opened = await rows.evaluateAll(rows =>
         rows.flatMap((row, i) => row.querySelector(".xterm") ? [i] : []),
       );
-      console.info("Mixed scroll", { opened, p95: gaps[Math.floor(gaps.length * 0.95)], max: gaps.at(-1) });
+      console.info("Mixed scroll", { opened, batches, requested: [...requested], p95: gaps[Math.floor(gaps.length * 0.95)], max: gaps.at(-1) });
       assert(tick > 0);
       assert.equal(await rows.count(), 25);
       assert.equal(await page.locator(".session-col").count(), 50);
       // Include the 300px overscan adjacent to the start and the stop.
       assert.deepEqual(opened.filter(i => i > 1 && Math.abs(i - 22) > 1), []);
+      const passing = [...requested].filter(i => i > 1 && Math.abs(i - 22) > 1);
       assert.equal(await rows.first().evaluate(el => Math.round(el.getBoundingClientRect().top)), 0);
       await waitForCondition(() => sockets.size === 25, "Lost a terminal while scrolling");
 
@@ -3621,6 +3644,13 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       assert.deepEqual(await rows.evaluateAll(items =>
         items.flatMap((row, i) => row.querySelector(".xterm") ? [i] : []),
       ), opened);
+
+      // A jump that lands must hydrate the Claude transcript immediately.
+      await rows.nth(11).evaluate(el => el.scrollIntoView({ block: "start" }));
+      await ready(11);
+      await rows.nth(11).getByText("Review project 11", { exact: true }).first().waitFor();
+      assert(requested.has(11));
+      assert.deepEqual(passing, [], "Fetched transcripts for rows crossed in a fling");
     } finally {
       clearInterval(timer);
       await page.close();
@@ -3706,6 +3736,61 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       } finally { await page.close(); }
     }, 30000);
   }
+
+  test("the dock backdrop covers expanded labels without measuring every row", async () => {
+    const page = await browser.newPage({ viewport: { width: 900, height: 440 }, reducedMotion: "no-preference" });
+    try {
+      await page.goto(`${origin}/test/browser/session-view-lifecycle.html?dock-probe`);
+      const dock = page.locator(".dock-scroll");
+      const row = dock.locator(".agent-shell").first();
+      await row.waitFor();
+      const label = row.locator(".dock-label");
+      const backdrop = page.locator(".dock-backdrop");
+      assert.equal(await backdrop.isVisible(), false);
+      await dock.locator("[data-dock-row-offscreen]").first().waitFor({ state: "attached" });
+      const collapsed = await dock.evaluate(el => {
+        let reads = 0, visible = 0, clipped = 0;
+        for (const dot of el.querySelectorAll(".dock-dot")) {
+          const measure = dot.getBoundingClientRect.bind(dot);
+          dot.getBoundingClientRect = () => {
+            reads++;
+            return measure();
+          };
+        }
+        el.addEventListener("transitionrun", ev => {
+          if (!(ev.target instanceof Element) || !ev.target.matches(".dock-label")) return;
+          if (ev.target.closest("[data-dock-row-offscreen]")) clipped++;
+          else visible++;
+        });
+        Object.defineProperty(el, "dockStats", { get: () => ({ reads, visible, clipped }) });
+        return el.clientWidth;
+      });
+      const started = Date.now();
+      await row.hover();
+      await waitForCondition(() => label.evaluate(el =>
+        getComputedStyle(el).opacity === "1" && el.clientWidth > 0,
+      ), "Dock label did not open");
+      const elapsed = Date.now() - started;
+      const { reads, visible, clipped } = await dock.evaluate(el => Reflect.get(el, "dockStats"));
+      const surface = await backdrop.boundingBox();
+      const box = await label.boundingBox();
+      assert(surface && box);
+      console.info("Dock expansion", { reads, visible, clipped, elapsed, height: surface.height });
+      assert(surface.height <= 450, "Backdrop should fit the viewport even in a long dock");
+      assert(surface.x + surface.width >= box.x + box.width);
+      assert(await label.evaluate(el => {
+        const rect = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(rect.right - 2, rect.top + rect.height / 2));
+      }), "Expanded label should accept clicks");
+      assert(reads < 10, "Expanding the dock read the entire list");
+      assert(visible > 0, "Visible labels lost their reveal animation");
+      assert.equal(clipped, 0, "Clipped labels started transitions");
+      await page.mouse.move(890, 400);
+      await backdrop.waitFor({ state: "hidden" });
+      await waitForCondition(() => dock.evaluate((el, width) => el.clientWidth === width, collapsed),
+        "Collapsed dock kept covering the dashboard");
+    } finally { await page.close(); }
+  }, 30000);
 
   test("a long dock keeps the same scroll range and animates the rows in view", async () => {
     const page = await browser.newPage({ viewport: { width: 900, height: 440 } });

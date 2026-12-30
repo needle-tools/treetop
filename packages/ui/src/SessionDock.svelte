@@ -97,7 +97,7 @@
    *              scroll the strip, flash the column briefly).
    *  - Hover  -> tooltip with repo/branch + title + last user prompt.
    */
-  import { createEventDispatcher, onDestroy, onMount, tick } from "svelte";
+  import { createEventDispatcher, onDestroy, onMount } from "svelte";
   import ChatPreview from "./ChatPreview.svelte";
   import DirtyGlyph from "./DirtyGlyph.svelte";
   import SearchIconButton from "./SearchIconButton.svelte";
@@ -110,7 +110,6 @@
     dockArrowAnimationDelayMs,
     dockToggleOffset,
     reposWithLiveSessions,
-    shouldMeasureDockBackdrop,
     splitDockEntries,
   } from "./dock-split";
   import { GIT_AHEAD, GIT_BEHIND } from "./icons";
@@ -317,6 +316,7 @@
       clearTimeout(dockArrowAnimationTimer);
       dockArrowAnimationTimer = null;
     }
+    if (anchorFrame !== undefined) cancelAnimationFrame(anchorFrame);
     window.removeEventListener("resize", clampPreviewTop);
     window.removeEventListener("resize", updateToggleAnchor);
     previewResizeObs?.disconnect();
@@ -336,56 +336,19 @@
     previewResizeObs = null;
   }
 
-  /** Measure the bounding box of all dock dots + tools and size
-   *  the backdrop element to cover exactly that area — one continuous
-   *  surface behind the dot column, no per-row gaps. */
-  function updateBackdrop(): void {
-    if (!backdropEl || !dockEl) return;
-    const dots = dockEl.querySelectorAll<HTMLElement>(".dock-dot, .dock-tools");
-    if (!shouldMeasureDockBackdrop(showLabels, dots.length)) {
-      backdropEl.style.display = "none";
-      return;
-    }
-    const dockRect = dockEl.getBoundingClientRect();
-    let minY = Infinity;
-    let maxY = -Infinity;
-    let maxRight = 0;
-    for (const dot of dots) {
-      const r = dot.getBoundingClientRect();
-      if (r.height === 0) continue;
-      if (r.top < minY) minY = r.top;
-      if (r.bottom > maxY) maxY = r.bottom;
-      if (r.right > maxRight) maxRight = r.right;
-    }
-    if (minY >= maxY) {
-      backdropEl.style.display = "none";
-      return;
-    }
-    const pad = 4;
-    const sidePad = 6;
-    backdropEl.style.display = "block";
-    backdropEl.style.top = `${minY - dockRect.top - pad}px`;
-    backdropEl.style.left = `${-sidePad}px`;
-    backdropEl.style.height = `${maxY - minY + pad * 2}px`;
-    backdropEl.style.width = `${maxRight - dockRect.left + pad + sidePad}px`;
+  // Moving a row across the toggle can change its centre without
+  // changing the dock's height. Size changes use the observer below.
+  let anchorFrame: number | undefined;
+  function scheduleToggleAnchor() {
+    if (anchorFrame !== undefined) return;
+    anchorFrame = requestAnimationFrame(() => {
+      anchorFrame = undefined;
+      updateToggleAnchor();
+    });
   }
-
-  // Re-measure backdrop whenever entries/filter change or labels toggle.
-  // tick() waits for Svelte's DOM flush; rAF waits for layout/paint.
-  // Reference all deps in the block body so Svelte tracks them
-  // unconditionally (a comma expression would gate on the last value).
   $: {
     void split;
-    void showLabels;
-    void showInactive;
-    if (dockEl) {
-      void tick().then(() =>
-        requestAnimationFrame(() => {
-          updateBackdrop();
-          updateToggleAnchor();
-        }),
-      );
-    }
+    if (dockEl) scheduleToggleAnchor();
   }
 
   function isPulsing(e: DockEntry, now: number): boolean {
@@ -527,7 +490,6 @@
    *  — without it, hovering a row near the bottom of the screen lets
    *  the preview spill off the visible area. */
   let dockEl: HTMLElement | null = null;
-  let backdropEl: HTMLElement | null = null;
   let toggleEl: HTMLElement | null = null;
   let scrollEl: HTMLElement | null = null;
   let previewEl: HTMLElement | null = null;
@@ -877,11 +839,7 @@
     }}
     on:focusin={onDockEnter}
   >
-    <!-- Continuous surface behind the dot column. Sized by JS to
-         cover exactly the first dot through the last dot + toggle,
-         so there are no per-row gaps. Hidden when labels are off. -->
     <div
-      bind:this={backdropEl}
       class="dock-backdrop"
       class:visible={showLabels}
       aria-hidden="true"
@@ -1414,6 +1372,7 @@
   .dock-scroll :global([data-dock-row-offscreen] *::before),
   .dock-scroll :global([data-dock-row-offscreen] *::after) {
     animation: none !important;
+    transition: none !important;
   }
 
   /* On narrow viewports the dock would eat into the (already cramped)
@@ -1425,6 +1384,8 @@
     }
   }
   .session-dock {
+    --dock-pad-y: 0.15rem;
+    --dock-pad-x: 0.5rem;
     position: fixed;
     /* Vertically centred anchor. When the scroll column is shorter
        than the viewport the whole dock floats centered; when it
@@ -1473,7 +1434,7 @@
     display: flex;
     flex-direction: column;
     align-items: stretch;
-    padding: 0.15rem 0.5rem;
+    padding: var(--dock-pad-y) var(--dock-pad-x);
     max-height: 100vh;
     overflow-y: auto;
     overflow-x: visible;
@@ -1513,15 +1474,13 @@
       transparent
     );
   }
-  /* Faint 20%-text outline on hover so the dock's frame is
-     perceptible alongside the page-bg card and revealed labels.
-     Resting state stays chrome-free. */
-  /* Continuous backdrop behind the dot column. Positioned absolutely
-     inside the dock, sized by JS (updateBackdrop) to cover exactly
-     the bounding box of all visible dots + toggle. Only visible when
-     labels are shown — resting state is chrome-free. */
+  /* The scroller stretches to the labels and caps at the viewport.
+     Follow its box throughout expansion, even while rows scroll past. */
   .dock-backdrop {
     position: absolute;
+    inset-block: calc(var(--dock-pad-y) - 4px);
+    left: -6px;
+    right: calc(var(--dock-pad-x) - 4px);
     display: none;
     background: var(--surface-0, #23261d);
     border-radius: 12px;
@@ -1532,15 +1491,9 @@
     opacity: 0;
   }
   .dock-backdrop.visible {
+    display: block;
     opacity: 1;
-    /* Bridge the dead gaps between dots. The backdrop covers the exact
-       bounding box of the dot column (gaps + repo-group margins
-       included), so capturing pointer events here keeps the cursor
-       "inside" the dock while sliding between dots — without it,
-       crossing a gap reports a relatedTarget outside the dock and the
-       100ms dismiss timer closes it mid-hover. It sits at z-index 0
-       under the dots (z-index 1), so it never steals a dot click, and
-       it's display:none at rest, so click-through stays intact. */
+    /* Bridge gaps between dots without stealing clicks from the scroller. */
     pointer-events: auto;
   }
   /* While a click is being acted on (smooth-scroll to the picked

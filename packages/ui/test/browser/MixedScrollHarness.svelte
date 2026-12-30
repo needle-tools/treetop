@@ -17,9 +17,15 @@
   {#each repos as repo, i}
     <section data-wt-row={repo.path}>
       <div class="session-col">
-        <SessionView agent="codex" source={codexAppSource("mixed-" + i)}
-          resumeSessionId={"mixed-" + i} wtPath={repo.path}
-          visualAppEnabled initialMode="read" spawnReady={false} />
+        {#if i % 2}
+          <SessionView agent="claude" source={repo.path + "/claude.jsonl"}
+            resumeSessionId={"mixed-" + i} wtPath={repo.path}
+            initialMode="read" spawnReady={false} />
+        {:else}
+          <SessionView agent="codex" source={codexAppSource("mixed-" + i)}
+            resumeSessionId={"mixed-" + i} wtPath={repo.path}
+            visualAppEnabled initialMode="read" spawnReady={false} />
+        {/if}
       </div>
       <div class="session-col">
         <SessionView agent={i % 2 ? "claude" : "codex"} source={"/project/" + i + "/terminal.jsonl"}

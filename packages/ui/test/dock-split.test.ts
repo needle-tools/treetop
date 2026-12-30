@@ -3,7 +3,6 @@ import {
   dockArrowAnimationDelayMs,
   dockToggleOffset,
   reposWithLiveSessions,
-  shouldMeasureDockBackdrop,
   splitDockEntries,
   type SplittableDockEntry,
 } from "../src/dock-split";
@@ -294,16 +293,5 @@ describe("dockToggleOffset", () => {
         toggleCenter: 1100,
       }),
     ).toBe(0);
-  });
-});
-
-describe("shouldMeasureDockBackdrop", () => {
-  test("does not measure while labels are hidden", () => {
-    expect(shouldMeasureDockBackdrop(false, 50)).toBe(false);
-  });
-
-  test("measures only when visible and non-empty", () => {
-    expect(shouldMeasureDockBackdrop(true, 0)).toBe(false);
-    expect(shouldMeasureDockBackdrop(true, 1)).toBe(true);
   });
 });
