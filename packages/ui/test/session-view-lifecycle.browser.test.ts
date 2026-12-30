@@ -3541,7 +3541,15 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       const refresh = Promise.withResolvers<void>();
       let coldRequested = false;
       await page.route("**/api/session/preview?**", async route => {
-        previews.push(new URL(route.request().url()).searchParams.get("source")!);
+        const source = new URL(route.request().url()).searchParams.get("source")!;
+        if (source !== "/project/23/claude.jsonl") {
+          const index = Number(source.split("/")[2]);
+          return route.fulfill({ json: [
+            { role: "user", blocks: [{ type: "text", text: "Review project " + index }] },
+            { role: "assistant", blocks: [{ type: "text", text: "Recent answer " + index }] },
+          ] });
+        }
+        previews.push(source);
         const revisiting = previews.length > 1;
         if (revisiting) await refresh.promise;
         return route.fulfill({ json: [
@@ -3700,6 +3708,10 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       assert.equal(coldRequested, false);
       assert.equal(await coldRow.locator(".xterm").count(), 0);
       assert.deepEqual(previews, ["/project/23/claude.jsonl"]);
+      // An index entry may be the first prompt from a week-old log.
+      // Verify an answer is already present before landing, not just text.
+      await rows.nth(19).getByText("Recent answer 19").waitFor({ timeout: 3000 });
+      assert(!requested.has(19));
       const up = await scroll(0);
       await ready(0);
       await rememberView(0);
@@ -3801,13 +3813,26 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       assert.equal(await coldRow.locator(".xterm").count(), 0);
       // No index and no retained session. Keep the bounded preview
       // visible through a delayed full read, without inventing history.
-      const coldStart = performance.now();
-      await coldRow.evaluate(el => el.scrollIntoView({ block: "start" }));
       try {
+        const landing = await coldRow.evaluate(async el => {
+          const start = performance.now();
+          el.scrollIntoView({ block: "start" });
+          const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+          await frame();
+          const answer = el.querySelector(".session-body-deferred p:last-child");
+          const rect = answer?.getBoundingClientRect();
+          const visible = !!rect && rect.top < innerHeight && rect.bottom > 0 &&
+            rect.height > 0 && answer?.textContent === "Cold reply";
+          const firstFrame = performance.now() - start;
+          await frame();
+          return { visible, firstFrame, nextFrame: performance.now() - start };
+        });
+        console.info("Cold landing in page", landing);
+        assert(landing.visible, "Returning to the cold transcript missed the first frame");
         const preview = coldRow.locator(".session-body-deferred").first();
         await preview.getByText("Cold reply").waitFor({ timeout: 3000 });
-        console.info("Cold preview visible after ms", Math.round(performance.now() - coldStart));
         await waitForCondition(() => coldRequested, "Missing cold transcript request");
+        await coldRow.getByRole("status").filter({ hasText: /loading session/i }).waitFor({ timeout: 2000 });
         assert((await preview.innerText()).includes("Cold prompt"));
         assert.deepEqual(previews, ["/project/23/claude.jsonl", "/project/23/claude.jsonl"],
           "Returning to the row must request a fresh preview");
@@ -3820,6 +3845,8 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
         cold.resolve();
       }
       await ready(23);
+      assert.equal(await coldRow.locator(".session-body-deferred").count(), 0);
+      assert.equal(await coldRow.getByRole("status").filter({ hasText: /loading session/i }).count(), 0);
       assert((await coldRow.locator(".messages").first().innerText()).includes("Review project 23"));
       assert(!(await coldRow.innerText()).includes("Cold reply"));
       assert(!(await coldRow.innerText()).includes("Updated reply"));
@@ -4874,6 +4901,51 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       assert.equal(await citation.evaluate(el => getComputedStyle(el).cursor), "pointer");
     } finally { await currentPage.close(); }
   }, 30_000);
+
+  test("restored live pane keeps context above the composer and drops a stalled read on departure", async () => {
+    const page = await browser.newPage({ viewport: { width: 900, height: 680 } });
+    const release = Promise.withResolvers<void>();
+    let reads = 0;
+    const requests: string[] = [];
+    page.on("request", r => requests.push(new URL(r.url()).pathname));
+    try {
+      await page.route("**/api/codex-app/thread?**", async route => {
+        const url = new URL(route.request().url());
+        if (url.searchParams.get("threadId") !== threadId || url.searchParams.has("cursor")) return route.continue();
+        if (++reads === 1) {
+          await release.promise;
+          return route.abort();
+        }
+        return route.fulfill({ json: threadPage(true) });
+      });
+      await page.goto(origin + "/test/browser/session-view-lifecycle.html?restored-live", {
+        waitUntil: "domcontentloaded", timeout: 90000,
+      });
+      const stage = page.locator(".session-lifecycle-stage");
+      await stage.locator(".composer-shell").waitFor({ timeout: 150000 });
+      await waitForCondition(async () => reads === 1, "Missing initial history read");
+      const loading = stage.getByRole("status").filter({ hasText: /loading conversation/i });
+      await loading.waitFor({ timeout: 5000 });
+      assert(await loading.evaluate(el => {
+        const box = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+      }), "Composer obscures the loading state");
+      await stage.getByText("Review the changes", { exact: true }).first().waitFor({ timeout: 5000 });
+      assert(!/\b0 messages/.test(await stage.locator(".msg-count").innerText()));
+      assert(!requests.includes("/api/session/preview"), "Live history used a file preview");
+      assert(!requests.includes("/api/session/stats"), "Optional stats competed with cold history");
+      await stage.evaluate(el => { el.style.transform = "translateX(2000px)"; });
+      await stage.locator(".composer-shell").waitFor({ state: "detached" });
+      await stage.evaluate(el => { el.style.transform = ""; });
+      await stage.locator(".messages .msg").first().waitFor({ timeout: 5000 });
+      assert.equal(reads, 2);
+      assert.equal(await loading.count(), 0);
+      await waitForCondition(async () => requests.includes("/api/session/stats"), "Missing stats after history");
+    } finally {
+      release.resolve();
+      await page.close();
+    }
+  }, 300_000);
 
   test("retains offscreen deltas received during a history refresh", async () => {
     const currentPage = await openHarness();

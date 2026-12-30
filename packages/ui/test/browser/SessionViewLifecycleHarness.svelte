@@ -12,6 +12,7 @@
   let stopped = false;
   const terminalType = new URLSearchParams(location.search).get("terminal");
   const terminal = terminalType !== null;
+  const restored = new URLSearchParams(location.search).has("restored-live");
   const shellTerminal = terminalType === "new-shell";
   const claudeTerminal = terminalType === "claude" || terminalType === "new-claude";
   const offscreenTerminal = new URLSearchParams(location.search).has("offscreen-terminal");
@@ -106,6 +107,8 @@
       <SessionView
         agent={claudeTerminal ? "claude" : "codex"}
         source={claudeTerminal ? "/test-claude-session.jsonl" : codexAppSource(threadId)}
+        indexedLastUserMessage={restored ? "Review the changes" : undefined}
+        transcriptSource={restored ? "/project/history.jsonl" : undefined}
         resumeSessionId={threadId}
         wtPath={cwd}
         visualAppEnabled={true}

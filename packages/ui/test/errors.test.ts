@@ -493,6 +493,26 @@ describe("installFetchTracking — expected-client-error filter", () => {
     expect(getErrors().length).toBe(0);
   });
 
+  test("retiring viewport reads does not report errors or suppress unrelated failures", async () => {
+    const signal = AbortSignal.abort();
+    globalThis.fetch = (async (_input, init) => {
+      if (init?.signal?.aborted) throw init.signal.reason;
+      throw new Error("offline");
+    }) as typeof fetch;
+    installFetchTracking();
+    for (const [url, method] of [
+      ["/api/codex-app/thread?threadId=one", "GET"],
+      ["/api/session/preview?source=file", "GET"],
+      ["/api/session/stats?source=file", "GET"],
+      ["/api/sessions/batch", "POST"],
+    ]) {
+      await expect(fetch(url, { method, signal })).rejects.toMatchObject({ name: "AbortError" });
+    }
+    expect(getErrors()).toHaveLength(0);
+    await expect(fetch("/api/codex-app/thread?threadId=one")).rejects.toThrow("offline");
+    expect(getErrors()).toHaveLength(1);
+  });
+
   test("records slow successful API mutations with structured timing", async () => {
     let now = 1_000;
     const savedNow = globalThis.performance.now;

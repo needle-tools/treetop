@@ -609,12 +609,17 @@ function isExpectedFetchFailure(
   parsed: ParsedApiRoute | null,
   method: string,
   err: unknown,
+  signal?: AbortSignal | null,
 ): boolean {
-  return (
-    method === "GET" &&
-    parsed?.apiPath === "/api/processes" &&
-    (err as { name?: string })?.name === "AbortError"
-  );
+  if ((err as { name?: string })?.name !== "AbortError") return false;
+  const path = parsed?.apiPath.split("?", 1)[0];
+  if (method === "GET" && path === "/api/processes") return true;
+  // Releasing obsolete reads is routine during a fling. Avoid creating a
+  // diagnostic POST for every request the viewport just cancelled.
+  if (!signal?.aborted) return false;
+  if (method === "POST") return path === "/api/sessions/batch";
+  return method === "GET" && (path === "/api/codex-app/thread" ||
+    path === "/api/session/preview" || path === "/api/session/stats");
 }
 
 function slowFetchThreshold(method: string): number {
@@ -882,7 +887,7 @@ export function installFetchTracking(): void {
       // expected aborts from bounded health polls.
       if (
         !shouldSkipSelfDiagnostic(route, method) &&
-        !isExpectedFetchFailure(parsed, method, err)
+        !isExpectedFetchFailure(parsed, method, err, init?.signal)
       ) {
         recordBrowserError({
           kind: "fetch",

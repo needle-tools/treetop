@@ -704,6 +704,7 @@
   let visualHistorySourceKey = "";
   let codexAppHistoryLoadedKey = "";
   let codexAppHistoryLoadingKey = "";
+  let historyRead: AbortController | undefined;
   let codexAppHistoryFailedKeys = new Set<string>();
   let codexAppHistoryFailureKey = "";
   let codexAppHistoryFailureText = "";
@@ -1212,7 +1213,7 @@
     const nextSummaryRequest = nextCachedSessionSummaryRequest({
       enabled: backgroundSummariesEnabled,
       target: sessionFileSource,
-      sessionLoaded: !!session,
+      sessionLoaded: !!session && !waitingForLiveHistory,
       nearViewport: columnNearViewport,
       lastRequested: lastSummaryRequestSource,
     });
@@ -2381,6 +2382,7 @@
         else codexTranscriptQuestionDraftCache.delete(visualHistorySourceKey);
       }
       visualHistorySourceKey = key;
+      historyRead?.abort();
       sessionScroll.setMemoryKey(key);
       resetVisualHistoryWindow();
       resetVisualTailFollow();
@@ -2513,10 +2515,12 @@
     const targetHistoryKey = codexAppHistoryKey(threadId, cwd);
     const invalidationSeqAtReadStart = codexAppHistoryInvalidationSeq;
     const messagesAtReadStart = session.messages;
+    const request = codexAppTransport ? undefined : new AbortController();
+    historyRead = request;
     const renderedMessagesAtReadStart = visualRenderWindow.messages.length;
     const historySnapshotCapturedDuringActiveTurn =
       sending || codexActiveTurnId !== null;
-    const targetStillOwned = () =>
+    const targetStillOwned = () => !request?.signal.aborted &&
       shouldApplyCodexAppHistoryResponse({
         sourceActive: codexAppHistoryFetchActive,
         requestedThreadId: targetThreadId,
@@ -2546,6 +2550,7 @@
       } else {
         const res = await fetch(
           apiUrl(`/api/codex-app/thread?${qs.toString()}`, daemonId),
+          { signal: request?.signal, priority: "high" },
         );
         const responseBody = (await res.json().catch(() => null)) as
           | (CodexAppThreadPage & { error?: string })
@@ -2682,6 +2687,8 @@
         retryAttempt: codexAppHistoryFailureCount,
       });
       preserveVisualHistoryScrollAnchor();
+    } finally {
+      if (historyRead === request) historyRead = undefined;
     }
   }
 
@@ -2730,8 +2737,8 @@
     }
   }
 
-  // The index can still be cold when a row first crosses the viewport.
-  // Read only a text excerpt, independently of the full poll. Never merge
+  // An indexed user prompt alone says nothing about the recent answer.
+  // Read a text excerpt independently of the full poll. Never merge
   // this partial window into history or let it take ownership of live data.
   let coldPreview: ReturnType<typeof sessionScrollPreview> | undefined;
   function watchColdPreview(node: HTMLElement, url: string) {
@@ -2984,6 +2991,11 @@
   });
   $: codexAppHistoryFetchActive =
     codexAppHistorySourceActive && columnNearViewport;
+  // An offscreen response is already rejected by targetStillOwned. Release
+  // the HTTP slot immediately, keeping the event subscription and deltas.
+  $: if (!codexAppHistoryFetchActive) historyRead?.abort();
+  $: waitingForLiveHistory = codexAppHistorySourceActive &&
+    !session?.messages.length && !codexAppHistoryLoadedKey && !codexAppHistoryFailureText;
   $: if (codexAppLiveSurfaceActive && codexHasDeferredVisualEvents) {
     // Run after this visibility flush: synchronous replay mutates session
     // behind already-evaluated derived messages in Svelte's legacy graph.
@@ -3008,11 +3020,11 @@
   let passingReply = "";
   $: passingReply =
     sessionElementIntersecting && !renderReadBody && codexAppHistorySourceActive &&
-      !indexedLastUserMessage && codexHasDeferredVisualEvents
+      codexHasDeferredVisualEvents
       ? codexDeferredVisualEvents.previewAgentText(codexCompletedLiveItemIds)
       : "";
   $: coldPreviewUrl =
-    !session && !indexedLastUserMessage && !terminalMounted && !renderOnly &&
+    !session && (mode === "read" || !indexedLastUserMessage) && !terminalMounted && !renderOnly &&
       (agent === "claude" || agent === "codex") &&
       shouldPollTranscript && sessionMessageSource.kind === "transcript" && sessionMessageSource.source
       ? apiUrl(`/api/session/preview?${new URLSearchParams({ source: sessionMessageSource.source })}`, daemonId)
@@ -3026,7 +3038,7 @@
     const key = visibleSessionRequestKey(
       statsSource,
       daemonId,
-      columnNearViewport,
+      columnNearViewport && !waitingForLiveHistory,
       sessionStatsRefreshSeq,
     );
     if (key && key !== sessionStatsKey) {
@@ -3630,7 +3642,7 @@
             // The first event in the reveal margin may have been a tool.
             // Fill the empty preview once when text arrives, without
             // rerendering the passing row for every subsequent token.
-            if (sessionElementIntersecting && !renderReadBody && !indexedLastUserMessage &&
+            if (sessionElementIntersecting && !renderReadBody &&
                 !passingReply && event.method === "item/agentMessage/delta") {
               passingReply = codexDeferredVisualEvents.previewAgentText(codexCompletedLiveItemIds);
             }
@@ -6302,6 +6314,7 @@
       daemonId,
       getSessionId: () => session?.sessionId,
       getMinMessages: () => visualHistoryMinMessages,
+      needsInitialSession: () => mode === "read" && !session && !error && !document.hidden,
       // Skip passing rows before reading layout. Keep the geometry check
       // for a previously visible row that just folded or entered Zen,
       // before its observer has delivered the exit.
@@ -6369,6 +6382,7 @@
     unregisterPoll = null;
     registeredPollKey = "";
     mounted = false;
+    historyRead?.abort();
     sessionVisibilityObs?.disconnect();
     sessionVisibilityObs = null;
     cancelReveal?.();
@@ -6449,7 +6463,7 @@
     transcriptSurface === "terminal"}
   class:stopped-transcript-surface={stoppedTranscriptSurface}
   class:tail-following={visualTailFollowActive && !showChatComposer}
-  class:empty-chat-composer={showChatComposer &&
+  class:empty-chat-composer={showChatComposer && !waitingForLiveHistory &&
     (session?.messages.length ?? 0) === 0}
   bind:this={sessionEl}
   use:watchColdPreview={coldPreviewUrl}
@@ -6491,7 +6505,8 @@
       working={mode === "terminal"
         ? working && !awaitingInput
         : codexVisualAppSurface && codexWorking}
-      loadedMessageCount={session?.messages.length}
+      loadedMessageCount={waitingForLiveHistory ? undefined : session?.messages.length}
+      messageCountFallback={waitingForLiveHistory ? "Loading history…" : undefined}
       {totalMessageCount}
       lineCount={sessionLineCount ?? fileLineCount}
       fileSizeBytes={measuredFileSizeBytes ?? fileSizeBytes}
@@ -6872,21 +6887,25 @@
       {#if preview.prompt}<p class="preview-prompt" dir="auto">{preview.prompt}</p>{/if}
       {#if preview.reply}
         <p dir="auto">{preview.reply}</p>
-      {:else if !preview.prompt && passingReply}
+      {:else if passingReply}
         <p dir="auto">{passingReply}</p>
       {:else if !preview.prompt && codexAppHistorySourceActive}
         <p class="muted">{awaitingInput ? "Waiting for input" : codexWorking ? "Working…" : "No preview yet"}</p>
       {/if}
     </div>
-    {#if mode === "read" && renderReadBody && loading && !session}
-      <LoadingOverlay text="loading session…" />
+    {#if mode === "read" && renderReadBody && shouldPollTranscript && !session}
+      <span class="preview-loading" role="status">Loading session…</span>
     {/if}
   {:else if error}
     <p class="error">{error}</p>
-  {:else if loading && !session}
+  {:else if !session && (loading || shouldPollTranscript)}
     <LoadingOverlay text="loading session…" />
-  {:else if codexVisualAppSurface && codexAppHistoryLoadingKey && session && session.messages.length === 0}
-    <LoadingOverlay text="loading conversation…" />
+  {:else if waitingForLiveHistory}
+    {@const prompt = sessionScrollPreview([], indexedLastUserMessage).prompt}
+    <div class="session-body-deferred live-loading">
+      {#if prompt}<p class="preview-prompt" dir="auto">{prompt}</p>{/if}
+      <span role="status">Loading conversation…</span>
+    </div>
   {:else if codexVisualAppSurface && codexAppHistoryFailureText && session && session.messages.length === 0}
     <div class="history-load-error" role="alert">
       <p>{codexAppHistoryFailureText}</p>
@@ -7896,12 +7915,20 @@
     flex: 1 1 0;
     min-height: 0;
     flex-direction: column;
-    justify-content: center;
+    justify-content: flex-end;
     overflow: hidden;
+    padding-bottom: 2rem;
     gap: 0.75rem;
     color: var(--text-2);
     font-size: 0.875rem;
     line-height: 1.45;
+  }
+  .preview-loading {
+    position: absolute;
+    bottom: 0.5rem;
+    left: 1rem;
+    color: var(--text-2);
+    font-size: 0.75rem;
   }
   .session-body-deferred p {
     margin: 0 1rem;
@@ -7909,9 +7936,17 @@
     white-space: pre-line;
     overflow-wrap: anywhere;
     display: -webkit-box;
-    -webkit-line-clamp: 6;
-    line-clamp: 6;
+    -webkit-line-clamp: 10;
+    line-clamp: 10;
     -webkit-box-orient: vertical;
+  }
+  .live-loading {
+    padding-bottom: 0.5rem;
+  }
+  .live-loading [role="status"] {
+    margin: 0 1rem;
+    color: var(--text-2);
+    font-size: 0.75rem;
   }
   .session-body-deferred .preview-prompt {
     align-self: flex-end;

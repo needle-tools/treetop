@@ -42,6 +42,9 @@ export interface SessionPollReg {
    *  app-server sessions use their own app-server history/events as the sole
    *  message source. */
   shouldPollSession?: () => boolean;
+  /** A visible reader still waiting for its first body must survive
+   * an idle transition or timeout. Never bypass shouldPollSession. */
+  needsInitialSession?: () => boolean;
   /** Minimum number of recent messages this column wants. Defaults to the
    *  daemon's normal lightweight tail; scroll-back can increase this for one
    *  column without widening every open session. */
@@ -288,12 +291,39 @@ export function createSessionPoller(deps: SessionPollerDeps): SessionPoller {
     return Number.isInteger(value) && value && value > 0 ? value : undefined;
   }
 
+  // A slow file from the previous viewport must not hold the next
+  // landing behind the request deadline. Keep shared batches intact as
+  // long as any of their subscribers still needs the result.
+  const pendingBatches = new Map<string | undefined, {
+    controller: AbortController;
+    visible: () => boolean;
+    checking: boolean;
+  }>();
+
+  function retireOffscreenBatch(daemonId: string | undefined) {
+    const pending = pendingBatches.get(daemonId);
+    if (!pending || pending.checking || pending.controller.signal.aborted) return;
+    pending.checking = true;
+    queueMicrotask(() => {
+      pending.checking = false;
+      if (pendingBatches.get(daemonId) === pending && !pending.visible()) {
+        pending.controller.abort();
+      }
+    });
+  }
+
   async function pollSessions(daemonId: string | undefined, group: Set<RegState>) {
     // 1) One batched session request for every source on this daemon.
+    const idle = deps.isIdle();
     const sessionGroup = [...group].filter(
-      (g) => g.reg.shouldPollSession?.() !== false,
+      (g) => (!idle || g.reg.needsInitialSession?.()) && g.reg.shouldPollSession?.() !== false,
     );
     if (sessionGroup.length > 0) {
+      const controller = new AbortController();
+      pendingBatches.set(daemonId, {
+        controller, checking: false,
+        visible: () => sessionGroup.some(g => group.has(g) && g.reg.shouldPollSession?.() !== false),
+      });
       try {
         const response = await withRequestDeadline(
           deps.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
@@ -311,7 +341,7 @@ export function createSessionPoller(deps: SessionPollerDeps): SessionPoller {
                     minMessages: minMessages(g),
                   })),
                 }),
-                signal,
+                signal: AbortSignal.any([signal, controller.signal]),
               },
             );
             const decodeStartedAt = performance.now();
@@ -397,12 +427,15 @@ export function createSessionPoller(deps: SessionPollerDeps): SessionPoller {
           );
         }
       } catch {
-        // Network blip — keep cached state, try again next tick.
+        // Cancelled or offline. Keep the last good body and cursor.
+      } finally {
+        pendingBatches.delete(daemonId);
       }
     }
   }
 
   async function pollActiveSends(daemonId: string | undefined, group: Set<RegState>) {
+    if (deps.isIdle()) return;
     // 2) One global active-sends poll for this daemon, sliced per column.
     let list = activeSendsList.get(daemonId) ?? [];
     try {
@@ -464,14 +497,16 @@ export function createSessionPoller(deps: SessionPollerDeps): SessionPoller {
   function coalesce(
     poll: typeof pollSessions,
     after?: (daemonId: string | undefined) => Promise<void>,
+    queued?: (daemonId: string | undefined) => void,
   ) {
     type Flight = { request: Promise<void>; next?: Promise<void> };
     const running = new Map<string | undefined, Flight>();
     function request(daemonId: string | undefined): Promise<void> {
       const group = byDaemon.get(daemonId);
-      if (!group || deps.isIdle()) return Promise.resolve();
+      if (!group) return Promise.resolve();
       const active = running.get(daemonId);
       if (active) {
+        queued?.(daemonId);
         return active.next ??= active.request.then(() => request(daemonId));
       }
       const pending = poll(daemonId, group).finally(() => running.delete(daemonId));
@@ -484,7 +519,7 @@ export function createSessionPoller(deps: SessionPollerDeps): SessionPoller {
   }
 
   const sends = coalesce(pollActiveSends);
-  const sessions = coalesce(pollSessions, sends);
+  const sessions = coalesce(pollSessions, sends, retireOffscreenBatch);
   async function tick(scope?: { daemonId: string | undefined }): Promise<void> {
     if (scope) return sessions(scope.daemonId);
     await Promise.all([...byDaemon.keys()].map(sessions));

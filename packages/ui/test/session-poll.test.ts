@@ -242,6 +242,48 @@ describe("createSessionPoller", () => {
     expect(delivered).toEqual([]);
   });
 
+  test("a landing cancels an obsolete batch but keeps any still-visible source", async () => {
+    const seen: string[] = [];
+    let visible = ["left", "right"];
+    const first = Promise.withResolvers<Response>();
+    let signal: AbortSignal | undefined;
+    const poller = createSessionPoller({
+      isIdle: () => false,
+      fetchImpl: async (url, init) => {
+        if (!String(url).includes("batch")) return jsonResponse([]);
+        if (!signal) {
+          signal = init!.signal!;
+          signal.addEventListener("abort", () => first.reject(signal!.reason), { once: true });
+          return first.promise;
+        }
+        const { sources } = JSON.parse(String(init?.body));
+        return jsonResponse({ results: sources.map(({ source }: { source: string }) =>
+          ({ source, status: 200, body: source, etag: "v1" })) });
+      },
+    });
+    for (const source of ["left", "right", "landing"]) {
+      poller.register({
+        source, shouldPollSession: () => visible.includes(source),
+        getSessionId: () => undefined, onSession: value => seen.push(value), onInflight: noop,
+      });
+    }
+    const start = poller.tick();
+    visible = ["right", "landing"];
+    const crossing = poller.tick();
+    await Promise.resolve();
+    expect(signal?.aborted).toBe(false);
+    visible = ["landing"];
+    const landed = poller.tick();
+    await Promise.resolve();
+    try {
+      expect(signal?.aborted).toBe(true);
+    } finally {
+      first.resolve(jsonResponse({ results: [] }));
+      await Promise.all([start, crossing, landed]);
+    }
+    expect(seen).toEqual(["landing"]);
+  });
+
   test("a burst during a poll coalesces into one fresh read of the latest viewport", async () => {
     const gate = Promise.withResolvers<void>();
     const batches: string[][] = [];
@@ -760,6 +802,61 @@ describe("createSessionPoller", () => {
     expect(aInf).toHaveLength(1);
     expect(aInf[0]!.map((r) => r.id)).toEqual(["1"]);
     expect(bInf[0]!.map((r) => r.id)).toEqual(["2"]);
+  });
+
+  test("a visible first read queued behind a slow batch survives the idle transition", async () => {
+    let idle = false;
+    let landed = false;
+    const slow = Promise.withResolvers<Response>();
+    const batches: string[][] = [];
+    const got: string[] = [];
+    const { fn, calls } = makeFetch((_, init) => {
+      const sources = JSON.parse(String(init?.body)).sources.map((s: {source: string}) => s.source);
+      batches.push(sources);
+      if (batches.length === 1) return slow.promise;
+      return jsonResponse({ results: [{ source: "cold", status: 200, body: "answer", etag: "v1" }] });
+    });
+    const poller = createSessionPoller({ fetchImpl: fn, isIdle: () => idle });
+    for (const source of ["warm", "cold", "offscreen"]) {
+      poller.register({
+        source, getSessionId: () => undefined,
+        shouldPollSession: () => source === "warm" || (landed && source === "cold"),
+        needsInitialSession: () => source !== "warm" && !got.length,
+        onSession: text => got.push(text), onInflight: noop,
+      });
+    }
+    const before = poller.tick();
+    landed = true;
+    const after = poller.tick();
+    idle = true;
+    slow.resolve(jsonResponse({ results: [] }));
+    await Promise.all([before, after]);
+    await poller.tick();
+    expect(batches).toEqual([["warm"], ["cold"]]);
+    expect(got).toEqual(["answer"]);
+    expect(calls).toHaveLength(2);
+  });
+
+  test("idle retries recover a missed first response without polling hidden windows", async () => {
+    let hidden = true;
+    const seen: string[] = [];
+    const { fn, calls } = makeFetch(() => calls.length === 1
+      ? jsonResponse({}, {status: 503})
+      : jsonResponse({ results: [{ source: "cold", status: 200, body: "history", etag: "v1" }] }));
+    const poller = createSessionPoller({ fetchImpl: fn, isIdle: () => true });
+    poller.register({
+      source: "cold", getSessionId: () => undefined,
+      needsInitialSession: () => !hidden && !seen.length,
+      onSession: body => seen.push(body), onInflight: noop,
+    });
+    await poller.tick();
+    expect(calls).toHaveLength(0);
+    hidden = false;
+    await poller.tick();
+    await poller.tick();
+    await poller.tick();
+    expect(seen).toEqual(["history"]);
+    expect(calls).toHaveLength(2);
   });
 
   test("does no network when the UI is idle", async () => {

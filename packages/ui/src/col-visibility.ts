@@ -140,6 +140,6 @@ export const observeViewportIntersection = viewportObserver("0px");
 export const observePaperRange = viewportObserver("1800px 600px");
 
 // At 400–500 px per frame, allow about 20 frames for cold file I/O.
-// Only low-priority excerpts without an indexed prompt use this range.
+// Only low-priority text excerpts use this range.
 // Keep live history, transcript polls and PTY attachment independent.
 export const observePreviewRange = viewportObserver("9600px 600px");
