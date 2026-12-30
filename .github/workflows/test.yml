@@ -32,10 +32,10 @@ jobs:
         run: go test ./...
 
       - name: Run tests and report coverage
-        run: bun test --coverage --timeout 20000 packages/daemon/test packages/ui/test --path-ignore-patterns='**/*.browser.test.ts' --path-ignore-patterns='**/build/**'
+        run: bun run test:unit --coverage
 
       - name: Browser tests
-        run: node --test packages/ui/test/dirty-glyph.browser.test.ts packages/ui/test/background-sessions.browser.test.ts packages/ui/test/command-row.browser.test.ts packages/ui/test/session-window-focus.browser.test.ts packages/ui/test/session-view-lifecycle.browser.test.ts
+        run: bun run test:browser
 
   native-scroll:
     runs-on: macos-latest
