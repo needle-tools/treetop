@@ -8,6 +8,36 @@ const DEFAULT_URL = "http://localhost:17779/";
 const DEFAULT_SESSION = "supergit-ui-snapshot";
 const DEFAULT_OUT_DIR = "/tmp/supergit-ui-snapshots";
 
+// Use decoder timestamps. Counting callbacks inside the page misses
+// frames presented by the compositor while the main thread is blocked.
+export function scrollBlackouts(report) {
+  if (!/frame=\s*[1-9]/.test(report)) throw new Error("No video frames decoded");
+  return Array.from(report.matchAll(/black_start:(\S+) black_end:(\S+) black_duration:(\S+)/g),
+    ([, start, end, duration]) => ({
+      startMs: Math.round(Number(start) * 1000),
+      endMs: Math.round(Number(end) * 1000),
+      durationMs: Math.round(Number(duration) * 1000),
+    }));
+}
+
+function checkScrollVideo(file) {
+  // Full-window dark dashboard. Exclude the persistent toolbar and
+  // side margins. Tolerate a cursor and isolated compression artifacts.
+  const result = spawnSync("ffmpeg", [
+    "-nostdin", "-hide_banner", "-stats_period", "60", "-loglevel", "info",
+    "-xerror", "-threads", "3", "-i", path.resolve(file), "-an",
+    "-filter_threads", "1", "-vf", [
+      "scale=416:244:flags=area", "crop=376:212:20:28",
+      "blackdetect=d=0.1:pic_th=0.99965:pix_th=0.29",
+    ].join(","), "-fps_mode", "passthrough", "-enc_time_base", "filter", "-f", "null", "-",
+  ], { encoding: "utf8" });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error("ffmpeg could not decode the scroll recording");
+  const blackouts = scrollBlackouts(result.stderr);
+  console.log(JSON.stringify({ blackouts }, null, 2));
+  if (blackouts.length) process.exitCode = 1;
+}
+
 export function parseViewportArg(value) {
   const match = /^(\d+)x(\d+)(?:@(\d+(?:\.\d+)?))?$/.exec(value);
   if (!match) {
@@ -85,6 +115,7 @@ function parseArgs(argv) {
     else if (arg === "--padding") options.padding = Number(readValue());
     else if (arg === "--prefix") options.prefix = readValue();
     else if (arg === "--selector") options.selector = readValue();
+    else if (arg === "--scroll-video") options.scrollVideo = readValue();
     else if (arg === "--session") options.session = readValue();
     else if (arg === "--url") options.url = readValue();
     else if (arg === "--viewport") options.viewport = parseViewportArg(readValue());
@@ -93,7 +124,7 @@ function parseArgs(argv) {
     else throw new Error(`Unknown argument ${arg}`);
   }
 
-  if (!options.selector && !options.help) {
+  if (!options.selector && !options.scrollVideo && !options.help) {
     throw new Error("Missing --selector CSS selector.");
   }
   if (!Number.isFinite(options.zoom) || options.zoom <= 0) {
@@ -107,10 +138,13 @@ function parseArgs(argv) {
 
 function usage() {
   return `Usage:
+  node scripts/ui-snapshot.mjs --scroll-video dashboard.mp4
   node scripts/ui-snapshot.mjs --selector ".sticky[data-kind='note']" --out /tmp/note.png --zoom 4
   node scripts/ui-snapshot.mjs --selector ".session-dock .dock-dot" --all --out-dir /tmp/dock --prefix dock
 
 Options:
+  --scroll-video FILE   Check full-window dark dashboard video with ffmpeg.
+                        Fail on nearly blank intervals of 100 ms or longer.
   --url URL             Page to open first. Default: ${DEFAULT_URL}
   --session NAME        agent-browser session name. Default: ${DEFAULT_SESSION}
   --viewport WxH[@DPR]  Browser viewport before capture. Default: 1440x1000@1
@@ -391,6 +425,7 @@ async function main() {
     return;
   }
 
+  if (options.scrollVideo) return checkScrollVideo(options.scrollVideo);
   if (!options.noOpen) {
     runAgentBrowser(options.session, [
       "set",

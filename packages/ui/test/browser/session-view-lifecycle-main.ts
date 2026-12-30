@@ -26,6 +26,7 @@ if (params.has("dock-probe")) {
   mount(SessionDock, { target, props: { entries, dockRepoStatuses } });
 } else if (params.has("mixed")) {
   const { default: MixedScrollHarness } = await import("./MixedScrollHarness.svelte");
+  performance.mark("mixed-modules-loaded");
   mount(MixedScrollHarness, { target });
 } else {
   const { default: SessionViewLifecycleHarness } = await import("./SessionViewLifecycleHarness.svelte");

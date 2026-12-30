@@ -3571,7 +3571,10 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
           if (!source.endsWith("/claude.jsonl")) return { source, status: 304 };
           const body = JSON.stringify({
             agent: "claude", sessionId: "mixed-" + index, cwd: "/project/" + index,
-            messages: [{ role: "user", blocks: [{ type: "text", text: "Review project " + index }] }],
+            messages: [
+              { role: "user", blocks: [{ type: "text", text: "Review project " + index }] },
+              { role: "assistant", blocks: [{ type: "text", text: "Complete answer " + index }] },
+            ],
           });
           return { source, body, status: 200, etag: "v1" };
         });
@@ -3591,8 +3594,24 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
         socket.onMessage(() => {});
         socket.send(Buffer.from("Completed step\r\n".repeat(500)));
       });
-      await page.goto(origin + "/test/browser/session-view-lifecycle.html?mixed&recovery");
-      await page.waitForFunction(() => document.querySelectorAll(".sticky").length === 250);
+      // Vite compiles the dynamically imported Svelte graph after navigation.
+      // Time that separately from mounting the dashboard and loading notes.
+      await page.goto(origin + "/test/browser/session-view-lifecycle.html?mixed&recovery", { timeout: 90000 });
+      try {
+        await page.waitForFunction(() => performance.getEntriesByName("mixed-modules-loaded").length > 0,
+          undefined, { timeout: 150000 });
+        await page.waitForFunction(() => document.querySelectorAll(".sticky").length === 250);
+      } finally {
+        const setup = await page.evaluate(() => {
+          const ready = performance.getEntriesByName("mixed-modules-loaded")[0];
+          return {
+            modulesMs: ready && Math.round(ready.startTime),
+            mountToNotesMs: ready && Math.round(performance.now() - ready.startTime),
+            notes: document.querySelectorAll(".sticky").length,
+          };
+        });
+        console.info("Mixed setup", { ...setup, connections: connections.size, pageErrors });
+      }
       const rows = page.locator("main > [data-wt-row]");
       const ready = async (index: number) => {
         const row = rows.nth(index);
@@ -3656,14 +3675,14 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
         const rows = [...document.querySelectorAll("main > [data-wt-row]")].map((row, i) => ({
           i, row, center: row.getBoundingClientRect().top + start + 280,
         }));
-        let sampled = 0, readable = 0;
+        let sampled = 0, populated = 0, transcriptSamples = 0, replies = 0;
         const gaps: number[] = [];
         let last = await frame();
         for (let step = 1; step <= 64; step++) {
           window.scrollTo(0, start + (end - start) * step / 64);
           // Exercise the same shared refresh as a timer or app resume
-          // while rows are still crossing the viewport.
-          if (step % 8 === 0) void requestSessionPollNow();
+          // on the way down. Return without any forced refreshes.
+          if (end > start && step % 8 === 0) void requestSessionPollNow();
           const next = await frame();
           gaps.push(next - last);
           last = next;
@@ -3672,6 +3691,15 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
             if (i < 2 || i > 20 || Math.abs(center - viewportCenter) > 240) continue;
             const cells = row.querySelectorAll(".session-col");
             sampled++;
+            // Keep prompt-only coverage separate. A lone indexed bubble
+            // cannot prove that the reader can see the assistant response.
+            if (i % 2) {
+              transcriptSamples++;
+              const answer = cells[0]?.querySelector(".session-body-deferred p:last-child, .messages .msg:last-child");
+              const rect = answer?.getBoundingClientRect();
+              if (rect && rect.height > 0 && rect.bottom > 0 && rect.top < innerHeight &&
+                  ["Recent answer " + i, "Complete answer " + i].includes(answer?.textContent?.trim() ?? "")) replies++;
+            }
             if (cells.length === 2 && Array.from(cells).every((cell, j) => {
               // Every other live Codex row lacks a prompt. It must
               // show its own streamed reply without opening a file.
@@ -3681,10 +3709,10 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
               if (!preview) return !!cell.querySelector(j ? ".xterm" : ".messages .msg");
               return preview.textContent?.includes(prompt) && !preview.textContent.includes("command output")
                 && preview.clientHeight > 0;
-            })) readable++;
+            })) populated++;
           }
         }
-        return { gaps, sampled, readable };
+        return { gaps, sampled, populated, transcriptSamples, replies };
       });
       const checklist = page.locator('[data-note-id="paper-0"] .sticky-body');
       const readingPosition = await checklist.evaluate(async el => {
@@ -3736,7 +3764,14 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       const opened = await rows.evaluateAll(rows =>
         rows.flatMap((row, i) => row.querySelector(".xterm") ? [i] : []),
       );
-      console.info("Mixed scroll", { sampled: down.sampled + up.sampled, readable: down.readable + up.readable, opened, batches, requested: [...requested], p95: gaps[Math.floor(gaps.length * 0.95)], max: gaps.at(-1) });
+      console.info("Mixed scroll", { sampled: down.sampled + up.sampled, populated: down.populated + up.populated,
+        transcriptSamples: down.transcriptSamples + up.transcriptSamples, replies: down.replies + up.replies,
+        opened, batches, requested: [...requested], p95: gaps[Math.floor(gaps.length * 0.95)], max: gaps.at(-1) });
+      for (const trip of [down, up]) {
+        assert(trip.sampled > 0);
+        assert(trip.transcriptSamples > 0 && trip.replies > 0, "No assistant reply was visible during motion");
+        assert.equal(trip.populated, trip.sampled, "A passing session displayed an empty body");
+      }
       assert(tick > 0);
       assert.equal(await rows.count(), 25);
       assert.equal(await page.locator(".session-col").count(), 50);
@@ -3784,11 +3819,7 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       await rows.nth(11).evaluate(el => el.scrollIntoView({ block: "start" }));
       await ready(11);
       await rememberView(11);
-      await rows.nth(11).locator(".messages").getByText("Review project 11", { exact: true }).first().waitFor();
-      for (const trip of [down, up]) {
-        assert(trip.sampled > 0);
-        assert.equal(trip.readable, trip.sampled, "A passing session displayed an empty body");
-      }
+      await rows.nth(11).locator(".messages").getByText("Complete answer 11", { exact: true }).first().waitFor();
       assert(requested.has(11));
       // Keep moving through another row at reading speed. Check the
       // actual transcript before stopping, independently of its preview.
@@ -3798,7 +3829,7 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
           window.scrollTo(0, y - distance);
           await new Promise(resolve => requestAnimationFrame(resolve));
           if (distance < innerHeight - 200 &&
-              row.querySelector(".messages .msg")?.textContent?.includes("Review project 13")) return distance;
+              row.querySelector(".messages")?.textContent?.includes("Complete answer 13")) return distance;
         }
         return 0;
       });
@@ -3847,7 +3878,7 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       await ready(23);
       assert.equal(await coldRow.locator(".session-body-deferred").count(), 0);
       assert.equal(await coldRow.getByRole("status").filter({ hasText: /loading session/i }).count(), 0);
-      assert((await coldRow.locator(".messages").first().innerText()).includes("Review project 23"));
+      assert((await coldRow.locator(".messages").first().innerText()).includes("Complete answer 23"));
       assert(!(await coldRow.innerText()).includes("Cold reply"));
       assert(!(await coldRow.innerText()).includes("Updated reply"));
       // WebKit can retain the initial list even after repeated collection.
@@ -3865,7 +3896,7 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       clearInterval(timer);
       await page.close();
     }
-  }, 120_000);
+  }, 360_000);
 
   test("an offscreen shell receives program status before mounting a renderer", async () => {
     const page = await browser.newPage();

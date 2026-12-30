@@ -3,10 +3,25 @@ import {
   clampClipToViewport,
   defaultOutName,
   parseViewportArg,
+  scrollBlackouts,
   sanitizeSegment,
 } from "../../../scripts/ui-snapshot.mjs";
 
 describe("ui snapshot helper parsing", () => {
+  test("times separate dark intervals using presentation timestamps, even at variable frame rates", () => {
+    const report = [
+      "[Parsed_blackdetect_2] black_start:0 black_end:0.14 black_duration:0.14",
+      "[Parsed_blackdetect_2] black_start:1.04 black_end:1.5 black_duration:0.46",
+      "frame=   32 fps=0.0 time=00:00:01.50",
+    ].join("\n");
+    expect(scrollBlackouts(report)).toEqual([
+      { startMs: 0, endMs: 140, durationMs: 140 },
+      { startMs: 1040, endMs: 1500, durationMs: 460 },
+    ]);
+    expect(scrollBlackouts("frame=   10 fps=1")).toEqual([]);
+    expect(() => scrollBlackouts("frame=    0")).toThrow();
+  });
+
   test("parses viewport width, height, and optional dpr", () => {
     expect(parseViewportArg("1440x900")).toEqual({
       width: 1440,

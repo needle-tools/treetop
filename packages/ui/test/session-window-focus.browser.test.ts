@@ -4,23 +4,30 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { chromium } from "playwright-core";
-import { createServer } from "vite";
+import { chromium, webkit } from "playwright-core";
+import { createServer, preview } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 
-for (const recoveryCase of ["typing", "in-flight", "covered", "cancelled", "cancelled-unload"] as const) {
+for (const recoveryCase of ["typing", "idle-transcript", "in-flight", "covered", "cancelled", "cancelled-unload"] as const) {
 const firstSnapshotInFlight = recoveryCase === "in-flight" || recoveryCase === "cancelled";
 const name = {
+  "idle-transcript": "a restored indexed transcript recovers from a stalled first read without further input",
   typing: "stream recovery and session data stay fresh during continuous typing",
   "in-flight": "stream recovery refreshes after a pre-connection snapshot already in flight",
   covered: "stream recovery reuses a fresh load started after connection",
   cancelled: "stream recovery cancels a trailing refresh when the app hides",
   "cancelled-unload": "cancelled reloads retain link navigation, hints and context menus",
 }[recoveryCase];
-test(name, { timeout: 60000 }, async () => {
+test(name, { timeout: recoveryCase === "idle-transcript" ? 150000 : 60000 }, async () => {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const cacheDir = await mkdtemp(resolve(tmpdir(), "treetop-focus-vite-"));
-  const server = await createServer({ root, configFile: false, cacheDir,
+  // Replay the same stalled read against a packaged UI without contacting
+  // its daemon. Normal source runs still compile the current checkout.
+  const dist = recoveryCase === "idle-transcript" && process.env.TREETOP_TEST_UI_DIST;
+  const server = dist ? await preview({
+    root, configFile: false, build: { outDir: resolve(dist) },
+    preview: { host: "127.0.0.1", port: 0 }, logLevel: "error",
+  }) : await createServer({ root, configFile: false, cacheDir,
     optimizeDeps: { entries: ["src/main.ts"] },
     plugins: [svelte()],
     resolve: { alias: { "@treetop/nicifier": resolve(root, "../nicifier/src/index.ts") } },
@@ -28,10 +35,14 @@ test(name, { timeout: 60000 }, async () => {
   });
   let browser;
   try {
-    await server.listen();
+    if ("listen" in server) await server.listen();
     const address = server.httpServer!.address();
     assert(address && typeof address !== "string");
-    browser = await chromium.launch({ channel: process.platform === "win32" ? "msedge" : "chrome", headless: true });
+    const engine = process.env.TREETOP_TEST_BROWSER ?? "chromium";
+    assert(engine === "chromium" || engine === "webkit");
+    browser = engine === "webkit"
+      ? await webkit.launch({ headless: true })
+      : await chromium.launch({ channel: process.platform === "win32" ? "msedge" : "chrome", headless: true });
     const page = await browser.newPage();
     const repoRow = page.locator('[data-repo-id="freshness-probe"]');
     let repoRequests = 0;
@@ -39,6 +50,15 @@ test(name, { timeout: 60000 }, async () => {
     const initialSnapshotGate = new Promise<void>(resolve => { releaseInitialSnapshot = resolve; });
     let repoRevision = 0;
     let sessionRevision = 0;
+    const restore = recoveryCase === "idle-transcript";
+    const source = "/history/conversation.jsonl";
+    const sessionId = "restored";
+    const cwd = "/freshness-probe";
+    const exchange = [
+      { role: "user", blocks: [{ type: "text", text: "Check the change" }] },
+      { role: "assistant", blocks: [{ type: "text", text: "Here is the completed review" }] },
+    ];
+    let reads = 0;
     const errors: string[] = [];
     const openedLinks: string[] = [];
     page.on("pageerror", error => errors.push(error.message));
@@ -48,9 +68,25 @@ test(name, { timeout: 60000 }, async () => {
         openedLinks.push(route.request().postDataJSON().path);
         return route.fulfill({ json: { ok: true } });
       }
+      if (restore && path === "/api/prefs" && route.request().method() === "GET") {
+        return route.fulfill({ json: {
+          "supergit:openSessions": JSON.stringify({
+            [cwd]: [{ agent: "claude", source, resumeSessionId: sessionId, surface: "terminal" }],
+          }),
+        } });
+      }
+      if (restore && path === "/api/session/preview") return route.fulfill({ json: exchange });
       if (path === "/api/repos") {
         repoRequests++;
-        const repo = { id: "freshness-probe", name: `Snapshot ${repoRevision}`, path: "/freshness-probe", addedAt: "2026-01-01", worktrees: [], remotes: [] };
+        const repo = { id: "freshness-probe", name: `Snapshot ${repoRevision}`, path: "/freshness-probe", addedAt: "2026-01-01", worktrees: restore ? [{
+          path: cwd, head: "abcdef", branch: "main",
+          fileStatus: { staged: 0, unstaged: 0, untracked: 0 },
+          branchStatus: { ahead: 0, behind: 0 },
+          agents: [{
+            source, agent: "claude", cwd, sessionId, lastActive: "2026-01-02T00:00:00Z",
+            lastUserMessage: "Old indexed prompt", messageCount: 900,
+          }],
+        }] : [], remotes: [] };
         if (firstSnapshotInFlight && repoRequests === 1) await initialSnapshotGate;
         return route.fulfill({ contentType: "application/x-ndjson", body: JSON.stringify({ type: "manifest", repos: [repo] }) + "\n" + JSON.stringify({ type: "repo", repo }) + "\n" });
       }
@@ -58,8 +94,18 @@ test(name, { timeout: 60000 }, async () => {
       if (path === "/api/work-time") return route.fulfill({ json: { rows: [], paused: false } });
       if (path === "/api/sessions/batch") {
         const { sources } = route.request().postDataJSON();
+        if (restore) {
+          if (++reads === 1) {
+            await initialSnapshotGate;
+            return route.fulfill({ status: 503, json: {} });
+          }
+          return route.fulfill({ json: { results: [{
+            source, status: 200, etag: "current",
+            body: JSON.stringify({ agent: "claude", sessionId, cwd, messages: exchange }),
+          }] } });
+        }
         return route.fulfill({ json: { results: sources.map(({ source }: { source: string }) => ({
-          source, status: 200, etag: String(sessionRevision), body: JSON.stringify({ revision: sessionRevision }),
+          source, status: 200, etag: String(sessionRevision), body: JSON.stringify({ source, revision: sessionRevision }),
         })) } });
       }
       const lists = ["/api/notes", "/api/events", "/api/terminals", "/api/terminals/persisted", "/api/shells", "/api/daemons", "/api/messages", "/api/reminders", "/api/peers", "/api/active-sends", "/api/editors"];
@@ -83,8 +129,25 @@ test(name, { timeout: 60000 }, async () => {
       } as unknown as typeof EventSource;
     });
     await page.goto(`http://127.0.0.1:${address.port}/`, {
-      waitUntil: firstSnapshotInFlight ? "domcontentloaded" : "networkidle",
+      waitUntil: firstSnapshotInFlight || restore ? "domcontentloaded" : "networkidle",
+      timeout: restore ? 90000 : 30000,
     });
+    if (restore) {
+      // No forced poll, click, scroll, or focus change after landing.
+      try {
+        await page.locator(".session-body-deferred").getByText("Here is the completed review").waitFor();
+        await page.waitForFunction(() => document.body.classList.contains("ui-idle"));
+        assert.equal(reads, 1);
+      } finally {
+        releaseInitialSnapshot();
+      }
+      await page.locator(".messages .msg").getByText("Here is the completed review").first().waitFor({ timeout: 5000 });
+      assert.equal(await page.locator(".session-body-deferred").count(), 0);
+      assert.equal(await page.locator(".messages").count(), 1);
+      assert.equal(reads, 2);
+      assert.deepEqual(errors, []);
+      return;
+    }
     if (firstSnapshotInFlight) {
       await page.waitForFunction(() => !!(window as any).firstStream);
       const requestDeadline = Date.now() + 4000;
@@ -155,40 +218,64 @@ test(name, { timeout: 60000 }, async () => {
     await page.evaluate(async () => {
       const path = "/src/session-poll.ts";
       const { registerSessionPoll } = await import(/* @vite-ignore */path);
-      (window as any).sessionRevisions = [];
-      (window as any).unregisterTypingProbe = registerSessionPoll({
-        source: "/typing-freshness.jsonl", getSessionId: () => undefined,
-        onSession: (body: string) => (window as any).sessionRevisions.push(JSON.parse(body).revision),
-        onInflight: () => {},
+      const revisions = Array<number>(50).fill(-1);
+      const unregister = revisions.map((_, index) => {
+        const source = `/typing-freshness-${index}.jsonl`;
+        return registerSessionPoll({
+          source, getSessionId: () => undefined,
+          onSession: (body: string) => {
+            const response = JSON.parse(body);
+            if (response.source !== source) throw new Error("Session response reached the wrong row");
+            revisions[index] = response.revision;
+          },
+          onInflight: () => {},
+        });
       });
+      (window as any).sessionRevisions = revisions;
+      (window as any).unregisterTypingProbe = () => unregister.forEach(off => off());
     });
-    await page.waitForFunction(() => (window as any).sessionRevisions.includes(0));
+    const allAtRevision = (revision: number) =>
+      (window as any).sessionRevisions.every((value: number) => value === revision);
+    await page.waitForFunction(allAtRevision, 0);
     const before = repoRequests;
     sessionRevision = 1;
     await page.evaluate(() => {
       const input = document.createElement("textarea");
       input.id = "typing-probe"; document.body.append(input); input.focus();
-      const key = () => input.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
-      let hidden = true;
-      Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
-      document.dispatchEvent(new Event("visibilitychange"));
-      key();
-      (window as any).typingTimer = setInterval(key, 50);
-      hidden = false;
+      Object.defineProperty(document, "hidden", { configurable: true, value: true });
       document.dispatchEvent(new Event("visibilitychange"));
     });
-    await page.waitForTimeout(1100);
-    assert.equal(repoRequests, before + 1, "App return must refresh once even while typing continues");
-    sessionRevision = 2;
-    await page.evaluate(async () => {
-      const path = "/src/session-poll.ts";
-      const { requestSessionPollNow } = await import(/* @vite-ignore */path);
-      await requestSessionPollNow();
+    await page.keyboard.type("a");
+    await page.evaluate(() => {
+      Object.defineProperty(document, "hidden", { configurable: true, value: false });
+      document.dispatchEvent(new Event("visibilitychange"));
     });
-    assert(await page.evaluate(() => (window as any).sessionRevisions.includes(2)), "Explicit session refresh was suppressed while typing");
-    sessionRevision = 3;
-    await page.waitForFunction(() => (window as any).sessionRevisions.includes(3), undefined, { timeout: 3000 });
-    await page.evaluate(() => clearInterval((window as any).typingTimer));
+    let typing = true;
+    let sent = 1;
+    const input = (async () => {
+      while (typing) {
+        await page.keyboard.type("a", { delay: 50 });
+        sent++;
+      }
+    })();
+    try {
+      await page.waitForTimeout(1100);
+      assert.equal(repoRequests, before + 1, "App return must refresh once even while typing continues");
+      assert(await page.evaluate(allAtRevision, 1), "App return left stale sessions while typing");
+      sessionRevision = 2;
+      await page.evaluate(async () => {
+        const path = "/src/session-poll.ts";
+        const { requestSessionPollNow } = await import(/* @vite-ignore */path);
+        await requestSessionPollNow();
+      });
+      assert(await page.evaluate(allAtRevision, 2), "Explicit session refresh was suppressed while typing");
+      sessionRevision = 3;
+      await page.waitForFunction(allAtRevision, 3, { timeout: 3000 });
+    } finally {
+      typing = false;
+      await input;
+    }
+    assert.equal(await page.locator("#typing-probe").inputValue(), "a".repeat(sent));
     await page.waitForTimeout(200);
     assert.equal(repoRequests, before + 1, "Resume and stream recovery must coalesce into one refresh");
     await page.evaluate(() => (window as any).unregisterTypingProbe());
