@@ -1525,6 +1525,30 @@ describe("buildVisualTranscriptItems", () => {
     expect(items.map((item) => item.kind)).toEqual(["message"]);
   });
 
+  it("keeps late token deltas with the completed work before its answer", () => {
+    const usage = (total: number): Message => ({
+      role: "assistant", turnId: "first", blocks: [],
+      tokenUsage: { input: total, cachedInput: 0, cacheWriteInput: 0, output: 0, reasoningOutput: 0, total },
+    });
+    const end = "2026-06-19T10:00:15.000Z";
+    const messages: Message[] = [
+      { ...msg("user", "question"), turnId: "first" },
+      usage(200),
+      { ...msg("assistant", "answer"), turnId: "first" },
+      { role: "system", turnId: "first", timestamp: end, blocks: [{ type: "marker", text: "[Task complete]" }] },
+      usage(40), usage(10),
+      { ...msg("user", "next question"), turnId: "second" },
+      { ...msg("assistant", "working"), turnId: "second" },
+    ];
+    const items = buildVisualTranscriptItems(messages, { active: true });
+    expect(items.map(item => item.kind)).toEqual(["message", "work", "message", "message", "work"]);
+    const work = items[1];
+    if (work?.kind !== "work") throw new Error("Missing first turn");
+    expect(work.endedAt).toBe(end);
+    expect(work.entries.map(entry => entry.message.tokenUsage?.total).filter(Boolean)).toEqual([200, 40, 10]);
+    expect(items.at(-1)).toMatchObject({ kind: "work", open: true });
+  });
+
   it("keeps completed work expanded when no final response exists", () => {
     const items = buildVisualTranscriptItems(
       [

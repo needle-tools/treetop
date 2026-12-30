@@ -2859,12 +2859,18 @@ export function buildVisualTranscriptItems<
     let lastCompactionMs: number | undefined;
     let forceWorkSegment = forceWorkUntilTerminal;
 
-    for (const entry of rawEntries) {
+    for (let index = 0; index < rawEntries.length; index++) {
+      const entry = rawEntries[index]!;
       const markerBlock = visualMarkerBlock(entry);
       const markerKind = visualMarkerKind(markerBlock?.text);
       if (isTerminalVisualMarkerKind(markerKind)) {
         entries.push(entry);
         if (terminalMarkerContinuesLater(rawEntries, entry)) continue;
+        // The last usage notification can arrive after completion. Include
+        // it in this work summary without moving the turn's end time.
+        while (isTokenOnlyUsageMessage(rawEntries[index + 1]?.message)) {
+          entries.push(rawEntries[++index]!);
+        }
         pushWorkAndResponse(
           entries,
           segmentStartedAt,
