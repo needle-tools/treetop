@@ -55,6 +55,7 @@
     summarizeCodexReplaySessions,
     summarizeCodexReplayPricingUsage,
     setCodexReplayPlaybackStep,
+    simulateCodexReplaySession,
     sortCodexReplaySessions,
     type CodexReplayPlaybackState,
     type CodexReplaySessionFilter,
@@ -122,6 +123,8 @@
   let copiedHelpPath = "";
   let copiedHelpPathTimer: ReturnType<typeof setTimeout> | null = null;
   let localFile = false;
+  let simulation = { omittedBlocks: 0, cursorMs: 0, cursorTokens: 0 };
+  $: canSimulate = localFile && localReplay?.agent === "codex" && localReplay.mode === "transcript";
   let localWarnings: string[] = [];
   let dragActive = false;
   let sessionListMode: "daemon" | "directory" = "daemon";
@@ -135,14 +138,15 @@
     const child = findCodexReplaySubagentSession(sessions, id);
     const reference = child?.directoryKey ? directoryFiles.get(child.directoryKey) : undefined;
     if (reference) {
+      const sourceMode = localReplay?.mode ?? (fixture ? "rpc" : "transcript");
       const file = await reference.handle.getFile();
       const cached = childUsageFiles.get(reference.handle);
       if (cached?.size === file.size && cached.modified === file.lastModified) {
-        if (cached.mode !== (fixture ? "rpc" : "transcript")) throw new Error("Load a child file from the same source mode");
+        if (cached.mode !== sourceMode) throw new Error("Load a child file from the same source mode");
         return cached.usage;
       }
       const replay = await parseCodexReplayBlobAsync(file);
-      if (replay.mode !== (fixture ? "rpc" : "transcript")) throw new Error("Load a child file from the same source mode");
+      if (replay.mode !== sourceMode) throw new Error("Load a child file from the same source mode");
       const result = sessionAgentUsageFromMessages(codexReplayMessagesUntil(replay, replay.steps.length));
       const usage = { ...result, startedAt: replay.startedAt, complete: result.segments.length > 0 };
       childUsageFiles.set(reference.handle, { size: file.size, modified: file.lastModified, mode: replay.mode, usage });
@@ -171,23 +175,21 @@
   })();
 
   $: stepCount = transport?.stepCount ?? localReplay?.steps.length ?? 0;
-  $: playbackTimeline = localReplay
-    ? localReplay
-    : fixture
+  $: playbackTimeline = fixture
       ? {
           steps: fixture.events.map((event) => ({
             at: event.receivedAt,
             event,
           })),
         }
-      : null;
+      : localReplay;
   $: replayTotalMs = playbackTimeline ? replayDurationMs(playbackTimeline) : 0;
   $: replayCurrentMs = playbackTimeline
     ? playbackRate.startsWith("time:")
       ? playbackCursorMs
       : replayElapsedMsAtStep(playbackTimeline, scrubStepIndex)
     : 0;
-  $: replaySourceProgress = localReplay
+  $: replaySourceProgress = !fixture && localReplay
     ? replaySourceProgressAtStep(localReplay, stepIndex)
     : { exact: true };
   $: replayModel = [...analysisMessages]
@@ -234,10 +236,9 @@
     initialStep = 0,
   ): void {
     visibleTranscriptTurnIndex = -1;
-    localReplay = null;
-    localPlayback = null;
-    localContextBlob = undefined;
-    completeAnalysisMessages = [];
+    // A simulation keeps the original playback and transcript for the return trip.
+    analysisMessages = [];
+    artifactItems = [];
     fixture = nextFixture;
     transport = createCodexReplaySessionTransport(nextFixture, initialStep);
     fileName = name;
@@ -252,6 +253,31 @@
     playbackCursorMs = replayElapsedMsAtStep(timeline, initialStep);
     playbackCursorTokens = replayOutputTokensAtStep(timeline, initialStep);
     replayGeneration += 1;
+  }
+
+  function toggleSimulation(): void {
+    if (!canSimulate || !localReplay || !localPlayback) return;
+    stopPlayback();
+    subagentNavigationNotice = "";
+    if (fixture) {
+      fixture = null;
+      transport = null;
+      visibleTranscriptTurnIndex = -1;
+      artifactItems = [];
+      stepIndex = scrubStepIndex = localPlayback.stepIndex;
+      analysisMessages = localPlayback.messages;
+      playbackCursorMs = simulation.cursorMs;
+      playbackCursorTokens = simulation.cursorTokens;
+      replayGeneration += 1;
+      return;
+    }
+    try {
+      const next = simulateCodexReplaySession(localReplay);
+      simulation = { omittedBlocks: next.omittedBlocks, cursorMs: playbackCursorMs, cursorTokens: playbackCursorTokens };
+      installFixture(next, fileName);
+    } catch (error) {
+      subagentNavigationNotice = error instanceof Error ? error.message : String(error);
+    }
   }
 
   function installTranscriptReplay(
@@ -683,7 +709,7 @@
     context: SubagentParentContext,
   ): Promise<void> {
     const child = findCodexReplaySubagentSession(sessions, childId);
-    if (!child) {
+    if (!child || (localFile && !child.directoryKey)) {
       subagentNavigationNotice =
         `Child transcript not loaded. Open the containing sessions folder, ` +
         `or also drop the JSONL file ending in ${childId}.jsonl.`;
@@ -827,7 +853,7 @@
   }
 
   function setReplayStep(nextStepIndex: number): void {
-    if (localReplay && localPlayback && transcriptSessionOverride) {
+    if (!fixture && localReplay && localPlayback && transcriptSessionOverride) {
       const next = Math.min(stepCount, Math.max(0, Math.floor(nextStepIndex)));
       if (next < stepIndex) replayGeneration += 1;
       localPlayback = setCodexReplayPlaybackStep(localPlayback, next);
@@ -1205,8 +1231,15 @@
     <div>
       <h1>Treetop Replay Lab</h1>
       <p>
-        Drop a Codex or Claude JSONL file, open a session folder, or inspect an
-        available recorded session.
+        {#if canSimulate && fixture}
+          Approximate simulation of the last turn. Timing and text deltas are synthetic.
+          {simulation.omittedBlocks} unsupported {simulation.omittedBlocks === 1 ? "block" : "blocks"} omitted.
+        {:else if canSimulate}
+          Simulate the last turn locally using recorded messages.
+        {:else}
+          Drop a Codex or Claude JSONL file, open a session folder, or inspect an
+          available recorded session.
+        {/if}
       </p>
       {#if subagentNavigationNotice}
         <div class="replay-navigation-notice" role="status">
@@ -1220,6 +1253,11 @@
       {/if}
     </div>
     <div class="replay-actions">
+      {#if canSimulate}
+        <button type="button" class="replay-open" on:click={toggleSimulation}>
+          {fixture ? "Back to transcript" : "Simulate live"}
+        </button>
+      {/if}
       {#if localWarnings.length}
         <span class="replay-warning" title={localWarnings.join("\n")}
           >{localWarnings.length} parse
@@ -1581,7 +1619,7 @@
             {#if fileName}<span>{fileName}</span>{/if}
             <progress></progress>
           </div>
-        {:else if transcriptSession?.transcript}
+        {:else if !fixture && transcriptSession?.transcript}
           <div
             class="replay-stage"
             class:replay-transcript-stage={!localReplay}
@@ -1652,6 +1690,7 @@
                   manualTitleOverride={fileName}
                   visualAppEnabled={true}
                   codexAppTransport={transport}
+                  renderOnly={localFile}
                   subagentUsageLoader={loadReplaySubagentUsage}
                   subagentUsageThrough={analysisMessages.at(-1)?.timestamp}
                   spawnReady={false}
@@ -1837,6 +1876,8 @@
 
   .replay-actions {
     display: inline-flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     align-items: center;
     gap: 8px;
   }

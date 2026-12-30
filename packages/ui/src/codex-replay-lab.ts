@@ -1,5 +1,6 @@
 import {
   codexLiveMessagesFromEvent,
+  codexLiveMessagesEndTurn,
   type CodexAppEvent,
   type CodexAppHistoryBlock,
   type CodexAppHistoryMessage,
@@ -947,14 +948,30 @@ export function parseCodexReplaySessionFixture(
   let page: CodexAppThreadPage | undefined;
   let cwd = "";
   let snapshotRecordIndex = -1;
+  let metadata: Record<string, unknown> | undefined;
+  const pageRequests = new Set<unknown>();
 
   for (const [index, record] of records.entries()) {
     const frame = replayFrameFromRecord(record);
-    if (!frame || frame.direction === "client") continue;
+    if (!frame) continue;
     const message = frame.message ?? parseRawMessage(frame.raw);
-    const result = objectRecord(message?.result);
+    if (!message) continue;
+    if (frame.direction === "client") {
+      const params = objectRecord(message.params);
+      if (message.method === "thread/turns/list" && params?.threadId === threadId &&
+          !params.cursor && message.id !== undefined) pageRequests.add(message.id);
+      continue;
+    }
+    const result = objectRecord(message.result);
     const thread = objectRecord(result?.thread);
+    if (pageRequests.delete(message.id) && Array.isArray(result?.data)) {
+      page = { thread: { ...metadata, id: threadId, turns: result.data }, nextCursor: result.nextCursor };
+      snapshotRecordIndex = index;
+      break;
+    }
     if (!thread || objectString(thread, "id") !== threadId) continue;
+    metadata = thread;
+    cwd = objectString(thread, "cwd") ?? "";
     const initialTurnsPage = objectRecord(result?.initialTurnsPage);
     if (!Array.isArray(initialTurnsPage?.data)) continue;
     page = {
@@ -964,7 +981,6 @@ export function parseCodexReplaySessionFixture(
         ? { nextCursor: initialTurnsPage.nextCursor }
         : {}),
     };
-    cwd = objectString(thread, "cwd") ?? "";
     snapshotRecordIndex = index;
     break;
   }
@@ -985,6 +1001,144 @@ export function parseCodexReplaySessionFixture(
   }
 
   return { threadId, cwd, page, events };
+}
+
+/** Turn a saved Codex rollout into read-only app-server input. A rollout has
+ * completed records, not the original notification stream. Keep real RPC
+ * recordings on their own path. Synthetic deltas are for exercising the live
+ * renderer, not measuring model throughput or reconstructing token timings. */
+export function simulateCodexReplaySession(
+  replay: ParsedCodexReplay,
+  turnIndex?: number,
+): CodexReplaySessionFixture & { omittedBlocks: number } {
+  if (replay.agent !== "codex" || replay.mode !== "transcript") {
+    throw new Error("Live simulation requires a Codex transcript");
+  }
+  const threadId = replay.id ?? "local-replay";
+  const cwd = replay.cwd || ".";
+  const turns: CodexReplayMessage[][] = [];
+  let current: CodexReplayMessage[] | undefined;
+  let explicit = false;
+  for (const step of replay.steps) {
+    if (step.kind !== "message") continue;
+    const message = step.message;
+    const marker = message.blocks[0]?.type === "marker" ? message.blocks[0].text : "";
+    if (marker === "[Task started]") {
+      explicit = true;
+      current = undefined;
+    }
+    // A follow-up user message inside task markers is steering. Older
+    // transcripts without markers use the next non-steer prompt as a boundary.
+    if (!current || (message.role === "user" && !explicit && message.intent !== "steer")) {
+      if (!current && !explicit && message.role !== "user") continue;
+      current = [];
+      turns.push(current);
+    }
+    current.push(message);
+    if (codexLiveMessagesEndTurn([message])) {
+      current = undefined;
+      explicit = false;
+    }
+  }
+  const target = turnIndex ?? turns.length - 1;
+  if (!turns[target]) throw new Error("No matching Codex turn to simulate");
+  const history: Record<string, unknown>[] = [];
+  const events: CodexAppEvent[] = [];
+  let omittedBlocks = 0;
+  // Initial turns are newest-first on the wire. Retain the whole preceding
+  // history for stress tests, including earlier results and usage checkpoints.
+  for (let index = 0; index <= target; index++) {
+    const rows = turns[index]!;
+    const live = index === target;
+    const turnId = rows[0]?.turnId ?? rows.at(-1)?.turnId ?? `replay-turn-${index}`;
+    const items: Record<string, unknown>[] = [];
+    const calls = new Map<string, Record<string, unknown>>();
+    let at = rows[0]?.timestamp ?? replay.startedAt ?? new Date(0).toISOString();
+    function emit(method: string, params: Record<string, unknown>) {
+      if (!live) return;
+      // Wire notifications are independent snapshots. Tool results update
+      // the turn's item later and must never leak into an earlier step.
+      const fields = "item" in params || "tokenUsage" in params ? structuredClone(params) : params;
+      events.push({
+        kind: "notification", method, threadId, turnId, receivedAt: at,
+        seq: events.length + 1, params: { threadId, turnId, ...fields },
+      });
+    }
+    function deltas(method: string, itemId: string, text: string, size: number) {
+      if (!live) return;
+      for (let start = 0; start < text.length;) {
+        let end = start + size;
+        if (/[\uD800-\uDBFF]/.test(text.charAt(end - 1))) end++;
+        emit(method, { itemId, delta: text.slice(start, end) });
+        start = end;
+      }
+    }
+    const turn = { id: turnId, startedAt: Date.parse(at) / 1000 };
+    emit("turn/started", { turn: { ...turn, status: "inProgress", items: [] } });
+    for (const [row, message] of rows.entries()) {
+      at = message.timestamp ?? at;
+      const base = message.id ?? `${turnId}-row-${row}`;
+      const usage = message.tokenUsage;
+      if (usage) {
+        const tokenUsage = { last: {
+          inputTokens: usage.input, cachedInputTokens: usage.cachedInput,
+          outputTokens: usage.output, reasoningOutputTokens: usage.reasoningOutput,
+          totalTokens: usage.total,
+        } };
+        items.push({ type: "tokenUsage", id: base, tokenUsage });
+        emit("thread/tokenUsage/updated", { tokenUsage, model: message.model });
+      }
+      for (const [part, block] of message.blocks.entries()) {
+        const id = block.toolUseId ?? `${base}-${part}`;
+        const text = block.text ?? "";
+        if (block.type === "text" && message.role === "user") {
+          const item = { type: "userMessage", id, content: [{ type: "text", text }] };
+          items.push(item);
+          emit("item/started", { item });
+          emit("item/completed", { item });
+        } else if (block.type === "text" && message.role === "assistant") {
+          const item = { type: "agentMessage", id, text };
+          items.push(item);
+          emit("item/started", { item: { ...item, text: "" } });
+          deltas("item/agentMessage/delta", id, text, 96);
+          emit("item/completed", { item });
+        } else if (block.type === "tool_use") {
+          const command = objectString(objectRecord(block.toolInput), "cmd");
+          const item = block.toolName === "exec_command" && command
+            ? { type: "commandExecution", id, command, status: "inProgress" }
+            : { type: "dynamicToolCall", id, tool: block.toolName, arguments: structuredClone(block.toolInput) };
+          calls.set(id, item);
+          items.push(item);
+          emit("item/started", { item });
+        } else if (block.type === "tool_result" && calls.has(id)) {
+          const item = calls.get(id)!;
+          if (item.type === "commandExecution") {
+            deltas("item/commandExecution/outputDelta", id, text, 2048);
+            item.aggregatedOutput = text;
+          } else item.output = text;
+          item.status = "completed";
+          emit("item/completed", { item });
+          calls.delete(id);
+        } else if (block.type === "marker" && text === "[Context compacted]") {
+          const item = { type: "contextCompaction", id };
+          items.push(item);
+          emit("item/started", { item });
+          emit("item/completed", { item });
+        } else if (block.type !== "marker" || (text !== "[Task started]" && !codexLiveMessagesEndTurn([message]))) {
+          omittedBlocks++;
+        }
+      }
+    }
+    const end = rows.at(-1)!;
+    const completed = codexLiveMessagesEndTurn([end]);
+    const status = !completed ? "inProgress"
+      : end.blocks[0]?.text?.startsWith("[Turn aborted") ? "interrupted"
+      : end.blocks[0]?.text?.startsWith("[Turn failed") ? "failed" : "completed";
+    const snapshot = { ...turn, status, items, ...(completed ? { completedAt: Date.parse(at) / 1000 } : {}) };
+    if (!live) history.push(snapshot);
+    else if (completed) emit("turn/completed", { turn: snapshot });
+  }
+  return { threadId, cwd, page: { thread: { id: threadId, cwd, turns: history.reverse() } }, events, omittedBlocks };
 }
 
 export function createCodexReplaySessionTransport(
@@ -1884,7 +2038,8 @@ function codexReplayStepsFromNormalizedRecord(
 ): ReplayStep | ReplayStep[] | undefined {
   if (!row) return undefined;
   const normalized = codexReplayNormalizer(usageContext).ingest(row);
-  return codexReplayStepsFromNormalizedResult(normalized, seq, usageContext);
+  const turnId = row.type === "event_msg" ? objectString(objectRecord(row.payload), "turn_id") : undefined;
+  return codexReplayStepsFromNormalizedResult(normalized, seq, usageContext, turnId);
 }
 
 function codexReplayNormalizer(usageContext: CodexReplayUsageContext) {
@@ -1900,6 +2055,7 @@ function codexReplayStepsFromNormalizedResult(
   normalized: CodexTranscriptRecordResult,
   seq: number,
   usageContext: CodexReplayUsageContext,
+  turnId?: string,
 ): ReplayStep[] {
   if (normalized.recognized) {
     usageContext.sessionId ??= normalized.metadata?.sessionId;
@@ -1929,6 +2085,7 @@ function codexReplayStepsFromNormalizedResult(
                 : "message";
       return transcriptMessageStep(seq, message.timestamp, label, {
         ...message,
+        ...(turnId && first?.type === "marker" ? { turnId } : {}),
         id: `codex-transcript-${idKind}-${seq}${messageIndex ? `-${messageIndex + 1}` : ""}`,
         blocks: message.blocks,
       });

@@ -250,7 +250,7 @@ export async function readCodexReplaySession(
       recording.path,
       options.threadId,
     );
-    if (!recordingContainsThreadPage(candidate, options.threadId)) continue;
+    if (!candidate) continue;
     recordingText = candidate;
     break;
   }
@@ -496,44 +496,49 @@ async function readRecordingForThread(
   path: string,
   threadId: string,
 ): Promise<string> {
-  if (/\.json$/i.test(path)) {
-    return recordingRecordsForThread(await readFile(path, "utf8"), threadId)
-      .map((record) => JSON.stringify(record))
-      .join("\n");
-  }
   const matching: string[] = [];
-  const lines = createInterface({
-    input: createReadStream(path),
-    crlfDelay: Infinity,
-  });
-  for await (const line of lines) {
+  let hasPage = false;
+  // A turns/list response contains no thread ID. Only accept the reply
+  // paired with a request for this thread in this recording.
+  const requests = new Set<unknown>();
+  function consider(record: unknown, line: string): void {
+    if (!record || typeof record !== "object") return;
+    const frame = record as Record<string, unknown>;
+    let message = frame.message as Record<string, unknown> | undefined;
+    if (!message && typeof frame.raw === "string") {
+      try { message = JSON.parse(frame.raw); } catch { return; }
+    }
+    const result = message?.result as Record<string, unknown> | undefined;
+    if (frame.direction === "client" && message?.id !== undefined) {
+      requests.delete(message.id);
+      const params = message.params as Record<string, unknown> | undefined;
+      if (!hasPage && message.method === "thread/turns/list" &&
+          params?.threadId === threadId && !params.cursor) requests.add(message.id);
+    } else if (message && !message.method && requests.delete(message.id) &&
+               Array.isArray(result?.data) && !hasPage) {
+      matching.push(line);
+      hasPage = true;
+      return;
+    }
+    const thread = result?.thread as Record<string, unknown> | undefined;
+    const page = result?.initialTurnsPage as Record<string, unknown> | undefined;
+    if (thread?.id === threadId && Array.isArray(page?.data)) hasPage = true;
     if (threadIdsFromJsonLine(line).includes(threadId)) matching.push(line);
   }
-  return matching.join("\n");
-}
-
-function recordingContainsThreadPage(text: string, threadId: string): boolean {
-  for (const line of text.split(/\r?\n/)) {
-    if (!line) continue;
-    try {
-      const frame = JSON.parse(line) as Record<string, unknown>;
-      const message =
-        frame.message && typeof frame.message === "object"
-          ? (frame.message as Record<string, unknown>)
-          : typeof frame.raw === "string"
-            ? (JSON.parse(frame.raw) as Record<string, unknown>)
-            : undefined;
-      const result = message?.result as Record<string, unknown> | undefined;
-      const thread = result?.thread as Record<string, unknown> | undefined;
-      const page = result?.initialTurnsPage as
-        | Record<string, unknown>
-        | undefined;
-      if (thread?.id === threadId && Array.isArray(page?.data)) return true;
-    } catch {
-      // Malformed rows are ignored by the recording index as well.
+  if (/\.json$/i.test(path)) {
+    for (const record of recordingRecords(await readFile(path, "utf8"))) {
+      consider(record, JSON.stringify(record));
+    }
+  } else {
+    const lines = createInterface({ input: createReadStream(path), crlfDelay: Infinity });
+    for await (const line of lines) {
+      if (!line.includes(threadId) && !requests.size) continue;
+      let record: unknown;
+      try { record = JSON.parse(line); } catch { continue; }
+      consider(record, line);
     }
   }
-  return false;
+  return hasPage ? matching.join("\n") : "";
 }
 
 const REPLAY_TRANSCRIPT_TAIL_BYTES = 16 * 1024 * 1024;
@@ -795,16 +800,6 @@ function recordingRecords(text: string): unknown[] {
     } catch {}
   }
   return records;
-}
-
-function recordingRecordsForThread(text: string, threadId: string): unknown[] {
-  return recordingRecords(text).filter((record) => {
-    const ids = new Set<string>();
-    collectThreadIds(record, (value) => {
-      if (isThreadLikeId(value)) ids.add(value);
-    });
-    return ids.has(threadId);
-  });
 }
 
 function collectThreadIds(value: unknown, add: (value: unknown) => void): void {

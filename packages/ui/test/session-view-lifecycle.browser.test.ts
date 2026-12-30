@@ -3228,6 +3228,56 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
     }
   }, 30_000);
 
+  test("Replay Lab simulates the last local turn through live work, then restores the transcript", async () => {
+    const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+    const unexpected: string[] = [];
+    await page.route("**/api/**", route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.startsWith("/api/codex-app/") && !path.includes("recordings")) unexpected.push(path);
+      return route.fulfill({ json: { ok: true, sessions: [], recordings: [] } });
+    });
+    try {
+      await page.goto(`${origin}/replay-lab.html`);
+      const prompt = (text: string) => ({ type: "response_item", payload: {
+        type: "message", role: "user", content: [{ type: "input_text", text }],
+      } });
+      const lines = [
+        { type: "session_meta", payload: { id: "local-thread", cwd: "/example" } },
+        prompt("PREVIOUS_PROMPT"),
+        { type: "event_msg", payload: { type: "task_complete" } },
+        { type: "event_msg", payload: { type: "task_started" } },
+        prompt("ACTIVE_PROMPT"),
+        { type: "response_item", payload: { type: "function_call", call_id: "cmd", name: "exec_command", arguments: '{"cmd":"git status"}' } },
+        { type: "response_item", payload: { type: "function_call_output", call_id: "cmd", output: "clean" } },
+        { type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "FINAL_RESPONSE" }] } },
+        { type: "event_msg", payload: { type: "task_complete" } },
+      ];
+      await page.locator("input[type=file]").first().setInputFiles({
+        name: "test.jsonl", mimeType: "application/x-ndjson",
+        buffer: Buffer.from(lines.map((row, i) => JSON.stringify({ ...row, timestamp: new Date(i * 1000).toISOString() })).join("\n")),
+      });
+      const messages = page.locator(".messages");
+      await messages.getByText("FINAL_RESPONSE").first().waitFor();
+      await page.getByRole("button", { name: "−1", exact: true }).click();
+      const position = await page.getByRole("slider", { name: "Replay time" }).inputValue();
+      await page.getByRole("button", { name: "Simulate live" }).click();
+      assert.match(await page.locator(".replay-lab-header").innerText(), /Approximate simulation.*0 unsupported blocks omitted/s);
+      await messages.getByText("PREVIOUS_PROMPT").first().waitFor();
+      assert.equal(await messages.getByText("FINAL_RESPONSE").count(), 0);
+      for (let i = 0; i < 4; i++) await page.getByRole("button", { name: "+1 step" }).click();
+      await messages.locator(".work-foldout-live").waitFor();
+      await page.getByRole("button", { name: "Go to end" }).click();
+      await messages.getByText("FINAL_RESPONSE").first().waitFor();
+      assert.equal(await messages.locator(".work-foldout-live").count(), 0);
+      await page.getByRole("button", { name: "Back to transcript" }).click();
+      await messages.getByText("ACTIVE_PROMPT").first().waitFor();
+      assert.equal(await page.getByRole("slider", { name: "Replay time" }).inputValue(), position);
+      assert.deepEqual(unexpected, []);
+    } finally {
+      await page.close();
+    }
+  }, 30_000);
+
   test(
     "promotes only the live top summary after a long lane remount",
     async () => {

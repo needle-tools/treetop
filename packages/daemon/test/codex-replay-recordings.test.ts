@@ -456,6 +456,28 @@ describe("Codex replay recording discovery", () => {
     });
   });
 
+  test("keeps a separately requested initial turn page without leaking another thread's response", async () => {
+    await withTempDir(async (dir) => {
+      const threadId = "00000000-0000-4000-8000-000000000001";
+      const other = "00000000-0000-4000-8000-000000000002";
+      const sessionsRoot = join(dir, "sessions");
+      await mkdir(sessionsRoot);
+      const rows = [
+        { direction: "server", message: { id: 1, result: { thread: { id: threadId, cwd: "/example" } } } },
+        { direction: "client", message: { id: 2, method: "thread/turns/list", params: { threadId } } },
+        { direction: "client", message: { id: 3, method: "thread/turns/list", params: { threadId: other } } },
+        { direction: "server", message: { id: 3, result: { data: [{ id: "other" }] } } },
+        { direction: "server", message: { id: 2, result: { data: [{ id: "selected" }] } } },
+        { direction: "server", message: { method: "turn/started", params: { threadId, turn: { id: "next" } } } },
+      ];
+      await writeFile(join(dir, "capture.jsonl"), rows.map(row => JSON.stringify(row)).join("\n"));
+      const result = await readCodexReplaySession({ recordingDir: dir, sessionsRoot, threadId });
+      expect(result.recordingText.split("\n").map(line => JSON.parse(line))).toEqual([
+        rows[0], rows[1], rows[4], rows[5],
+      ]);
+    });
+  });
+
   test("reads the newest complete capture for a selected session", async () => {
     await withTempDir(async (dir) => {
       const recordingDir = join(dir, "recordings");

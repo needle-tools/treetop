@@ -1,3 +1,4 @@
+import { codexAppHistoryMessagesFromTurnPage, codexLiveMessagesFromEvent, type CodexAppEvent } from "../src/codex-event-stream";
 import { describe, expect, test } from "bun:test";
 import { parseCodexJsonl } from "../../daemon/src/sessions";
 import {
@@ -8,6 +9,8 @@ import {
   codexReplayItemsUntil,
   codexReplayMessagesUntil,
   createCodexReplaySessionTransport,
+  simulateCodexReplaySession,
+  type CodexReplayMessage,
   createCodexReplayPlayback,
   createCodexReplayViewModel,
   filterCodexReplayTextForThread,
@@ -1216,6 +1219,90 @@ Narrate this page live`,
     expect(analysis.turns[0]?.label).toBe(
       "Some bugs: 1) detached object. 2) bad timing",
     );
+  });
+
+  test("pairs a recorded turns/list reply with the selected thread, leaving later frames live", async () => {
+    const records = [
+      { direction: "server", message: { id: 1, result: { thread: { id: "session", cwd: "/project" } } } },
+      { direction: "client", message: { id: 2, method: "thread/turns/list", params: { threadId: "session" } } },
+      { direction: "client", message: { id: 3, method: "thread/turns/list", params: { threadId: "other" } } },
+      { direction: "server", message: { id: 3, result: { data: [{ id: "wrong" }] } } },
+      { direction: "server", message: { id: 2, result: { data: [{ id: "right", items: [] }] } } },
+      { direction: "server", message: { method: "turn/started", params: { threadId: "session", turn: { id: "live" } } } },
+      { direction: "server", message: { method: "turn/started", params: { threadId: "other", turn: { id: "unrelated" } } } },
+    ];
+    const fixture = parseCodexReplaySessionFixture(JSON.stringify(records), "session");
+    expect(fixture.cwd).toBe("/project");
+    expect(fixture.page.thread).toMatchObject({ turns: [{ id: "right" }] });
+    expect(fixture.events.map(event => event.turnId)).toEqual(["live"]);
+  });
+
+  test("simulation keeps steering in its turn, isolates snapshots and leaves interrupted work interrupted", () => {
+    const input = { path: "project" };
+    const messages: CodexReplayMessage[] = [
+      { role: "user", blocks: [{ type: "text", text: "prior" }] },
+      { role: "user", blocks: [{ type: "text", text: "run" }] },
+      { role: "assistant", blocks: [{ type: "tool_use", toolUseId: "tool", toolName: "read", toolInput: input }] },
+      { role: "user", intent: "steer", blocks: [{ type: "text", text: "change" }] },
+      { role: "tool", blocks: [{ type: "tool_result", toolUseId: "tool", text: "result" }] },
+      { role: "assistant", blocks: [{ type: "thinking", text: "reasoning" }] },
+      { role: "system", blocks: [{ type: "marker", text: "[Turn aborted]" }] },
+    ];
+    const fixture = simulateCodexReplaySession({
+      agent: "codex", mode: "transcript", warnings: [],
+      steps: messages.map((message, seq) => ({ kind: "message", seq, label: "", message })),
+    });
+    expect(fixture.omittedBlocks).toBe(1);
+    const toolEvents = fixture.events.filter(e => (e.params.item as { id?: string })?.id === "tool");
+    expect(toolEvents.map(e => e.method)).toEqual(["item/started", "item/completed"]);
+    const start = toolEvents[0]!.params.item as { arguments: typeof input };
+    expect(start).not.toHaveProperty("output");
+    start.arguments.path = "changed";
+    expect(input.path).toBe("project");
+    expect(toolEvents[1]!.params.item).toMatchObject({ arguments: { path: "project" }, output: "result" });
+    expect(fixture.events.at(-1)?.params.turn).toMatchObject({ status: "interrupted" });
+  });
+
+  test("simulates a live Codex turn from disk records through the production subscription and normalizer", async () => {
+    const user = (text: string) => ({ type: "response_item", payload: {
+      type: "message", role: "user", content: [{ type: "input_text", text }],
+    } });
+    const answer = "A".repeat(95) + "🌲" + "B".repeat(170);
+    const rows = [
+      { type: "session_meta", payload: { id: "thread", cwd: "/project" } },
+      user("first"),
+      { type: "event_msg", payload: { type: "task_complete" } },
+      { type: "event_msg", payload: { type: "task_started", turn_id: "turn" } },
+      user("second"),
+      { type: "response_item", payload: { type: "function_call", call_id: "call", name: "exec_command", arguments: JSON.stringify({ cmd: "ls" }) } },
+      { type: "response_item", payload: { type: "function_call_output", call_id: "call", output: "file.txt" } },
+      { type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: answer }] } },
+      { type: "event_msg", payload: { type: "task_complete", turn_id: "turn" } },
+    ];
+    const replay = await parseCodexReplayBlobAsync(new Blob([rows.map((row,i) =>
+      JSON.stringify({ ...row, timestamp: new Date(i * 1000).toISOString() })).join("\n")]));
+    const fixture = simulateCodexReplaySession(replay);
+    const transport = createCodexReplaySessionTransport(fixture);
+    const context = {};
+    const history = codexAppHistoryMessagesFromTurnPage((await transport.readThread()).thread, context);
+    expect(history.filter(m => m.role === "user").map(m => m.blocks[0]?.text)).toEqual(["first"]);
+    const events: CodexAppEvent[] = [];
+    const unsubscribe = transport.subscribe(fixture.threadId, { onEvent: e => events.push(e) });
+    transport.setStep(1);
+    expect(events.map(e => e.method)).toEqual(["turn/started"]);
+    expect(events[0]?.turnId).toBe("turn");
+    transport.setStep(transport.stepCount);
+    unsubscribe();
+    expect(events.at(-1)?.method).toBe("turn/completed");
+    const deltas = events.filter(e => e.method === "item/agentMessage/delta").map(e => e.params.delta);
+    expect(deltas.length).toBeGreaterThan(1);
+    expect(deltas.join("")).toBe(answer);
+    expect(events.filter(e => e.method === "item/commandExecution/outputDelta").map(e => e.params.delta).join("")).toBe("file.txt");
+    const live = events.flatMap(e => codexLiveMessagesFromEvent(e, context));
+    expect(live.some(m => m.role === "user" && m.blocks[0]?.text === "second")).toBe(true);
+    expect(live.some(m => m.blocks.some(b => b.type === "tool_result" && b.toolUseId === "call" && b.text?.includes("file.txt")))).toBe(true);
+    expect(live.filter(m => m.blocks[0]?.text === answer)).toHaveLength(1);
+    expect(() => transport.setStep(0)).toThrow();
   });
 
   test("builds the selected thread page from its recorded app-server response", () => {
