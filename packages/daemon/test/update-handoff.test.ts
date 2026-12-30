@@ -273,3 +273,19 @@ test("desktop launch reopens its existing host and releases ownership on close",
   expect(replacement).not.toBeNull();
   await replacement!.close();
 });
+
+test("native temporary workspaces never look up the regular desktop daemon", async () => {
+  const { desktopDaemonPort } = await import("../../../src/electrobun/update-handoff");
+  let lookups = 0;
+  const regular = async () => { lookups++; return 20001; };
+  const port = await desktopDaemonPort(true, regular);
+  expect(lookups).toBe(0);
+  expect(port).toBeGreaterThan(0);
+  const listener = Bun.listen({ hostname: "127.0.0.1", port, socket: { data() {} } });
+  try {
+    expect(await desktopDaemonPort(true, regular)).not.toBe(listener.port);
+    expect(lookups).toBe(0);
+    expect(await desktopDaemonPort(false, regular)).toBe(20001);
+    expect(lookups).toBe(1);
+  } finally { listener.stop(true); }
+});

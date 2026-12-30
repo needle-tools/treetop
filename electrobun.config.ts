@@ -7,6 +7,8 @@
 
 import type { ElectrobunConfig } from "electrobun";
 
+const macCEF = process.env.TREETOP_MAC_RENDERER === "cef";
+const isMac = process.platform === "darwin";
 const isWin = process.platform === "win32";
 const exe = isWin ? ".exe" : "";
 
@@ -20,13 +22,15 @@ export default {
   // The native tray/menu-bar owner must survive closing the last window.
   runtime: { exitOnLastWindowClosed: false },
   build: {
-    // The SDK default (1.3.13) corrupts the VM heap when WebView2 invokes
-    // threadsafe FFI callbacks. Use the fixed runtime (oven-sh/bun#31332).
-    bunVersion: "1.4.4",
+    // Hutch supplies the matching Bun runtime on macOS. The v1 SDK
+    // needs an explicit version for foreign-thread callback safety.
+    ...(isMac ? { mainProcess: "bun" as const } : { bunVersion: "1.4.4" }),
     bun: {
       entrypoint: "src/electrobun/index.ts",
     },
     mac: {
+      bundleCEF: macCEF,
+      defaultRenderer: macCEF ? "cef" : "native",
       icons: "icon.iconset",
       entitlements: {
         "com.apple.security.device.audio-input":
@@ -36,34 +40,16 @@ export default {
     win: {
       icon: "icon.ico",
     },
-    // Keep native executables AND the UI directory on disk (extracted
-    // from asar). `*.exe` is for the Windows daemon + pty-helper; `ui/**`
-    // is so the daemon can serve static SPA files via existsSync/read
-    // (the asar isn't a real filesystem). Default electrobun unpack
-    // already covers *.node/*.dll/*.dylib/*.so.
-    asarUnpack: [
-      "*.node",
-      "*.dll",
-      "*.dylib",
-      "*.so",
-      "*.exe",
-      "ui/**",
-      "tray.png",
-      "tray.ico",
-      // Unpack the daemon + pty-helper by exact name (no extension on
-      // mac/linux, with .exe on Windows — both patterns are harmless on
-      // platforms where the file doesn't exist).
-      "supergit",
-      "supergit.exe",
-      "pty-helper",
-      "pty-helper.exe",
-      "terminal-broker",
-      "terminal-broker.exe",
-      // Source tree the daemon tars + ships to provision a remote box.
-      // Must live on a real filesystem (read via existsSync), so unpack it
-      // like ui/**. Absent when the build couldn't bundle it (best-effort).
-      "install-payload/**",
-    ],
+    // v2 already writes copies to Resources/app on disk. Keep the
+    // v1 unpack list for the Windows installer and Linux builds.
+    ...(isMac ? {} : {
+      asarUnpack: [
+        "*.node", "*.dll", "*.dylib", "*.so", "*.exe", "ui/**",
+        "tray.png", "tray.ico", "supergit", "supergit.exe", "pty-helper",
+        "pty-helper.exe", "terminal-broker", "terminal-broker.exe",
+        "install-payload/**",
+      ],
+    }),
     copy: {
       // SVG-derived transparent template at 4x the menu-bar point size.
       "tray.png": "tray.png",

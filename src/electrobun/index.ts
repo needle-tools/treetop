@@ -13,7 +13,7 @@
  */
 
 import { BrowserWindow, ApplicationMenu, Tray, Utils, BuildConfig } from "electrobun/bun";
-import { claimDesktopInstance, desktopInstancePort, updateInstallParent, watchForUpdate } from "./update-handoff";
+import { claimDesktopInstance, desktopDaemonPort, desktopInstancePort, updateInstallParent, watchForUpdate } from "./update-handoff";
 import { PRODUCT_NAME } from "../../product";
 import { resolve, dirname, join } from "node:path";
 import {
@@ -144,7 +144,8 @@ const exe = isWin ? ".exe" : "";
 let desktopReady!: () => void;
 const desktopStarted = new Promise<void>(resolve => { desktopReady = resolve; });
 // Stable per-user/per-installation loopback endpoint; dev launches stay separate.
-const desktopInstall = updateInstallParent(process.execPath, "ui");
+const temporaryWorkspace = !!process.env.TREETOP_TEMP_WORKSPACE_FROM;
+const desktopInstall = temporaryWorkspace ? undefined : updateInstallParent(process.execPath, "ui");
 if (desktopInstall) {
   const instance = await phase("claimDesktopInstance", () => claimDesktopInstance(desktopInstancePort(desktopInstall), async () => {
     await desktopStarted;
@@ -327,7 +328,7 @@ function loadMyBuildTime(): string | null {
 }
 
 async function ensureDaemon(): Promise<void> {
-  if (await isDaemonRunning()) {
+  if (!temporaryWorkspace && await isDaemonRunning()) {
     const myBuildTime = loadMyBuildTime();
     if (myBuildTime) {
       const remoteBuildTime = await getDaemonBuildTime();
@@ -394,7 +395,12 @@ async function ensureDaemon(): Promise<void> {
     if (v != null) env[k] = v;
   }
   env.SUPERGIT_PORT = String(PORT);
-  env.TREETOP_TERMINAL_BROKER = "1";
+  if (temporaryWorkspace) {
+    env.SUPERGIT_BIND = "127.0.0.1";
+    env.TREETOP_TERMINAL_BROKER = "0";
+  } else {
+    env.TREETOP_TERMINAL_BROKER = "1";
+  }
   if (loginPath) env.PATH = loginPath;
 
   const logDir = join(homedir(), ".config", "supergit");
@@ -545,8 +551,8 @@ if (!isWin) {
 // for hours after the process dies, blocking any new bind), use the
 // next free port. UI uses relative URLs so it follows whatever port
 // BrowserWindow opens at.
-PORT = await phase("chooseDaemonPort", () => chooseDaemonPort());
-DAEMON_URL = `http://localhost:${PORT}`;
+PORT = await phase("chooseDaemonPort", () => desktopDaemonPort(temporaryWorkspace, chooseDaemonPort));
+DAEMON_URL = `http://${temporaryWorkspace ? "127.0.0.1" : "localhost"}:${PORT}`;
 llog(`port=${PORT} url=${DAEMON_URL}`);
 
 // Don't let an ensureDaemon failure bubble up as an unhandled
@@ -558,6 +564,8 @@ try {
   await phase("ensureDaemon", () => ensureDaemon());
 } catch (e) {
   console.error("supergit: ensureDaemon failed:", e instanceof Error ? e.message : e);
+  // Never terminate another process if the ephemeral port was taken.
+  if (temporaryWorkspace) throw e;
   // One last-ditch attempt: kill anything on the port and retry.
   await phase("killPortHolder", () => killPortHolder(PORT));
   await new Promise((r) => setTimeout(r, 500));
@@ -820,8 +828,7 @@ async function openTreetopWindow() {
 }
 await openTreetopWindow();
 desktopReady();
-const updateParent = updateInstallParent(process.execPath, "ui");
-if (updateParent) watchForUpdate(updateParent, {
+if (desktopInstall) watchForUpdate(desktopInstall, {
   log: llog,
   prepare: async () => {
     if (quitting) throw new Error("Treetop is already quitting");

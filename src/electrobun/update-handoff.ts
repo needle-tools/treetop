@@ -3,6 +3,15 @@ import { join, win32, posix } from "node:path";
 import { createServer, createConnection } from "node:net";
 import { createHash } from "node:crypto";
 
+/** A temp workspace needs its own daemon even if a newer desktop is open. */
+export async function desktopDaemonPort(temporary: boolean, regular: () => Promise<number>): Promise<number> {
+  if (!temporary) return regular();
+  const reservation = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+  const port = reservation.port;
+  reservation.stop(true);
+  return port;
+}
+
 export function desktopInstancePort(installParent: string): number {
   return 40000 + createHash("sha256").update(installParent.toLowerCase()).digest().readUInt16BE(0) % 20000;
 }

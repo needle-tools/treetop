@@ -22,7 +22,7 @@
     "test:provision-docker": "SUPERGIT_DOCKER_TESTS=1 bun test ./packages/daemon/test/provision-docker-e2e.test.ts",
     "format": "prettier --write \"packages/**/*.{js,ts,svelte,css,json}\" \"*.ts\"",
     "format:check": "prettier --check \"packages/**/*.{js,ts,svelte,css,json}\" \"*.ts\"",
-    "build": "bun run scripts/patch-launcher.ts && bun run build:native && electrobun build --env=stable && bun run scripts/build-summary.ts",
+    "build": "bun run scripts/build-native-options.ts && bun run scripts/build-summary.ts",
     "build:launch": "bun run scripts/build-launch.ts",
     "build:replay-lab": "cd packages/ui && vite build --mode replay-lab-static",
     "build:launch:replay-lab": "bun run build:replay-lab && bun run replay-lab",
@@ -41,6 +41,7 @@
   "devDependencies": {
     "@types/bun": "latest",
     "electrobun": "1.18.4-beta.3",
+    "electrobun-macos": "npm:electrobun@2.0.8",
     "ffmpeg-static": "^5.3.0",
     "playwright-core": "^1.63.0",
     "prettier": "^3.8.3",

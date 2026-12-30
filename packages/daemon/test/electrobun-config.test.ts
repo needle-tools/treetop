@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import electrobunConfig from "../../../electrobun.config";
+import { validateMacRuntime } from "../../../scripts/build-native-options";
 import { preserveNativeCallbackPointers } from "../../../scripts/patch-launcher";
 import { macInstallerWindowSource } from "../../../scripts/installer-progress";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -27,16 +28,42 @@ if (process.platform === "darwin") {
 
 describe("electrobun config", () => {
   test("native runtime includes the cross-thread FFI callback heap corruption fix", () => {
-    // Electrobun 1.18.4 defaults to Bun 1.3.13, which crashes before DOM ready.
-    // Bun's fix (oven-sh/bun#31332) shipped after 1.3.14.
-    expect(Bun.semver.satisfies(electrobunConfig.build.bunVersion ?? "1.3.13", ">=1.4.0")).toBe(true);
+    if (process.platform === "darwin") {
+      expect(electrobunConfig.build).toMatchObject({ mainProcess: "bun" });
+      expect(electrobunConfig.build).not.toHaveProperty("asarUnpack");
+      expect(electrobunConfig.build).not.toHaveProperty("bunVersion");
+    } else {
+      expect(Bun.semver.satisfies(electrobunConfig.build.bunVersion ?? "1.3.13", ">=1.4.0")).toBe(true);
+    }
+    const manifest = { mainProcess: "bun", electrobunVersion: "2.0.8", runtimeVersions: { bun: "1.4.4" } };
+    expect(() => validateMacRuntime(manifest)).not.toThrow();
+    expect(() => validateMacRuntime({ ...manifest, runtimeVersions: { bun: "1.3.14" } })).toThrow();
+    expect(() => validateMacRuntime({ ...manifest, mainProcess: "cottontail" })).toThrow();
+    expect(() => validateMacRuntime({})).toThrow();
+  });
+  function macBuild(renderer: string) {
+    const result = Bun.spawnSync([
+      process.execPath, "-e",
+      'import config from "./electrobun.config.ts"; console.log(JSON.stringify(config.build.mac))',
+    ], {
+      cwd: join(import.meta.dir, "../../.."),
+      env: { ...process.env, TREETOP_MAC_RENDERER: renderer },
+    });
+    expect(result.exitCode).toBe(0);
+    return JSON.parse(result.stdout.toString());
+  }
+
+  test("mac builds can opt into Chromium with its matching framework", () => {
+    expect(macBuild("cef")).toMatchObject({
+      bundleCEF: true,
+      defaultRenderer: "cef",
+    });
   });
   test("mac native app keeps WebKit and declares microphone permission for voice", () => {
-    expect(electrobunConfig.build.mac.bundleCEF).not.toBe(true);
-    expect(electrobunConfig.build.mac.defaultRenderer ?? "native").toBe(
-      "native",
-    );
-    expect(electrobunConfig.build.mac.entitlements).toMatchObject({
+    const mac = macBuild("");
+    expect(mac.bundleCEF).not.toBe(true);
+    expect(mac.defaultRenderer ?? "native").toBe("native");
+    expect(mac.entitlements).toMatchObject({
       "com.apple.security.device.audio-input":
         "Treetop uses the microphone for global voice mode.",
     });

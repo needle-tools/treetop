@@ -2,7 +2,6 @@
 /** Patch the SDK launcher for DPI/thread initialization and migrate old
  * templates away from global WebView2 termination. Native hosts own their
  * WebViews; daemon and broker lifetimes are managed separately. */
-import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -16,7 +15,7 @@ export function preserveNativeCallbackPointers(source: string): string {
 }
 
 if (import.meta.main) {
-  for (const directory of ["dist", "dist-win-x64", "dist-macos-arm64", "dist-macos-x64"]) {
+  for (const directory of ["dist", "dist-win-x64"]) {
     const path = resolve(ROOT, "node_modules/electrobun", directory, "api/bun/proc/native.ts");
     if (!existsSync(path)) continue;
     const original = readFileSync(path, "utf8");
@@ -76,43 +75,6 @@ export function addDpiAwarenessBeforeWorker(source: string): string {
   // Insert before the complete statement, including a possible assignment.
   const lineStart = source.lastIndexOf("\n", worker) + 1;
   return source.slice(0, lineStart) + DPI_INIT + source.slice(lineStart);
-}
-
-/** Electrobun downloads its CLI after package installation. On newer macOS
- * versions that cached ad-hoc signature can be rejected: the CLI then exits
- * zero without producing a bundle, leaving build:launch to open an old app.
- * Re-signing the local build tool makes failure explicit and keeps the
- * distribution bundle on the same build timestamp as the native payload. */
-export function electrobunCliPreparationFor(platform: NodeJS.Platform, root: string): {
-  command: string;
-  args: string[];
-} | undefined {
-  if (platform !== "darwin") return undefined;
-  return {
-    command: "codesign",
-    args: [
-      "--force",
-      "--sign",
-      "-",
-      resolve(root, "node_modules/electrobun/bin/electrobun"),
-    ],
-  };
-}
-
-function prepareElectrobunCli(): void {
-  const preparation = electrobunCliPreparationFor(process.platform, ROOT);
-  if (!preparation) return;
-  const cliPath = preparation.args.at(-1)!;
-  if (!existsSync(cliPath)) {
-    throw new Error(`Electrobun CLI not found: ${cliPath}`);
-  }
-  const result = spawnSync(preparation.command, preparation.args, {
-    stdio: "inherit",
-  });
-  if (result.status !== 0) {
-    throw new Error(`Could not prepare Electrobun CLI (codesign exited ${result.status ?? "without a status"})`);
-  }
-  console.log(`  prepared Electrobun CLI: ${cliPath}`);
 }
 
 /** Cleanup must finish before the Worker can create its first WebView2.
@@ -200,7 +162,6 @@ const ENTRY_OLD = /lib\.symbols\.startEventLoop\s*\(/;
 const EXIT_OLD = /lib\.symbols\.forceExit\s*\(/;
 const ENTRY_NEW = /lib\.symbols\.electrobun_core_run_main_thread\s*\(/;
 
-if (import.meta.main) prepareElectrobunCli();
 
 if (import.meta.main) for (const path of targets) {
   if (!existsSync(path)) {

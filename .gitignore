@@ -1,4 +1,5 @@
 node_modules/
+.hutch/
 dist/
 packages/ui/dist-replay-lab/
 .DS_Store

@@ -33,3 +33,35 @@ export async function setWindowsGuiSubsystem(path: string): Promise<void> {
     await file.close();
   }
 }
+
+// Both packages export an "electrobun" bin. Select the CLI explicitly so
+// npm and Bun's symlink ordering cannot switch the installer format.
+export function electrobunBuildSteps(platform: NodeJS.Platform): string[][] {
+  const mac = platform === "darwin";
+  const sdk = mac ? "electrobun-macos" : "electrobun";
+  return [
+    ...(mac ? [] : [[process.execPath, "run", "scripts/patch-launcher.ts"]]),
+    [process.execPath, "run", "build:native"],
+    ["node", `node_modules/${sdk}/bin/electrobun.cjs`, "build", "--env=stable"],
+  ];
+}
+
+// Hutch selects the Bun version. Check the actual packaged runtime for
+// the foreign-thread callback fix (oven-sh/bun#31332) before distribution.
+export function validateMacRuntime(manifest: {
+  mainProcess?: string;
+  runtimeVersions?: { bun?: string };
+}) {
+  const bun = manifest.runtimeVersions?.bun;
+  if (manifest.mainProcess !== "bun" || !bun || !Bun.semver.satisfies(bun, ">=1.4.0")) {
+    throw new Error("Treetop requires a bundled Bun runtime >=1.4.0");
+  }
+}
+
+if (import.meta.main) {
+  for (const command of electrobunBuildSteps(process.platform)) {
+    const child = Bun.spawn(command, { stdio: ["inherit", "inherit", "inherit"] });
+    const status = await child.exited;
+    if (status !== 0) process.exit(status);
+  }
+}

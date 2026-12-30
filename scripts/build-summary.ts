@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
 import { resolve, join } from "node:path";
 import { existsSync, statSync, readdirSync, rmSync } from "node:fs";
-import { readdir } from "node:fs/promises";
+import { mkdtemp, readdir, rename } from "node:fs/promises";
+import { validateMacRuntime } from "./build-native-options";
 import { $ } from "bun";
 import { packageWindowsInstaller, archiveWindowsInstaller, packageMacInstaller } from "./package-windows-installer";
 
@@ -15,7 +16,9 @@ const paths: Record<string, string> = {
 if (process.platform === "darwin") {
   const macArch = process.arch === "arm64" ? "macos-arm64" : "macos-x64";
   paths.app = resolve(ROOT, `build/stable-${macArch}/${APP_NAME}.app`);
+  // Keep the published release name stable across the Hutch migration.
   paths.dmg = resolve(ROOT, "artifacts", `stable-${macArch}-${APP_NAME}.dmg`);
+  await rename(resolve(ROOT, "artifacts", `${macArch}-${APP_NAME}.dmg`), paths.dmg);
 }
 if (isWin) {
   paths.setup = resolve(ROOT, `build/stable-win-x64/${APP_NAME}-Setup.exe`);
@@ -25,38 +28,27 @@ if (isWin) {
 // Electrobun stable builds produce a self-extracting .app that decompresses on
 // first launch. We pre-extract it here so the build output is ready to run
 // immediately (no "open once to initialize" step needed for AirDrop/sharing).
-if (process.platform === "darwin" && paths.app && existsSync(paths.app)) {
+if (process.platform === "darwin" && paths.app) {
   const resources = join(paths.app, "Contents", "Resources");
-  const zstFile = readdirSync(resources).find(f => f.endsWith(".tar.zst"));
-  if (zstFile) {
-    console.log(`  Pre-extracting self-extracting bundle...`);
-    const buildDir = resolve(paths.app, "..");
-    const zstPath = join(resources, zstFile);
-    const tarPath = join(buildDir, `${APP_NAME}.app.tar`);
-
-    // zig-zstd lives in electrobun's dist, not inside the self-extracting wrapper
-    const zigZstd = resolve(ROOT, `node_modules/electrobun/dist-macos-${process.arch}/zig-zstd`);
-    if (!existsSync(zigZstd)) {
-      throw Error(`zig-zstd not found at ${zigZstd}; cannot package an unextracted app`);
-    } else {
-      const dec = Bun.spawnSync([zigZstd, "decompress", "-i", zstPath, "-o", tarPath], {
-        cwd: buildDir, stdout: "inherit", stderr: "inherit",
-      });
-      if (!dec.success) throw new Error("zig-zstd decompress failed");
-
-      // Remove the self-extracting wrapper
-      rmSync(paths.app, { recursive: true });
-
-      // Untar the real app bundle
-      const untar = Bun.spawnSync(["tar", "-xf", tarPath, "-C", buildDir], {
-        cwd: buildDir, stdout: "inherit", stderr: "inherit",
-      });
-      if (!untar.success) throw new Error("tar extract failed");
-
-      // Clean up
-      rmSync(tarPath, { force: true });
-      console.log(`  Extracted → ready-to-run app bundle (${await sizeOf(paths.app)})`);
+  const archive = readdirSync(resources).find(file => file.endsWith(".tar.zst"));
+  if (!archive) throw Error("Expected the stable Electrobun self-extracting bundle");
+  const stage = await mkdtemp(join(resolve(paths.app, ".."), ".unpack-"));
+  try {
+    // macOS bsdtar reads zstd directly. Keep the wrapper until the
+    // extracted runtime and application stamp have both been checked.
+    await $`/usr/bin/tar -xf ${join(resources, archive)} -C ${stage}`;
+    const app = join(stage, `${APP_NAME}.app`);
+    const unpacked = join(app, "Contents", "Resources");
+    validateMacRuntime(await Bun.file(join(unpacked, "build.json")).json());
+    const stamp = await Bun.file(join(unpacked, "app", "build-info.json")).json();
+    const expected = await Bun.file(join(paths.flat, "build-info.json")).json();
+    if (!expected.buildTime || stamp.buildTime !== expected.buildTime) {
+      throw Error("Packaged app does not match the freshly compiled daemon");
     }
+    await rename(paths.app, join(stage, "wrapper.app"));
+    await rename(app, paths.app);
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
   }
 }
 

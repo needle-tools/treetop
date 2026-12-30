@@ -70,7 +70,7 @@ import {
   restartBackgroundAfterLaunch,
   stopMacWindowHost,
 } from "../../../scripts/build-launch";
-import { electrobunCliPreparationFor } from "../../../scripts/patch-launcher";
+import { electrobunBuildSteps } from "../../../scripts/build-native-options";
 
 test("launcher enables per-monitor v2 DPI before starting the window worker, once", () => {
   const source = "new Worker();";
@@ -309,18 +309,20 @@ test("full relaunch stops on a stale daemon or an unconfirmed broker replacement
   } finally { daemon.stop(true); }
 });
 
-test("build preparation re-signs the cached Electrobun CLI on macOS", () => {
-  expect(electrobunCliPreparationFor("darwin", "/repo")).toEqual({
-    command: "codesign",
-    args: [
-      "--force",
-      "--sign",
-      "-",
-      resolve("/repo/node_modules/electrobun/bin/electrobun"),
-    ],
-  });
-  expect(electrobunCliPreparationFor("win32", "/repo")).toBeUndefined();
-  expect(electrobunCliPreparationFor("linux", "/repo")).toBeUndefined();
+test("macOS uses the managed v2 toolchain without mutating its launcher", () => {
+  const commands = electrobunBuildSteps("darwin");
+  expect(commands).toEqual([
+    [process.execPath, "run", "build:native"],
+    ["node", "node_modules/electrobun-macos/bin/electrobun.cjs", "build", "--env=stable"],
+  ]);
+});
+
+test("Windows prepares the DPI-aware launcher before stamping the v1 runtime", () => {
+  expect(electrobunBuildSteps("win32")).toEqual([
+    [process.execPath, "run", "scripts/patch-launcher.ts"],
+    [process.execPath, "run", "build:native"],
+    ["node", "node_modules/electrobun/bin/electrobun.cjs", "build", "--env=stable"],
+  ]);
 });
 
 for (const entry of [
