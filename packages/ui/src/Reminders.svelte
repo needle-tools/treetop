@@ -26,6 +26,9 @@
   }
   function showDetails(reminder: Reminder): void {
     selected = reminder;
+    // close() hides the dialog synchronously but dispatches close later.
+    // Reuse the mounted node if the reminder is reopened in that interval.
+    if (detailsDialog?.isConnected && !detailsDialog.open) detailsDialog.showModal();
     void focusReminder(reminder).catch(reportError);
   }
   function openDialog(node: HTMLDialogElement) {
@@ -71,7 +74,9 @@
 </script>
 
 {#if selected}
-  <dialog bind:this={detailsDialog} use:openDialog class="settings-dialog" aria-labelledby="reminder-heading" on:close={() => (selected = null)}>
+  <dialog bind:this={detailsDialog} use:openDialog class="settings-dialog" aria-labelledby="reminder-heading" on:close={(event) => {
+    if (!event.currentTarget.open) selected = null;
+  }}>
     <div class="settings-head"><h2 id="reminder-heading">{selected.title}</h2><button class="settings-close" on:click={() => detailsDialog.close()} aria-label="Close reminder details">×</button></div>
     <div class="settings-body">
     <p class="settings-empty reminder-content">{selected.message}</p>

@@ -7,6 +7,83 @@ import { chromium, webkit } from "playwright-core";
 import { createServer } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 
+test("nested reminder dialogs restore focus and hide on Close and Escape", { timeout: 30000 }, async () => {
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  const fixture = await mkdtemp(join(root, "test/.nested-dialog-"));
+  let server, browser;
+  try {
+    await writeFile(join(fixture, "index.html"), '<div id="app"></div><script type="module" src="./main.ts"></script>');
+    await writeFile(join(fixture, "main.ts"), `
+      import { mount } from "svelte";
+      import "/src/styles/tokens.css";
+      import "/src/styles/overlays.css";
+      import Harness from "./Harness.svelte";
+      mount(Harness, { target: document.getElementById("app") });
+    `);
+    await writeFile(join(fixture, "Harness.svelte"), `<script>
+      import Reminders from "/src/Reminders.svelte";
+      let panel, reminders;
+      const reminder = { id: "fixture", title: "Review reminder", status: "scheduled", dueAt: "2026-12-01T10:00:00Z" };
+    </script>
+    <button on:click={() => panel.showModal()}>Open panel</button>
+    <dialog bind:this={panel} class="settings-dialog" aria-label="Reminder panel">
+      <button on:click={() => panel.close()}>Close panel</button>
+      <button on:click={() => reminders.view(reminder)}>Open reminder</button>
+    </dialog>
+    <Reminders bind:this={reminders} addToast={() => 0} dismissToast={() => {}} focusReminder={async () => {}} />`);
+    server = await createServer({
+      root, configFile: false, cacheDir: join(fixture, ".vite"), logLevel: "error",
+      resolve: { alias: { "@treetop/nicifier": resolve(root, "../nicifier/src/index.ts") } },
+      plugins: [svelte()], server: { host: "127.0.0.1", port: 0 },
+    });
+    await server.listen();
+    const address = server.httpServer!.address();
+    assert(address && typeof address !== "string");
+    browser = process.env.TREETOP_TEST_BROWSER === "webkit"
+      ? await webkit.launch()
+      : await chromium.launch({ channel: process.platform === "win32" ? "msedge" : "chrome", headless: true });
+    const page = await browser.newPage();
+    await page.route("**/api/reminders", route => route.fulfill({ json: [] }));
+    await page.goto(`http://127.0.0.1:${address.port}/test/${fixture.split(/[\\/]/).pop()}/index.html`);
+
+    const trigger = page.getByRole("button", { name: "Open panel" });
+    const dialog = page.locator('dialog[aria-label="Reminder panel"]');
+    await trigger.click();
+    await dialog.getByRole("button", { name: "Close panel" }).click();
+    assert.equal(await dialog.evaluate(el => (el as HTMLDialogElement).open), false);
+    assert.equal(await dialog.isVisible(), false, "A closed dialog must disappear from the dashboard");
+
+    await trigger.focus();
+    await page.keyboard.press("Enter");
+    const opener = dialog.getByRole("button", { name: "Open reminder" });
+    const details = page.getByRole("dialog", { name: "Review reminder" });
+    await opener.focus();
+    await page.keyboard.press("Enter");
+    await details.getByRole("button", { name: "Close", exact: true }).waitFor();
+    await page.keyboard.press("Escape");
+    await details.waitFor({ state: "hidden", timeout: 5000 });
+    assert.equal(await dialog.evaluate(el => (el as HTMLDialogElement).open), true);
+    assert.equal(await opener.evaluate(el => el === document.activeElement), true);
+
+    await opener.click();
+    await details.getByRole("button", { name: "Close reminder details" }).click();
+    await details.waitFor({ state: "hidden", timeout: 5000 });
+    assert.equal(await dialog.evaluate(el => (el as HTMLDialogElement).open), true);
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden", timeout: 5000 });
+    assert.equal(await trigger.evaluate(el => el === document.activeElement), true);
+
+    await page.reload();
+    await trigger.waitFor();
+    assert.equal(await dialog.isVisible(), false, "The dialog starts hidden on a fresh page");
+  } finally {
+    await browser?.close();
+    await server?.close();
+    assert.equal(dirname(fixture), join(root, "test"));
+    await rm(fixture, { recursive: true, force: true });
+  }
+});
+
 test("reminders restore focus and recap continues after close and renders safe Markdown", { timeout: 90000 }, async () => {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const fixture = await mkdtemp(join(root, "test/.activity-recap-"));
@@ -41,11 +118,11 @@ test("reminders restore focus and recap continues after close and renders safe M
     browser = process.env.TREETOP_TEST_BROWSER === "webkit"
       ? await webkit.launch()
       : await chromium.launch({ channel: process.platform === "win32" ? "msedge" : "chrome", headless: true });
-    const page = await browser.newPage();
+    const page = await browser.newPage({ timezoneId: "Europe/Berlin" });
     let calls = 0;
     let summariesAvailable = false;
     let generatedSince = 0;
-    await page.clock.install({time:new Date(2026,10,11,9,40)});
+    await page.clock.install({time:new Date("2026-11-11T09:40:00+01:00")});
     await page.addInitScript(() => localStorage.setItem("supergit:recapLastActivity", String(Date.now() - 9 * 3600_000)));
     await page.route("**/api/reminders", route => route.fulfill({ json: [] }));
     await page.route("**/api/activity-recap?**", async route => {
@@ -64,6 +141,20 @@ test("reminders restore focus and recap continues after close and renders safe M
     await page.goto(`http://127.0.0.1:${address.port}/test/${fixture.split(/[\\/]/).pop()}/index.html`);
     const reminderTrigger = page.getByRole("button", { name: "Open reminder", exact: true });
     const reminderDialog = page.getByRole("dialog", { name: "Review reminder" });
+    await reminderTrigger.click();
+    await reminderDialog.waitFor();
+    // A native close event is queued. A reopen before that event runs must
+    // survive the previous dialog's cleanup.
+    await reminderTrigger.evaluate(async trigger => {
+      const dialog = document.querySelector("dialog")!;
+      const closed = new Promise<void>(resolve => dialog.addEventListener("close", () => resolve(), { once: true }));
+      dialog.querySelector<HTMLButtonElement>(".settings-close")!.click();
+      trigger.click();
+      await closed;
+    });
+    await reminderDialog.waitFor({ timeout: 3000 });
+    await page.keyboard.press("Escape");
+    await reminderDialog.waitFor({ state: "hidden" });
     for (const closeButton of ["Close reminder details", "Close", null]) {
       await reminderTrigger.focus();
       await page.keyboard.press("Enter");
@@ -84,7 +175,7 @@ test("reminders restore focus and recap continues after close and renders safe M
     await page.getByRole("button", { name: "Remind me in one hour", exact: true }).click();
     assert.equal(calls, 0, "Snoozing must not generate a recap");
     const originalSince = await page.evaluate(() => JSON.parse(localStorage.getItem("supergit:recapCatchUp")!).since);
-    assert.equal(originalSince,new Date(2026,10,10).getTime(),"Morning catch-up should include yesterday's work, not just the sleeping interval");
+    assert.equal(originalSince,Date.parse("2026-11-10T00:00:00+01:00"),"Morning catch-up should include yesterday's work, not just the sleeping interval");
     await page.reload();
     await page.getByRole("button", { name: "Open recap", exact: true }).waitFor();
     await page.clock.fastForward(59 * 60_000);
