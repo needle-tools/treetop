@@ -19,7 +19,7 @@
       <div class="session-col">
         {#if i % 2}
           <SessionView agent="claude" source={repo.path + "/claude.jsonl"}
-            indexedLastUserMessage={"Review project " + i}
+            indexedLastUserMessage={i === 23 ? undefined : "Review project " + i}
             resumeSessionId={"mixed-" + i} wtPath={repo.path}
             initialMode="read" spawnReady={false} />
         {:else}

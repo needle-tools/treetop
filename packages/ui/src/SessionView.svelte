@@ -51,6 +51,7 @@
   } from "./claude-session-menu";
   import {
     elementNearViewport,
+    observePreviewRange,
     sessionViewportNear,
     visibleSessionRequestKey,
   } from "./col-visibility";
@@ -2724,6 +2725,47 @@
     }
   }
 
+  // The index can still be cold when a row first crosses the viewport.
+  // Read only a text excerpt, independently of the full poll. Never merge
+  // this partial window into history or let it take ownership of live data.
+  let coldPreview: ReturnType<typeof sessionScrollPreview> | undefined;
+  function watchColdPreview(node: HTMLElement, url: string) {
+    let request: AbortController | undefined;
+    let stop: (() => void) | undefined;
+    function clear() {
+      request?.abort();
+      request = undefined;
+      coldPreview = undefined;
+    }
+    function update(next: string) {
+      stop?.();
+      clear();
+      if (!next) return;
+      stop = observePreviewRange(node, near => {
+        if (!near) return clear();
+        if (request) return;
+        request = new AbortController();
+        loadColdPreview(next, request.signal);
+      });
+    }
+    update(url);
+    return { update, destroy() { stop?.(); request?.abort(); } };
+  }
+
+  function loadColdPreview(url: string, signal: AbortSignal) {
+    void fetch(url, { signal, priority: "low" })
+      .then(async response => {
+        if (!response.ok) return;
+        const messages = await response.json();
+        if (signal.aborted || !Array.isArray(messages)) return;
+        const excerpt = sessionScrollPreview(messages);
+        if (excerpt.prompt || excerpt.reply) coldPreview = excerpt;
+      })
+      .catch(error => {
+        if (!signal.aborted) console.warn("Session preview unavailable", error);
+      });
+  }
+
   async function loadSessionFileStats(source: string, key: string) {
     try {
       const qs = new URLSearchParams({ source });
@@ -2951,6 +2993,12 @@
   $: titleStorageSource = sessionFileSource || source;
   $: shouldPollTranscript =
     sessionMessageSource.kind === "transcript" && !transcriptSessionOverride;
+  $: coldPreviewUrl =
+    !session && !indexedLastUserMessage && !terminalMounted && !renderOnly &&
+      (agent === "claude" || agent === "codex") &&
+      shouldPollTranscript && sessionMessageSource.kind === "transcript" && sessionMessageSource.source
+      ? apiUrl(`/api/session/preview?${new URLSearchParams({ source: sessionMessageSource.source })}`, daemonId)
+      : "";
   $: {
     const statsSource = renderOnly
       ? ""
@@ -6379,6 +6427,7 @@
   class:empty-chat-composer={showChatComposer &&
     (session?.messages.length ?? 0) === 0}
   bind:this={sessionEl}
+  use:watchColdPreview={coldPreviewUrl}
   on:mousemove={onSessionMouseMove}
   on:mouseleave={onSessionMouseLeave}
   role="presentation"
@@ -6792,8 +6841,8 @@
         onExit={handleTerminalExit}
       />
     {/key}
-  {:else if mode === "terminal" || !renderReadBody || (!session && !error && indexedLastUserMessage && shouldPollTranscript)}
-    {@const preview = sessionScrollPreview(visualSessionMessages, indexedLastUserMessage ?? lastUserMessage)}
+  {:else if mode === "terminal" || !renderReadBody || (!session && !error && (indexedLastUserMessage || coldPreview) && shouldPollTranscript)}
+    {@const preview = coldPreview ?? sessionScrollPreview(visualSessionMessages, indexedLastUserMessage ?? lastUserMessage)}
     <div class="session-body-deferred" aria-hidden="true">
       {#if preview.prompt}<p class="preview-prompt" dir="auto">{preview.prompt}</p>{/if}
       {#if preview.reply}<p dir="auto">{preview.reply}</p>{/if}

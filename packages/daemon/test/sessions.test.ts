@@ -26,6 +26,7 @@ import {
   getSessionsBatchResults,
   sessionCacheStats,
   tailParseSessionFile,
+  readSessionPreview,
   readSessionRecordChunks,
   clearParseCache,
   getSessionFileStats,
@@ -39,6 +40,81 @@ async function getSessionResponseJson(
   const { body } = await _getSessionResponseJson(...args);
   return body;
 }
+
+test("cold previews read only recent text without priming the full transcript cache", async () => {
+  const source = join(await mkdtemp(join(tmpdir(), "cold-preview-")), "test.jsonl");
+  const record = (role: string, content: string, isMeta = false) =>
+    JSON.stringify({ type: role, message: { role, content }, isMeta }) + "\n";
+  await writeFile(source, record("user", "Outside the preview") +
+    record("assistant", "x".repeat(150_000)) +
+    record("user", "Check the change") +
+    record("user", "Injected context", true) +
+    record("assistant", "y".repeat(4000)));
+  const preview = await readSessionPreview("claude", source);
+  expect(preview).toEqual([
+    { role: "user", blocks: [{ type: "text", text: "Check the change" }] },
+    { role: "assistant", blocks: [{ type: "text", text: "y".repeat(601) }] },
+  ]);
+  expect(sessionCacheStats().perEntry.some(e => e.path === source)).toBe(false);
+  const full = JSON.parse(await getSessionResponseJson("claude", source));
+  expect(full.messages[0].blocks[0].text).toBe("Outside the preview");
+  expect(full.messages.at(-1).blocks[0].text.length).toBe(4000);
+});
+
+test("return previews reuse unchanged text but detect appends and same-size file replacements", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "return-preview-"));
+  const source = join(dir, "test.jsonl");
+  const replacement = join(dir, "replacement.jsonl");
+  const record = (content: string) => JSON.stringify({ role: "user", content }) + "\n";
+  const at = new Date("2026-03-01T10:00:00Z");
+  await writeFile(source, record("one"));
+  await utimes(source, at, at);
+  const first = await readSessionPreview("codex", source);
+  const hits = sessionCacheStats().previewHits;
+  expect(await readSessionPreview("codex", source)).toEqual(first);
+  expect(sessionCacheStats().previewHits).toBe(hits + 1);
+  await writeFile(replacement, record("two"));
+  await utimes(replacement, at, at);
+  await rename(replacement, source);
+  expect((await readSessionPreview("codex", source))[0]?.blocks[0]?.text).toBe("two");
+  await appendFile(source, record("three"));
+  expect((await readSessionPreview("codex", source)).map(m => m.blocks[0]?.text)).toEqual(["two", "three"]);
+  await rename(source, replacement);
+  expect(await readSessionPreview("codex", source)).toEqual([]);
+});
+
+test("a Codex file preview excludes tools and omits oversized unfinished records", async () => {
+  const source = join(await mkdtemp(join(tmpdir(), "cold-preview-")), "test.jsonl");
+  await writeFile(source, [
+    JSON.stringify({ role: "user", content: "Check progress" }),
+    JSON.stringify({ type: "response_item", payload: {
+      type: "function_call_output", call_id: "tool-1", output: "internal output",
+    } }),
+    JSON.stringify({ role: "assistant", content: "Ready" }),
+  ].join("\n") + "\n");
+  const complete: NormalizedMessage[] = [
+    { role: "user", blocks: [{ type: "text", text: "Check progress" }] },
+    { role: "assistant", blocks: [{ type: "text", text: "Ready" }] },
+  ];
+  expect(await readSessionPreview("codex", source)).toEqual(complete);
+  await appendFile(source, '{"role":"assistant","content":"' + "x".repeat(150_000));
+  expect(await readSessionPreview("codex", source)).toEqual(complete);
+  await appendFile(source, "x".repeat(400_000));
+  expect(await readSessionPreview("codex", source)).toEqual([]);
+});
+
+test("tool-only bursts do not displace the latest real exchange from a passing row", async () => {
+  const source = join(await mkdtemp(join(tmpdir(), "cold-preview-")), "test.jsonl");
+  const user = (content: unknown) => JSON.stringify({ type: "user", message: { role: "user", content } }) + "\n";
+  const prompt = user("Review these files");
+  const preview: NormalizedMessage[] = [{ role: "user", blocks: [{ type: "text", text: "Review these files" }] }];
+  const output = user([{ type: "tool_result", tool_use_id: "read", content: "output ".repeat(120) }]);
+  await writeFile(source, prompt + output.repeat(80));
+  expect(await readSessionPreview("claude", source)).toEqual(preview);
+  await appendFile(source, output.repeat(160));
+  expect(await readSessionPreview("claude", source)).toEqual(preview);
+  expect(sessionCacheStats().perEntry.some(e => e.path === source)).toBe(false);
+});
 
 describe("parseClaudeJsonl", () => {
   test("returns an empty session for empty input", () => {

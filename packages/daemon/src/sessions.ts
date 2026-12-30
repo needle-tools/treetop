@@ -10,6 +10,7 @@
  */
 
 import { createHash } from "node:crypto";
+import type { Stats } from "node:fs";
 import { readFile, stat, open } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type { AgentKind } from "./agents";
@@ -1650,12 +1651,15 @@ export function sessionSourceOffset(fileSize: number, value: string | undefined)
 
 export function clearParseCache(): void {
   sessionCache.clear();
+  previewCache.clear();
+  previewHits = 0;
 }
 
 /** Serialized bytes held in the response cache. Parsed messages are
  * retained independently and may have no serialized copy after a patch. */
 export function sessionCacheStats(): {
   entries: number;
+  previewHits: number;
   maxEntries: number;
   maxMessagesPerEntry: number;
   totalJsonBytes: number;
@@ -1683,6 +1687,7 @@ export function sessionCacheStats(): {
   });
   return {
     entries: sessionCache.size,
+    previewHits,
     maxEntries: MAX_CACHED,
     maxMessagesPerEntry: MAX_CACHED_MESSAGES,
     totalJsonBytes: total,
@@ -1953,7 +1958,7 @@ async function readSessionHeadMeta(
   startedAt?: string;
   forked?: boolean;
 }> {
-  if (fileSize === 0) return {};
+  if (fileSize === 0 || !headBytes) return {};
   const size = Math.min(headBytes, fileSize);
   const buf = Buffer.alloc(size);
   await fh.read(buf, 0, size, 0);
@@ -2081,6 +2086,61 @@ export async function tailParseSessionFile(
 ): Promise<NormalizedSession> {
   const tail = await readSessionTail(agent, path, tailBytes, headBytes, context);
   return tail?.parsed ?? emptySession(agent);
+}
+
+// Keep excerpts independent of full history. Serializing the bounded text
+// avoids retaining a large source string through a short substring.
+const previewCache = new Map<string, { version: string; json: string }>();
+let previewHits = 0;
+
+function previewVersion(agent: AgentKind, st: Stats): string {
+  return `${agent}:${sessionFileEtag(st)}:${st.ctimeMs}`;
+}
+
+/** A passing column without an indexed prompt can show recent text
+ * while its history is still cold. Never resolve attachments or seed
+ * the full session cache from these incomplete windows. */
+export async function readSessionPreview(agent: AgentKind, path: string): Promise<NormalizedMessage[]> {
+  const cached = previewCache.get(path);
+  if (cached) {
+    const current = await stat(path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return;
+      throw error;
+    });
+    if (!current) return [];
+    if (cached.version === previewVersion(agent, current)) {
+      previewHits++;
+      return JSON.parse(cached.json);
+    }
+  }
+  // A single tool result can fill the entire first window. Try one
+  // larger snapshot only when we would otherwise show an empty row.
+  const maxBytes = 512 * 1024;
+  for (const bytes of [128 * 1024, maxBytes]) {
+    const tail = await readSessionTail(agent, path, bytes, 0, { sourcePath: path });
+    if (!tail?.parsed) return [];
+    const { messages } = tail.parsed;
+    const preview: NormalizedMessage[] = [];
+    for (let i = messages.length - 1; i >= 0; i--) {
+      // Preserve the usual 24-message excerpt. Look farther back for
+      // the most recent text only if that whole range was tools or usage.
+      if (i < messages.length - 24 && preview.length) break;
+      const { role, blocks } = messages[i]!;
+      if (role !== "user" && role !== "assistant") continue;
+      const text = blocks.find(block => block.type === "text" && block.text)?.text;
+      // Keep one character beyond the client's 600-character ellipsis threshold.
+      if (text) preview.push({ role, blocks: [{ type: "text", text: text.slice(0, 601) }] });
+    }
+    if (preview.length || tail.st.size <= bytes || bytes === maxBytes) {
+      preview.reverse();
+      if (previewCache.size >= MAX_CACHED && !previewCache.has(path)) {
+        previewCache.delete(previewCache.keys().next().value!);
+      }
+      previewCache.set(path, { version: previewVersion(agent, tail.st), json: JSON.stringify(preview) });
+      return preview;
+    }
+  }
+  return [];
 }
 
 class TruncatedSessionRead extends Error {}

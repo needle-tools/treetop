@@ -3531,10 +3531,24 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
     }, 60);
     try {
       const requested = new Set<number>();
+      const previews: string[] = [];
+      const cold = Promise.withResolvers<void>();
+      let coldRequested = false;
+      await page.route("**/api/session/preview?**", route => {
+        previews.push(new URL(route.request().url()).searchParams.get("source")!);
+        return route.fulfill({ json: [
+          { role: "user", blocks: [{ type: "text", text: "Cold prompt" }] },
+          { role: "assistant", blocks: [{ type: "text", text: "Cold reply" }] },
+        ] });
+      });
       let batches = 0;
-      await page.route("**/api/sessions/batch", route => {
+      await page.route("**/api/sessions/batch", async route => {
         batches++;
         const { sources } = route.request().postDataJSON();
+        if (sources.some(({ source }: { source: string }) => source === "/project/23/claude.jsonl")) {
+          coldRequested = true;
+          await cold.promise;
+        }
         const results = sources.map(({ source }: { source: string }) => {
           const index = Number(source.split("/")[2]);
           requested.add(index);
@@ -3646,6 +3660,14 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       }));
       assert(Math.abs(landed.top) < landed.height / 2, JSON.stringify(landed));
       await ready(22);
+      // The next unindexed row should have text waiting before we
+      // reach it, without mounting xterm or starting a full file read.
+      const coldRow = rows.nth(23);
+      assert((await coldRow.evaluate(el => el.getBoundingClientRect().top - innerHeight)) > 300);
+      await coldRow.getByText("Cold reply").waitFor({ timeout: 3000 });
+      assert.equal(coldRequested, false);
+      assert.equal(await coldRow.locator(".xterm").count(), 0);
+      assert.deepEqual(previews, ["/project/23/claude.jsonl"]);
       const up = await scroll(0);
       await ready(0);
       assert.equal(await checklist.evaluate(el => el.scrollTop), readingPosition,
@@ -3737,6 +3759,31 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       console.info("Transcript visible with pixels to go", duringMotion);
       assert(duringMotion > 0, "Transcript only hydrated after the reader stopped");
       assert.deepEqual(passing, [], "Fetched transcripts for rows crossed in a fling");
+      // Re-enter the preview range several rows ahead of the stop.
+      // A cold disk read can take hundreds of milliseconds under load.
+      await rows.nth(17).evaluate(el => el.scrollIntoView({ block: "start" }));
+      await waitForCondition(() => previews.length === 2, "Preview still cold six rows ahead");
+      assert.equal(coldRequested, false);
+      assert.equal(await coldRow.locator(".xterm").count(), 0);
+      // No index and no retained session. Keep the bounded preview
+      // visible through a delayed full read, without inventing history.
+      const coldStart = performance.now();
+      await coldRow.evaluate(el => el.scrollIntoView({ block: "start" }));
+      try {
+        const preview = coldRow.locator(".session-body-deferred").first();
+        await preview.getByText("Cold reply").waitFor({ timeout: 3000 });
+        console.info("Cold preview visible after ms", Math.round(performance.now() - coldStart));
+        await waitForCondition(() => coldRequested, "Missing cold transcript request");
+        assert((await preview.innerText()).includes("Cold prompt"));
+        assert.deepEqual(previews, ["/project/23/claude.jsonl", "/project/23/claude.jsonl"],
+          "Returning to the row must request a fresh preview");
+        assert.equal(await coldRow.locator(".messages .msg").count(), 0);
+      } finally {
+        cold.resolve();
+      }
+      await ready(23);
+      assert((await coldRow.locator(".messages").first().innerText()).includes("Review project 23"));
+      assert(!(await coldRow.innerText()).includes("Cold reply"));
       assert.deepEqual(pageErrors, []);
     } finally {
       clearInterval(timer);

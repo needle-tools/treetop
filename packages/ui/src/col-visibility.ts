@@ -112,22 +112,30 @@ export function colVisibility(node: HTMLElement) {
   };
 }
 
-// Use the browser's real intersection (including scrollport clipping) for
-// small visual effects. Share the observer across all dock rows and glyphs.
-const viewportListeners = new WeakMap<Element, (visible: boolean) => void>();
-let viewportObserver: IntersectionObserver | undefined;
-
-export function observeViewportIntersection(node: Element, listener: (visible: boolean) => void) {
-  if (typeof IntersectionObserver === "undefined") return () => {};
-  const observer = viewportObserver ??= new IntersectionObserver(entries => {
-    for (const entry of entries) {
-      viewportListeners.get(entry.target)?.(entry.isIntersecting);
-    }
-  });
-  viewportListeners.set(node, listener);
-  observer.observe(node);
-  return () => {
-    viewportListeners.delete(node);
-    observer.unobserve(node);
+// Use real intersection, including scrollport clipping. Share one
+// observer per margin so a dashboard full of cold files stays cheap.
+function viewportObserver(rootMargin: string) {
+  const listeners = new WeakMap<Element, (visible: boolean) => void>();
+  let observer: IntersectionObserver | undefined;
+  return (node: Element, listener: (visible: boolean) => void) => {
+    if (typeof IntersectionObserver === "undefined") return () => {};
+    const shared = observer ??= new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        listeners.get(entry.target)?.(entry.isIntersecting);
+      }
+    }, { rootMargin });
+    listeners.set(node, listener);
+    shared.observe(node);
+    return () => {
+      listeners.delete(node);
+      shared.unobserve(node);
+    };
   };
 }
+
+export const observeViewportIntersection = viewportObserver("0px");
+
+// At 400–500 px per frame, allow about 20 frames for cold file I/O.
+// Only low-priority excerpts without an indexed prompt use this range.
+// Keep live history, transcript polls and PTY attachment independent.
+export const observePreviewRange = viewportObserver("9600px 600px");

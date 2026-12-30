@@ -105,6 +105,7 @@ import {
   readSessionIfChanged,
   getSessionsBatchResults,
   getSessionFileStats,
+  readSessionPreview,
   sessionCacheStats,
   parseSessionFile,
   readSessionInlineMedia,
@@ -4464,7 +4465,10 @@ const server = Bun.serve<TermWsData, never>({
         });
       }
 
-      if ((url.pathname === "/api/session/stats" || url.pathname === "/api/session/usage") && req.method === "GET") {
+      if (req.method === "GET" && (
+        url.pathname === "/api/session/stats" || url.pathname === "/api/session/usage" ||
+        url.pathname === "/api/session/preview"
+      )) {
         const source = url.searchParams.get("source");
         if (!source) {
           return json(
@@ -4472,13 +4476,17 @@ const server = Bun.serve<TermWsData, never>({
             { status: 400 },
           );
         }
-        if (!resolveSessionAgent(source)) {
+        const resolved = resolveSessionAgent(source);
+        if (!resolved) {
           return json(
             { error: "source is outside any known agent root" },
             { status: 403 },
           );
         }
         try {
+          if (url.pathname === "/api/session/preview") {
+            return json(await readSessionPreview(resolved.agent, source));
+          }
           return json(url.pathname === "/api/session/usage" ? await getSessionAgentUsage(source) : await getSessionFileStats(source));
         } catch (e) {
           return json(
