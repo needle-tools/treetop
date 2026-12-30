@@ -3522,23 +3522,31 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       for (const socket of sockets) socket.send(Buffer.from("\r\x1b[2KOutput " + tick));
       emitCodexEvents(Array.from({ length: 25 }, (_, i) => {
         const id = "mixed-" + i;
-        return {
-          kind: "notification", method: "item/agentMessage/delta",
+        const delta = (method: string, itemId: string, delta: string) => ({
+          kind: "notification" as const, method,
           threadId: id, turnId: latestTurnId, receivedAt: new Date().toISOString(),
-          params: { threadId: id, turnId: latestTurnId, itemId: "progress", delta: " update" },
-        };
-      }));
+          params: { threadId: id, turnId: latestTurnId, itemId, delta },
+        });
+        if (i === 24) return [delta("item/commandExecution/outputDelta", "only-tool", "private output")];
+        return [
+          delta("item/agentMessage/delta", "progress", " update " + i + "!"),
+          delta("item/commandExecution/outputDelta", "parallel", "command output"),
+        ];
+      }).flat());
     }, 60);
     try {
       const requested = new Set<number>();
       const previews: string[] = [];
       const cold = Promise.withResolvers<void>();
+      const refresh = Promise.withResolvers<void>();
       let coldRequested = false;
-      await page.route("**/api/session/preview?**", route => {
+      await page.route("**/api/session/preview?**", async route => {
         previews.push(new URL(route.request().url()).searchParams.get("source")!);
+        const revisiting = previews.length > 1;
+        if (revisiting) await refresh.promise;
         return route.fulfill({ json: [
           { role: "user", blocks: [{ type: "text", text: "Cold prompt" }] },
-          { role: "assistant", blocks: [{ type: "text", text: "Cold reply" }] },
+          { role: "assistant", blocks: [{ type: "text", text: revisiting ? "Updated reply" : "Cold reply" }] },
         ] });
       });
       let batches = 0;
@@ -3585,6 +3593,18 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       };
       await ready(0);
       await waitForCondition(() => connections.size === 25, "Missing terminal subscriptions");
+      // No prompt, history or assistant delta exists here. A real turn
+      // transition should update the placeholder without exposing tool text.
+      const toolOnly = rows.nth(24).locator(".session-col").first().locator(".session-body-deferred");
+      const status = (active: boolean) => emitCodexEvents([{
+        kind: "notification", method: "turn/status", threadId: "mixed-24", turnId: latestTurnId,
+        receivedAt: new Date().toISOString(), params: { threadId: "mixed-24", turnId: latestTurnId, active },
+      }]);
+      status(true);
+      await toolOnly.getByText("Working…", { exact: true }).waitFor({ timeout: 3000 });
+      status(false);
+      await toolOnly.getByText("No preview yet", { exact: true }).waitFor({ timeout: 3000 });
+      assert(!(await toolOnly.innerText()).includes("private output"));
       // Row positions are provisional until the notes reserve space.
       // Every fixture row carries a full-height checklist.
       await page.waitForFunction(() => {
@@ -3638,10 +3658,14 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
             const cells = row.querySelectorAll(".session-col");
             sampled++;
             if (cells.length === 2 && Array.from(cells).every((cell, j) => {
-              const prompt = (j ? "Terminal" : "Review") + " project " + i;
+              // Every other live Codex row lacks a prompt. It must
+              // show its own streamed reply without opening a file.
+              const prompt = !j && i % 4 === 0 ? "update " + i + "!"
+                : (j ? "Terminal" : "Review") + " project " + i;
               const preview = cell.querySelector(".session-body-deferred");
               if (!preview) return !!cell.querySelector(j ? ".xterm" : ".messages .msg");
-              return preview.textContent?.includes(prompt) && preview.clientHeight > 0;
+              return preview.textContent?.includes(prompt) && !preview.textContent.includes("command output")
+                && preview.clientHeight > 0;
             })) readable++;
           }
         }
@@ -3777,13 +3801,18 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
         assert((await preview.innerText()).includes("Cold prompt"));
         assert.deepEqual(previews, ["/project/23/claude.jsonl", "/project/23/claude.jsonl"],
           "Returning to the row must request a fresh preview");
+        refresh.resolve();
+        await preview.getByText("Updated reply").waitFor({ timeout: 3000 });
+        assert(!(await preview.innerText()).includes("Cold reply"));
         assert.equal(await coldRow.locator(".messages .msg").count(), 0);
       } finally {
+        refresh.resolve();
         cold.resolve();
       }
       await ready(23);
       assert((await coldRow.locator(".messages").first().innerText()).includes("Review project 23"));
       assert(!(await coldRow.innerText()).includes("Cold reply"));
+      assert(!(await coldRow.innerText()).includes("Updated reply"));
       assert.deepEqual(pageErrors, []);
     } finally {
       clearInterval(timer);

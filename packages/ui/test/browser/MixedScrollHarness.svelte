@@ -24,7 +24,7 @@
             initialMode="read" spawnReady={false} />
         {:else}
           <SessionView agent="codex" source={codexAppSource("mixed-" + i)}
-            indexedLastUserMessage={"Review project " + i}
+            indexedLastUserMessage={i % 4 === 0 ? undefined : "Review project " + i}
             resumeSessionId={"mixed-" + i} wtPath={repo.path}
             visualAppEnabled initialMode="read" spawnReady={false} />
         {/if}

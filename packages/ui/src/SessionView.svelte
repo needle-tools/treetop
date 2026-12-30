@@ -2732,17 +2732,19 @@
   function watchColdPreview(node: HTMLElement, url: string) {
     let request: AbortController | undefined;
     let stop: (() => void) | undefined;
-    function clear() {
+    function cancel() {
       request?.abort();
       request = undefined;
-      coldPreview = undefined;
     }
     function update(next: string) {
       stop?.();
-      clear();
+      cancel();
+      coldPreview = undefined;
       if (!next) return;
       stop = observePreviewRange(node, near => {
-        if (!near) return clear();
+        // Keep the last bounded excerpt on a return trip until the
+        // fresh read arrives. Changing sources always drops it above.
+        if (!near) return cancel();
         if (request) return;
         request = new AbortController();
         loadColdPreview(next, request.signal);
@@ -2755,11 +2757,14 @@
   function loadColdPreview(url: string, signal: AbortSignal) {
     void fetch(url, { signal, priority: "low" })
       .then(async response => {
-        if (!response.ok) return;
+        if (!response.ok) {
+          if (!signal.aborted) coldPreview = undefined;
+          return;
+        }
         const messages = await response.json();
         if (signal.aborted || !Array.isArray(messages)) return;
         const excerpt = sessionScrollPreview(messages);
-        if (excerpt.prompt || excerpt.reply) coldPreview = excerpt;
+        coldPreview = excerpt.prompt || excerpt.reply ? excerpt : undefined;
       })
       .catch(error => {
         if (!signal.aborted) console.warn("Session preview unavailable", error);
@@ -2993,6 +2998,14 @@
   $: titleStorageSource = sessionFileSource || source;
   $: shouldPollTranscript =
     sessionMessageSource.kind === "transcript" && !transcriptSessionOverride;
+  // Sample the already buffered reply when a live column enters the
+  // reveal margin. Do not project deltas on every offscreen update.
+  let passingReply = "";
+  $: passingReply =
+    sessionElementIntersecting && !renderReadBody && codexAppHistorySourceActive &&
+      !indexedLastUserMessage && codexHasDeferredVisualEvents
+      ? codexDeferredVisualEvents.previewAgentText(codexCompletedLiveItemIds)
+      : "";
   $: coldPreviewUrl =
     !session && !indexedLastUserMessage && !terminalMounted && !renderOnly &&
       (agent === "claude" || agent === "codex") &&
@@ -3609,6 +3622,13 @@
           const projectionAction = codexOffscreenProjectionAction(event);
           if (projectionAction === "defer") {
             codexDeferredVisualEvents.push(event);
+            // The first event in the reveal margin may have been a tool.
+            // Fill the empty preview once when text arrives, without
+            // rerendering the passing row for every subsequent token.
+            if (sessionElementIntersecting && !renderReadBody && !indexedLastUserMessage &&
+                !passingReply && event.method === "item/agentMessage/delta") {
+              passingReply = codexDeferredVisualEvents.previewAgentText(codexCompletedLiveItemIds);
+            }
             if (!codexHasDeferredVisualEvents) {
               codexHasDeferredVisualEvents = true;
             }
@@ -6845,7 +6865,13 @@
     {@const preview = coldPreview ?? sessionScrollPreview(visualSessionMessages, indexedLastUserMessage ?? lastUserMessage)}
     <div class="session-body-deferred" aria-hidden="true">
       {#if preview.prompt}<p class="preview-prompt" dir="auto">{preview.prompt}</p>{/if}
-      {#if preview.reply}<p dir="auto">{preview.reply}</p>{/if}
+      {#if preview.reply}
+        <p dir="auto">{preview.reply}</p>
+      {:else if !preview.prompt && passingReply}
+        <p dir="auto">{passingReply}</p>
+      {:else if !preview.prompt && codexAppHistorySourceActive}
+        <p class="muted">{awaitingInput ? "Waiting for input" : codexWorking ? "Working…" : "No preview yet"}</p>
+      {/if}
     </div>
     {#if mode === "read" && renderReadBody && loading && !session}
       <LoadingOverlay text="loading session…" />

@@ -946,6 +946,55 @@ await tab.cua.scroll({scrollY: -120, scrollX: 0});`,
     expect(b).toEqual([]);
   });
 
+  test("a passing row can sample recent assistant text without consuming or mixing events", () => {
+    const buffer = new CodexDeferredEventBuffer();
+    const completed = new Set<string>();
+    const push = (method: string, delta: string, itemId = "answer") =>
+      buffer.push({ ...event("t1", 1), method, params: { itemId, delta } });
+    push("item/reasoning/textDelta", "private");
+    push("item/commandExecution/outputDelta", "internal");
+    expect(buffer.previewAgentText(completed)).toBe("");
+    push("item/agentMessage/delta", "Checking");
+    push("item/agentMessage/delta", " now");
+    expect(buffer.previewAgentText(completed)).toBe("Checking now");
+    completed.add("answer");
+    expect(buffer.previewAgentText(completed)).toBe("");
+    push("item/agentMessage/delta", "a".repeat(900) + " done", "other");
+    const excerpt = buffer.previewAgentText(completed);
+    expect(excerpt.endsWith(" done")).toBe(true);
+    expect(excerpt.length).toBeLessThanOrEqual(600);
+    const replay = buffer.drain();
+    expect(replay.complete).toBe(true);
+    expect(replay.events.map(entry => entry.params.delta)).toEqual([
+      "private", "internal", "Checking now", "a".repeat(900) + " done",
+    ]);
+    expect(buffer.previewAgentText(completed)).toBe("");
+  });
+
+  test("a parallel command cannot erase the passing reply or carry it into another turn", () => {
+    const buffer = new CodexDeferredEventBuffer();
+    const completed = new Set<string>();
+    const push = (method: string, delta: string, turnId = "current", threadId = "thread") =>
+      buffer.push({ ...event(threadId, 1), turnId, method, params: { itemId: method, delta } });
+    const text = "item/agentMessage/delta";
+    const command = "item/commandExecution/outputDelta";
+    push(text, "Reviewing files");
+    push(command, "private output");
+    push("item/reasoning/textDelta", "private reasoning");
+    expect(buffer.previewAgentText(completed)).toBe("Reviewing files");
+    completed.add(text);
+    expect(buffer.previewAgentText(completed)).toBe("");
+    completed.clear();
+    push(command, "next", "following");
+    expect(buffer.previewAgentText(completed)).toBe("");
+    push(text, "Latest", "following");
+    push(command, "elsewhere", "following", "other");
+    expect(buffer.previewAgentText(completed)).toBe("");
+    expect(buffer.drain().events.map(entry => entry.params.delta)).toEqual([
+      "Reviewing files", "private output", "private reasoning", "next", "Latest", "elsewhere",
+    ]);
+  });
+
   test("compacts adjacent deferred deltas without changing their projection", () => {
     const deferred = new CodexDeferredEventBuffer();
     for (let seq = 1; seq <= 10_000; seq += 1) {

@@ -757,6 +757,7 @@ type DeferredEventEntry =
  */
 export class CodexDeferredEventBuffer {
   private entries: DeferredEventEntry[] = [];
+  private passingReply?: Extract<DeferredEventEntry, { kind: "delta" }>;
   private lastDeltaByThread?: Map<string, DeferredEventEntry>;
   private bytes = 0;
   private complete = true;
@@ -811,10 +812,33 @@ export class CodexDeferredEventBuffer {
         chars: delta.length,
       };
       this.entries.push(entry);
+      // A parallel tool may keep streaming after the latest text. Keep a
+      // pointer so sampling the pane never walks a long command history.
+      if (event.method === "item/agentMessage/delta") {
+        this.passingReply = entry;
+      } else if (this.passingReply && (
+        !eventTurnId(event) || eventTurnId(event) !== eventTurnId(this.passingReply.event) ||
+        !eventThreadId(event) || eventThreadId(event) !== eventThreadId(this.passingReply.event)
+      )) {
+        this.passingReply = undefined;
+      }
       if (stream) (this.lastDeltaByThread ??= new Map()).set(stream, entry);
       return;
     }
+    this.passingReply = undefined;
     this.entries.push({ kind: "event", event });
+  }
+
+  /** Sample only the current run of assistant text. Never consume events,
+   * cross item boundaries or surface reasoning and command output. */
+  previewAgentText(completedItemIds: ReadonlySet<string>): string {
+    const last = this.passingReply;
+    if (!last || codexEventDeltaSupersededByCompletedItem(last.event, completedItemIds)) return "";
+    let tail = "";
+    for (let i = last.deltas.length - 1; i >= 0 && tail.length < 600; i--) {
+      tail = last.deltas[i]!.slice(-600) + tail;
+    }
+    return (last.chars > 600 ? "…" + tail.slice(-599) : tail).trim();
   }
 
   drain(): { complete: boolean; events: CodexAppEvent[] } {
@@ -840,6 +864,7 @@ export class CodexDeferredEventBuffer {
 
   clear(): void {
     this.lastDeltaByThread?.clear();
+    this.passingReply = undefined;
     this.entries = [];
     this.bytes = 0;
     this.complete = true;
