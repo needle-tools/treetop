@@ -25,6 +25,12 @@
   pointer-events: none;
   z-index: 900;
 }
+/* Give the compositor one boundary for the overlapping, rotated papers
+   above changing session rows. Opacity keeps the existing stacking
+   context without making the layer a containing block for fixed UI. */
+.sticky-layer:not([aria-hidden="true"]) {
+  will-change: opacity;
+}
 /* z-index host wrapper so StickyNotesLayer can stack notes without
    touching the inner .sticky transform. Marked .hidden when the
    note's anchor row is folded — `display: none` keeps the inner
@@ -852,7 +858,6 @@
   position: absolute;
   width: 240px;
   min-height: 120px;
-  background: linear-gradient(180deg, #fff4a8 0%, #ffec80 100%);
   color: #2a2516;
   border-radius: 4px 4px 12px 4px;
   box-shadow:
@@ -883,16 +888,12 @@
   line-height: 1.35;
   pointer-events: auto;
   user-select: text;
-  /* Subtle paper grain via repeating gradient — cheap, no images. */
+  /* Tile one ruled line. Painting a full repeating gradient on each
+     rotated paper is expensive in WebKit during dashboard scrolling. */
   background-image:
-    repeating-linear-gradient(
-      to bottom,
-      rgba(0, 0, 0, 0) 0,
-      rgba(0, 0, 0, 0) 22px,
-      rgba(0, 0, 0, 0.03) 22px,
-      rgba(0, 0, 0, 0.03) 23px
-    ),
+    linear-gradient(transparent 22px, rgba(0, 0, 0, 0.03) 22px),
     linear-gradient(180deg, #fff4a8 0%, #ffec80 100%);
+  background-size: 100% 23px, 100% 100%;
 }
 .sticky.dragging {
   box-shadow:

@@ -1887,11 +1887,17 @@
     editor.scrollTop = editor.scrollHeight;
   }
 
+  // The editor replaces the scrollport. Only restore its position when
+  // returning to the same Markdown, never into a different draft.
+  let paperReadingPosition: { body: string; top: number } | undefined;
+
   function startEdit(): void {
     // Editing implies "I want to keep this note, just change it" —
     // cancel any in-flight delete so the user doesn't see their
     // freshly-typed text vanish 3 seconds later.
     cancelPendingDelete();
+    const top = stickyEl.querySelector(".sticky-body")?.scrollTop;
+    paperReadingPosition = top ? { body: note.body, top } : undefined;
     draft = isLink ? note.body : prepareBodyForEdit(note.body);
     editing = true;
     play("note-edit-start");
@@ -1965,6 +1971,7 @@
       return;
     }
     if (trimmed === note.body) return;
+    paperReadingPosition = undefined;
     play("note-edit-end");
     dispatch("save", { id: note.id, body: trimmed });
   }
@@ -2386,6 +2393,8 @@
   // Only skip their descendants once the browser has laid out a full-height
   // scrollport. Keep partially read notes live so their scrollTop survives.
   function deferLongPaper(node: HTMLElement, body: string) {
+    if (paperReadingPosition?.body === body) node.scrollTop = paperReadingPosition.top;
+    paperReadingPosition = undefined;
     let observer: ResizeObserver | undefined;
     let capped = false;
     function sync() {

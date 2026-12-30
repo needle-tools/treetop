@@ -2727,14 +2727,8 @@
     }
     const need = new Map<HTMLElement, number>();
     const nowObserved = new Set<Element>();
-    // This runs from afterUpdate — i.e. on every reactive render — so
-    // anchor rows and note chips are resolved through one scoped query
-    // each per pass (instead of a document-wide querySelector per
-    // note), and each row's rect is read once even when several notes
-    // share it. All reads happen in this loop, all margin writes after
-    // it, so the pass forces at most one reflow.
     const rows = buildAnchorRowMap<HTMLElement>(document);
-    const liRects = new Map<HTMLElement, DOMRect>();
+    const scrollY = window.scrollY;
     for (const note of notes) {
       // Don't reserve row space for staged notes — they're floating
       // over the button area, not yet pinned. The row only expands
@@ -2751,27 +2745,17 @@
       }
       nowObserved.add(stickyEl);
       const stickyRect = stickyEl.getBoundingClientRect();
-      const liRect = cachedRowRect(liRects, li, (row) =>
-        row.getBoundingClientRect(),
-      );
-      // Margin so the next row's top sits at `note.bottom + safety`.
-      // Extra-safety = max(0, offsetY): the further the user has
-      // dragged a note *down* from its baseline, the bigger the gap
-      // to the next repo (so a note pulled far away from its repo
-      // doesn't crowd the next one). Notes wiggled upward leave the
-      // safety at the baseline ROW_SAFETY since their bottom edge
-      // is already higher up than the default position.
-      // Just clear the chip's actual rendered bottom + a fixed
-      // ROW_SAFETY (24px). The user's drag offset is already
-      // baked into stickyRect.bottom via the DOM measurement, so
-      // adding it AGAIN as an extraSafety multiplier was doubling
-      // the gap — a note dragged 100px down was reserving 224+px
-      // of row-margin instead of 124. Fixed-gap math reads as
-      // "constant breathing room between chip and next row"
-      // regardless of how far the user pulled the chip.
-      //
-      const wantUnclamped = stickyRect.bottom + ROW_SAFETY - liRect.bottom;
-      const want = Math.max(0, wantUnclamped);
+      // Measure how far the paper extends below its own origin. Its
+      // row may already have moved since this top was assigned. Using
+      // the distance between them feeds stale positions back into the
+      // next layout, magnifying a small shift across the whole dashboard.
+      // Keep rotation and grab point in the measured paper bounds.
+      // Emoji hosts are untilted and animate top past their destination,
+      // so only their height belongs in the final row spacing.
+      const extent = note.kind === "emoji"
+        ? stickyRect.height
+        : stickyRect.bottom + scrollY - parseFloat(stickyEl.style.top);
+      const want = extent - NOTE_OVERLAP + (offsets[note.id]?.offsetY ?? 0) + ROW_SAFETY;
       const prev = need.get(li) ?? 0;
       if (want > prev) need.set(li, want);
     }

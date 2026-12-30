@@ -3577,6 +3577,28 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
         const rows = document.querySelectorAll<HTMLElement>("main > [data-wt-row]");
         return rows.length === 25 && [...rows].every(row => parseFloat(row.style.marginBottom) > 0);
       });
+      // A sticker passing its destination during a spring transition
+      // must not push the next row away. Resize it mid-flight to force
+      // the layer to remeasure while its painted top is far from home.
+      const stickerDrift = await rows.nth(11).evaluate(async row => {
+        const sticker = document.querySelector<HTMLElement>('[data-note-id="paper-35"]')!;
+        const top = () => row.getBoundingClientRect().top + scrollY;
+        const before = top();
+        const motion = sticker.animate(
+          [{ top: "18000px", height: "170px" }, { top: "18000px", height: "170px" }],
+          { duration: 10000, fill: "both" },
+        );
+        try {
+          await motion.ready;
+          for (let frame = 0; frame < 4; frame++) {
+            await new Promise(resolve => requestAnimationFrame(resolve));
+          }
+          return top() - before;
+        } finally {
+          motion.cancel();
+        }
+      });
+      assert(Math.abs(stickerDrift) < 1, "Sticker motion moved a row by " + stickerDrift + "px");
       const scroll = (i: number) => rows.nth(i).evaluate(async el => {
         const path = "/src/session-poll.ts";
         const { requestSessionPollNow } = await import(/* @vite-ignore */path);
@@ -3611,6 +3633,13 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
         }
         return { gaps, sampled, readable };
       });
+      const checklist = page.locator('[data-note-id="paper-0"] .sticky-body');
+      const readingPosition = await checklist.evaluate(async el => {
+        el.scrollTop = Math.floor(el.scrollHeight / 2);
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        return el.scrollTop;
+      });
+      assert(readingPosition > 400, "The checklist did not scroll inside its paper");
       const down = await scroll(22);
       const landed = await rows.nth(22).evaluate(el => ({
         top: el.getBoundingClientRect().top, y: scrollY, height: innerHeight,
@@ -3619,6 +3648,8 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       await ready(22);
       const up = await scroll(0);
       await ready(0);
+      assert.equal(await checklist.evaluate(el => el.scrollTop), readingPosition,
+        "Returning to the first row lost the reading position inside the note");
       // Cell 9 is column 1, row 2 on the 4x4 sheet. Check the actual
       // image crop, including whether the offscreen asset decodes.
       const stickers = page.locator(".sticky-emoji-sticker-img");
@@ -3664,10 +3695,20 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       assert(position.atEnd && Math.abs(position.remaining) <= 1, JSON.stringify(position));
       await page.keyboard.type("Added detail");
       await page.keyboard.press("Shift+Enter");
+      await page.keyboard.type("Keep the last line visible while the draft wraps onto several more lines.");
+      await page.keyboard.press("Shift+Enter");
+      const remaining = await editor.evaluate(async el => {
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        return el.scrollHeight - el.scrollTop - el.clientHeight;
+      });
+      console.info("Distance below the last caret", remaining);
+      assert(Math.abs(remaining) <= 1, "The end of the draft scrolled out of view");
       assert(Math.abs(await rowTop() - before) < 150);
       assert.equal(await editor.evaluate(el => document.activeElement === el), true);
       await page.keyboard.press("Escape");
       await editor.waitFor({ state: "detached" });
+      assert.equal(await checklist.evaluate(el => el.scrollTop), readingPosition,
+        "Cancelling the edit lost the checklist reading position");
       assert.deepEqual(await rows.evaluateAll(items =>
         items.flatMap((row, i) => row.querySelector(".xterm") ? [i] : []),
       ), opened);
