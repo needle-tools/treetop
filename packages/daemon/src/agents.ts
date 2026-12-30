@@ -821,12 +821,20 @@ export async function scanClaudeUserMessages(
   mtimeMs?: number,
   snapshot?: Stats,
 ): Promise<ClaudeUserScanResult> {
-  const cached = mtimeMs === undefined ? undefined : claudeUserScanCache.get(path);
   const current = snapshot ?? await stat(path).catch(() => null);
   if (!current) return emptyUserScan();
+  // Read the cache after stat. A backfill can finish or lose its file during stat.
+  const cached = mtimeMs === undefined ? undefined : claudeUserScanCache.get(path);
   if (cached && sameClaudeSnapshot(cached.snapshot, current)) {
-    if (claudeUserScanCache.get(path) === cached) cacheUserScan(path, cached);
+    cacheUserScan(path, cached);
     return cached.result;
+  }
+  // Revoke the old job before awaiting the replacement read. Otherwise its
+  // failed read can evict the cache slot and prevent the new scan publishing.
+  let owner = cached;
+  if (cached?.backfill && !isClaudeGrowth(cached.snapshot, current)) {
+    claudeUserScanCache.delete(path);
+    owner = undefined;
   }
   const prefix = cached && await canResumeUserScan(path, cached, current) ? cached : undefined;
   const tailBytes = 64 * 1024;
@@ -842,7 +850,7 @@ export async function scanClaudeUserMessages(
     const running = cached && isClaudeGrowth(cached.snapshot, current) ? cached.backfill : undefined;
     entry = { snapshot: current, result, fullScanDone: false, backfill: running };
   }
-  if (mtimeMs !== undefined && claudeUserScanCache.get(path) === cached) {
+  if (mtimeMs !== undefined && claudeUserScanCache.get(path) === owner) {
     cacheUserScan(path, entry);
     if (!entry.fullScanDone && !entry.backfill) entry.backfill = queueBackgroundScan(path, entry);
   }
