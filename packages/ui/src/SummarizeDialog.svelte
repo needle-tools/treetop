@@ -21,11 +21,9 @@
    */
   import { onDestroy, onMount } from "svelte";
   import { apiUrl } from "./api";
-  import { marked } from "marked";
+  import { appMarkdown } from "./markdown-code";
   import DOMPurify from "dompurify";
   import { activeSummarize } from "./summarize-dialog";
-
-  marked.setOptions({ breaks: true, gfm: true });
 
   type State =
     | "probing"
@@ -373,7 +371,7 @@
 
   function md(text: string): string {
     if (!text) return "";
-    return DOMPurify.sanitize(marked.parse(text, { async: false }) as string);
+    return DOMPurify.sanitize(appMarkdown.parse(text, { async: false }) as string);
   }
 
   function formatTokens(n: number | undefined): string {

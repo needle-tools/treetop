@@ -193,7 +193,7 @@
   }
   import { refreshMessages } from "./messages-store";
   import RepoRecentSummary from "./RepoRecentSummary.svelte";
-  import { marked } from "marked";
+  import { appMarkdown } from "./markdown-code";
   import DOMPurify from "dompurify";
   import OnboardingWalkthrough from "./OnboardingWalkthrough.svelte";
   import {
@@ -12347,7 +12347,7 @@
                       </span>
                       <div class="onboarding-text">
                         {@html DOMPurify.sanitize(
-                          marked.parse(ob.text || "", {
+                          appMarkdown.parse(ob.text || "", {
                             async: false,
                             breaks: true,
                             gfm: true,

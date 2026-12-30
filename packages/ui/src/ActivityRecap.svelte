@@ -6,7 +6,7 @@
   import { shouldOfferActivityRecap, activityRecapStart } from "./ui-idle";
   import type { AddToastOpts } from "./toast-manager";
   import LoadingSpinner from "./LoadingSpinner.svelte";
-  import { marked } from "marked";
+  import { appMarkdown } from "./markdown-code";
   import DOMPurify from "dompurify";
 
   export let notify: (toast: AddToastOpts) => number;
@@ -39,7 +39,7 @@
 
   function renderRecap(markdown: string, targets: RecapReference[]) {
     const template = document.createElement("template");
-    template.innerHTML = DOMPurify.sanitize(marked.parse(markdown.replace(/^(#{1,6}\s+)[\p{Extended_Pictographic}\uFE0F\u200D]+\s*/gmu, "$1"), { async: false }) as string);
+    template.innerHTML = DOMPurify.sanitize(appMarkdown.parse(markdown.replace(/^(#{1,6}\s+)[\p{Extended_Pictographic}\uFE0F\u200D]+\s*/gmu, "$1"), { async: false }) as string);
     for (const link of template.content.querySelectorAll("a")) {
       if (!targets.some(t => t.href === link.getAttribute("href"))) link.replaceWith(...link.childNodes);
     }

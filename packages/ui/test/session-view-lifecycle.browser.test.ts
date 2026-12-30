@@ -3592,6 +3592,13 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
         await row.locator(".messages .msg").first().waitFor();
       };
       await ready(0);
+      // A remount must release the old view even while the session's
+      // data and terminal subscriptions are deliberately kept alive.
+      const views = await page.evaluateHandle(() => [] as WeakRef<Element>[]);
+      const rememberView = (index: number) => rows.nth(index).evaluate((row, refs) => {
+        refs.push(new WeakRef(row.querySelector(".messages")!));
+      }, views);
+      await rememberView(0);
       await waitForCondition(() => connections.size === 25, "Missing terminal subscriptions");
       // No prompt, history or assistant delta exists here. A real turn
       // transition should update the placeholder without exposing tool text.
@@ -3684,6 +3691,7 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       }));
       assert(Math.abs(landed.top) < landed.height / 2, JSON.stringify(landed));
       await ready(22);
+      await rememberView(22);
       // The next unindexed row should have text waiting before we
       // reach it, without mounting xterm or starting a full file read.
       const coldRow = rows.nth(23);
@@ -3694,6 +3702,7 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       assert.deepEqual(previews, ["/project/23/claude.jsonl"]);
       const up = await scroll(0);
       await ready(0);
+      await rememberView(0);
       assert.equal(await checklist.evaluate(el => el.scrollTop), readingPosition,
         "Returning to the first row lost the reading position inside the note");
       // Cell 9 is column 1, row 2 on the 4x4 sheet. Check the actual
@@ -3762,6 +3771,7 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       // A jump that lands must hydrate the Claude transcript immediately.
       await rows.nth(11).evaluate(el => el.scrollIntoView({ block: "start" }));
       await ready(11);
+      await rememberView(11);
       await rows.nth(11).locator(".messages").getByText("Review project 11", { exact: true }).first().waitFor();
       for (const trip of [down, up]) {
         assert(trip.sampled > 0);
@@ -3813,6 +3823,16 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       assert((await coldRow.locator(".messages").first().innerText()).includes("Review project 23"));
       assert(!(await coldRow.innerText()).includes("Cold reply"));
       assert(!(await coldRow.innerText()).includes("Updated reply"));
+      // WebKit can retain the initial list even after repeated collection.
+      // Watch for growth across remounts, including returning to row zero.
+      await waitForCondition(async () => {
+        await page.requestGC();
+        return views.evaluate(refs => {
+          const retained = refs.filter(ref => ref.deref());
+          return refs.length === 4 && retained.length <= 1 && !retained[0]?.deref()?.isConnected;
+        });
+      }, "Unmounted transcripts accumulated across return trips");
+      await views.dispose();
       assert.deepEqual(pageErrors, []);
     } finally {
       clearInterval(timer);

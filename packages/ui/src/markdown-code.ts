@@ -1,4 +1,4 @@
-import type { MarkedExtension, Token } from "marked";
+import { Marked, type MarkedExtension, type Token } from "marked";
 import { isLocalFileMarkdownHref } from "./open-url";
 
 export function markdownSessionDirectiveExtension(): MarkedExtension {
@@ -157,3 +157,29 @@ export function markdownCodeBlockHtml(
   const escapedLabel = escapeMarkdownCodeHtml(label);
   return `<div class="md-code-frame"><div class="md-code-head"><span class="md-code-lang">${escapedLabel}</span><button type="button" class="md-code-copy" aria-label="Copy ${escapedLabel} code">Copy</button></div><pre><code class="language-${escapeMarkdownCodeHtml(className)}">${escapeMarkdownCodeHtml(code)}</code></pre></div>`;
 }
+
+// Marked chains every registered renderer onto its predecessor. Keep
+// configuration outside component instances so remounting a transcript
+// never retains its previous view or changes how existing notes render.
+export const appMarkdown = new Marked(markdownSessionDirectiveExtension(), {
+  breaks: true,
+  gfm: true,
+  tokenizer: {
+    lheading() {
+      return undefined;
+    },
+  },
+  renderer: {
+    link(token: { href: string; title?: string | null; text: string }) {
+      const href = token.href ?? "";
+      const title = ` title="${escapeMarkdownCodeHtml(token.title ? `${token.title}\n${href}` : href)}"`;
+      const fileHref = isLocalFileMarkdownHref(href)
+        ? ` data-supergit-file-href="${escapeMarkdownCodeHtml(href)}" role="link" tabindex="0"`
+        : "";
+      return `<a href="${escapeMarkdownCodeHtml(href)}"${fileHref}${title} target="_blank" rel="noopener noreferrer">${token.text}</a>`;
+    },
+    code(token: { text?: string; lang?: string | null }) {
+      return markdownCodeBlockHtml(token.text ?? "", token.lang);
+    },
+  },
+});

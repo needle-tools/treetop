@@ -1,15 +1,5 @@
 <script lang="ts" context="module">
-  import { marked } from "marked";
-  import { markdownCodeBlockHtml } from "./markdown-code";
-
-  marked.use({
-    renderer: {
-      code(token: { text?: string; lang?: string | null }) {
-        return markdownCodeBlockHtml(token.text ?? "", token.lang);
-      },
-    },
-  });
-
+  import { appMarkdown } from "./markdown-code";
   import type { NoteSave, NoteShape, NoteLinkTargetShape as LinkTarget } from "./notes-counts";
   export type { NoteShape, LinkTarget };
   export type AttachmentKind = NonNullable<NoteShape["kind"]>;
@@ -2208,8 +2198,8 @@
   function renderMarkdown(body: string, inline: boolean): string {
     if (!inline && !body.trim()) return '<p class="sticky-empty">(empty)</p>';
     const html = inline
-      ? marked.parseInline(body, { async: false })
-      : marked.parse(body, { async: false });
+      ? appMarkdown.parseInline(body, { async: false })
+      : appMarkdown.parse(body, { async: false });
     return DOMPurify.sanitize(html, { ALLOWED_URI_REGEXP: SUPERGIT_ALLOWED_URI_REGEXP });
   }
 

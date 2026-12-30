@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { Marked } from "marked";
+import { Marked, marked } from "marked";
 import {
+  appMarkdown,
   markdownCodeBlockHtml,
   markdownCodeLanguage,
   markdownCodeLanguageClass,
@@ -8,6 +9,15 @@ import {
 } from "../src/markdown-code";
 
 describe("markdown code rendering", () => {
+  it("renders notes and transcripts with the same links, code and line breaks without changing other parsers", () => {
+    const source = "[Review](./src/app.ts)\nnext\n\n```ts\nconst n = 1;\n```";
+    const html = appMarkdown.parse(source, { async: false });
+    expect(html).toContain('data-supergit-file-href="./src/app.ts"');
+    expect(html).toContain("<br>next");
+    expect(html).toContain('class="md-code-copy"');
+    expect(marked.parse(source)).not.toContain("md-code-copy");
+  });
+
   it("renders writing blocks with email metadata and copyable Markdown bodies", () => {
     const markdown = new Marked(markdownSessionDirectiveExtension());
     const html = markdown.parse('Before\n\n:::writing{variant="email" id="12345" subject="Review" recipient="a@example.com"}\nHello **team**.\n\nThanks!\n:::\n\nAfter') as string;

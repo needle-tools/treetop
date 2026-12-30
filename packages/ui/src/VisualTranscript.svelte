@@ -1,10 +1,3 @@
-<script context="module" lang="ts">
-  import { marked } from "marked";
-  import { markdownSessionDirectiveExtension } from "./markdown-code";
-
-  marked.use(markdownSessionDirectiveExtension());
-</script>
-
 <script lang="ts">
   import ChevronIcon from "./ChevronIcon.svelte";
   import { onDestroy, tick } from "svelte";
@@ -12,10 +5,7 @@
   import { scale } from "svelte/transition";
   import DOMPurify from "dompurify";
   import { apiUrl } from "./api";
-  import {
-    isLocalFileMarkdownHref,
-    resolveLocalFileMarkdownHref,
-  } from "./open-url";
+  import { resolveLocalFileMarkdownHref } from "./open-url";
   import ChangedFilesTooltipBody from "./ChangedFilesTooltipBody.svelte";
   import Diff from "./Diff.svelte";
   import DiffLoader from "./DiffLoader.svelte";
@@ -108,7 +98,7 @@
     type VisualWorkEntry,
     type TokenUsage,
   } from "./last-user-message";
-  import { markdownCodeBlockHtml } from "./markdown-code";
+  import { appMarkdown, escapeMarkdownCodeHtml, markdownCodeBlockHtml } from "./markdown-code";
   import {
     captureScrollSnapshot,
     restoreScrollSnapshot,
@@ -213,28 +203,6 @@
     tokenUsage?: TokenUsage;
     model?: string;
   }
-
-  marked.setOptions({ breaks: true, gfm: true });
-  marked.use({
-    tokenizer: {
-      lheading() {
-        return undefined;
-      },
-    },
-    renderer: {
-      link(token: { href: string; title?: string | null; text: string }) {
-        const href = token.href ?? "";
-        const title = ` title="${escapeAttr(token.title ? `${token.title}\n${href}` : href)}"`;
-        const fileHref = isLocalFileMarkdownHref(href)
-          ? ` data-supergit-file-href="${escapeAttr(href)}" role="link" tabindex="0"`
-          : "";
-        return `<a href="${escapeAttr(href)}"${fileHref}${title} target="_blank" rel="noopener noreferrer">${token.text}</a>`;
-      },
-      code(token: { text?: string; lang?: string | null }) {
-        return markdownCodeBlockHtml(token.text ?? "", token.lang);
-      },
-    },
-  });
 
   export let agent: Agent = "claude";
   export let pricingModel: string | undefined = undefined;
@@ -595,14 +563,6 @@
     return `left: ${state.left}px; width: ${state.width}px; max-height: ${state.maxHeight}px; ${vertical}`;
   }
 
-  function escapeAttr(s: string): string {
-    return s
-      .replace(/&/g, "&amp;")
-      .replace(/"/g, "&quot;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;");
-  }
-
   const DAEMON_IMAGE_URL =
     /^\/api\/(?:daemons\/[^/?#]+\/)?(?:image|session\/media|attachment)(?:[?#]|$)/;
 
@@ -622,7 +582,7 @@
       },
     );
     const html = DOMPurify.sanitize(
-      marked.parse(processed, {
+      appMarkdown.parse(processed, {
         async: false,
         walkTokens: processed.includes("![")
           ? (token) => {
@@ -717,7 +677,7 @@
       } catch {
         if (!diagram.isConnected) continue;
         diagram.dataset.mermaidStatus = "error";
-        diagram.innerHTML = `<div class="mermaid-error">Couldn’t render diagram</div><pre><code>${escapeAttr(source)}</code></pre>`;
+        diagram.innerHTML = `<div class="mermaid-error">Couldn’t render diagram</div><pre><code>${escapeMarkdownCodeHtml(source)}</code></pre>`;
       }
     }
   }
