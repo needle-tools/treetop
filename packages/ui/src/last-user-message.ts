@@ -232,6 +232,75 @@ export function latestSessionMessageActivityIso(
   return latest;
 }
 
+// Keep one checkpoint just behind the mutable tail. Arrays and changed rows
+// are replaced by the stream patchers. Always verify the prefix by identity:
+// replay seeks, history prepends and canonical corrections can change any row.
+function createMessageCheckpoint<T>(summarize: (messages: readonly Message[], previous: T | undefined, history: readonly Message[]) => T) {
+  let previous: readonly Message[] = [];
+  let length = 0;
+  let summary: T | undefined;
+  return (messages: readonly Message[]): T => {
+    let shared = 0;
+    const limit = Math.min(length, messages.length);
+    while (shared < limit && messages[shared] === previous[shared]) shared++;
+    if (shared !== length) {
+      length = 0;
+      summary = undefined;
+    }
+    const boundary = Math.max(0, Math.floor((messages.length - 1) / 128) * 128);
+    if (boundary > length) {
+      summary = summarize(messages.slice(length, boundary), summary, messages);
+      length = boundary;
+    }
+    previous = messages;
+    return summarize(messages.slice(length), summary, messages);
+  };
+}
+
+export function createSessionActivityTracker() {
+  const track = createMessageCheckpoint<{ sampled: number; latest?: string }>((messages, prefix) => {
+    let sampled = prefix?.sampled ?? 0;
+    for (const message of messages) {
+      if (message.role !== "user" && message.role !== "assistant") continue;
+      if (message.blocks.some(block =>
+        (block.type === "text" || block.type === "marker") && block.text?.trim()
+      )) sampled++;
+    }
+    return { sampled, latest: latestSessionMessageActivityIso(messages, prefix?.latest) };
+  });
+  return (messages: readonly Message[], indexed?: string) => {
+    const { sampled, latest } = track(messages);
+    const indexedMs = indexed ? Date.parse(indexed) : NaN;
+    return {
+      sampled,
+      latest: Number.isFinite(indexedMs) && (!latest || indexedMs >= Date.parse(latest)) ? indexed : latest,
+    };
+  };
+}
+
+export function createVisualMessageTracker() {
+  const track = createMessageCheckpoint<{
+    turns: number[];
+    turn: number;
+    goals: Message[];
+    plan?: VisualPlan;
+  }>((messages, prefix) => {
+    const turns = prefix?.turns.slice() ?? [];
+    let turn = prefix?.turn ?? -1;
+    const goals = prefix?.goals.slice() ?? [];
+    for (const message of messages) {
+      if (message.role === "user") turn++;
+      turns.push(Math.max(0, turn));
+      if (message.blocks.some(block => block.type === "goal")) goals.push(message);
+    }
+    return { turns, turn, goals, plan: latestVisualPlan(messages) ?? prefix?.plan };
+  });
+  return (messages: readonly Message[]) => {
+    const { turns, goals, plan } = track(messages);
+    return { turns, plan, goal: latestVisualGoal(goals) };
+  };
+}
+
 export interface VisualWorkEntry<
   B extends MessageBlock = MessageBlock,
   M extends Message<B> = Message<B>,
@@ -715,15 +784,23 @@ export function createVisualSubagentTracker() {
     }
     return classification;
   }
-  return (messages: readonly Message[]): VisualSubagentMeta[] => {
-    const callIds = new Set<string>();
+  const track = createMessageCheckpoint<{ callIds: Set<string>; relevant: Message[]; length: number }>((messages, prefix, history) => {
+    const callIds = new Set(prefix?.callIds);
     for (const message of messages) {
       for (const id of classify(message).callIds) callIds.add(id);
     }
-    const relevant = messages.filter((message) => {
+    // A later tool declaration can identify an earlier orphan result.
+    const length = (prefix?.length ?? 0) + messages.length;
+    const reuse = prefix && prefix.callIds.size === callIds.size;
+    const candidates = prefix && !reuse ? history.slice(0, length) : messages;
+    const relevant = candidates.filter((message) => {
       const classification = classify(message);
       return classification.relevant || classification.pairedIds.some((id) => callIds.has(id));
     });
+    return { callIds, length, relevant: reuse ? prefix.relevant.concat(relevant) : relevant };
+  });
+  return (messages: readonly Message[]): VisualSubagentMeta[] => {
+    const { relevant } = track(messages);
     if (relevant.length === previous.length && relevant.every((message, index) => message === previous[index])) return roster;
     previous = relevant;
     roster = visualWorkSubagents(buildVisualWorkDisplayEntries(relevant.flatMap((message, messageIndex) => {
@@ -2297,19 +2374,26 @@ export function applyVisualTranscriptDeltaPatches<
 >(
   messages: readonly M[],
   patches: readonly VisualTranscriptDeltaPatch<B>[],
+  onChangeStart?: (index: number) => void,
 ): M[] {
-  if (patches.length === 0) return [...messages];
   const out = [...messages];
-  const indexById = new Map<string, number>();
-  out.forEach((message, index) => {
-    if (message.id) indexById.set(message.id, index);
-  });
+  let firstChanged = messages.length;
+  // A single streaming update normally targets the very last message.
+  // Index once for batches (including newly appended IDs).
+  const indexById = patches.length > 1 ? new Map<string, number>() : undefined;
+  if (indexById) {
+    out.forEach((message, index) => {
+      if (message.id) indexById.set(message.id, index);
+    });
+  }
 
   for (const patch of patches) {
     if (!patch.delta) continue;
     const blockFields = (patch.blockFields ?? {}) as Partial<B>;
-    const existingIndex = indexById.get(patch.id);
-    if (existingIndex === undefined) {
+    const existingIndex = indexById
+      ? (indexById.get(patch.id) ?? -1)
+      : patch.id ? out.findLastIndex((message) => message.id === patch.id) : -1;
+    if (existingIndex < 0) {
       const text =
         patch.maxTextChars === undefined
           ? patch.delta
@@ -2326,11 +2410,12 @@ export function applyVisualTranscriptDeltaPatches<
         turnId: patch.turnId,
         blocks: [block],
       } as M;
-      indexById.set(patch.id, out.length);
+      indexById?.set(patch.id, out.length);
       out.push(message);
       continue;
     }
 
+    firstChanged = Math.min(firstChanged, existingIndex);
     const message = out[existingIndex];
     if (!message) continue;
     const current = message.blocks[0];
@@ -2362,6 +2447,7 @@ export function applyVisualTranscriptDeltaPatches<
     } as M;
   }
 
+  onChangeStart?.(firstChanged);
   return out;
 }
 
@@ -2421,6 +2507,7 @@ function sameEntryContent<B extends MessageBlock, M extends Message<B>>(
   a: VisualWorkEntry<B, M>,
   b: VisualWorkEntry<B, M>,
 ): boolean {
+  if (a === b || sameEntryReferences(a, b)) return true;
   return (
     getVisualWorkEntryKey(a) === getVisualWorkEntryKey(b) &&
     messageMetadataSignature(a.message) === messageMetadataSignature(b.message) &&
@@ -2550,7 +2637,12 @@ export function getVisualWorkDisplayEntryKey<
   B extends MessageBlock,
   M extends Message<B>,
 >(displayEntry: VisualWorkDisplayEntry<B, M>): string {
-  // Results update the primary row; they do not create a new row identity.
+  // The completed snapshot can correct the timestamp of a streamed item.
+  // Remounting it temporarily shrinks the timeline and clamps native scroll
+  // even when its final height is identical. Keep data comparison separate.
+  const { message, messageIndex } = displayEntry.entry;
+  if (message.id) return [displayEntry.kind, "entry", message.id, messageIndex, message.role].join(":");
+  // Older transcript rows without IDs still need a distinguishing timestamp.
   return [
     displayEntry.kind,
     getVisualWorkEntryKey(displayEntry.entry),
@@ -2582,20 +2674,22 @@ export function reuseStableVisualTranscriptItems<
       return item;
     }
 
-    const previousEntriesByKey = new Map<string, VisualWorkEntry<B, M>>();
-    previousItem.entries.forEach((entry) => {
-      previousEntriesByKey.set(getVisualWorkEntryKey(entry), entry);
-    });
+    let previousEntriesByKey: Map<string, VisualWorkEntry<B, M>> | undefined;
     let reusedAny = false;
-    const entries = item.entries.map((entry) => {
-      const previousEntry = previousEntriesByKey.get(
-        getVisualWorkEntryKey(entry),
-      );
-      if (
-        previousEntry &&
-        (sameEntryReferences(previousEntry, entry) ||
-          sameEntryContent(previousEntry, entry))
-      ) {
+    const entries = item.entries.map((entry, position) => {
+      const aligned = previousItem.entries[position];
+      if (aligned && sameEntryReferences(aligned, entry)) {
+        reusedAny = true;
+        return aligned;
+      }
+      if (!previousEntriesByKey) {
+        previousEntriesByKey = new Map();
+        for (const old of previousItem.entries) {
+          previousEntriesByKey.set(getVisualWorkEntryKey(old), old);
+        }
+      }
+      const previousEntry = previousEntriesByKey.get(getVisualWorkEntryKey(entry));
+      if (previousEntry && sameEntryContent(previousEntry, entry)) {
         reusedAny = true;
         return previousEntry;
       }

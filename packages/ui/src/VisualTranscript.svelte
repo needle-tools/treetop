@@ -414,23 +414,25 @@
 
   function pulseOnValueChange(node: HTMLElement, value: unknown) {
     let current = value;
-    let timeout: ReturnType<typeof setTimeout> | null = null;
-
+    let pulse: Animation | undefined;
     return {
       update(next: unknown) {
         if (Object.is(next, current)) return;
         current = next;
-        node.classList.remove("work-summary-value-changed");
-        void node.offsetWidth;
-        node.classList.add("work-summary-value-changed");
-        if (timeout) clearTimeout(timeout);
-        timeout = setTimeout(() => {
-          node.classList.remove("work-summary-value-changed");
-          timeout = null;
-        }, 320);
+        pulse?.cancel();
+        if (prefersReducedMotion()) return;
+        // Restart the count animation without flushing layout for each chip.
+        pulse = node.animate(
+          [
+            { color: "var(--text-muted)", transform: "translateY(0) scale(1)" },
+            { offset: 0.38, color: "var(--text-1)", transform: "translateY(-0.06rem) scale(1.22)" },
+            { color: "inherit", transform: "translateY(0) scale(1)" },
+          ],
+          { duration: 320, easing: "cubic-bezier(0.2, 0.9, 0.2, 1)" },
+        );
       },
       destroy() {
-        if (timeout) clearTimeout(timeout);
+        pulse?.cancel();
       },
     };
   }
@@ -2555,14 +2557,19 @@
   animatePills = false,
 )}
   {#if animatePills}
+    <!-- FLIP measures every keyed node whenever its list changes. Only
+        change that list on insertion, removal or reorder. Counts and pulses
+        still update in place as the live overview changes. -->
+    {@const pills = workSummaryPillItems(overview, showInlineMeta)}
+    {@const order = pills.map((pill) => pill.key).join("\0")}
     <span class="work-summary-pills">
-      {#each workSummaryPillItems(overview, showInlineMeta) as pill (pill.key)}
+      {#each order ? order.split("\0") : [] as key, index (key)}
         <span
           class="work-summary-pill-shell work-summary-pill-shell-motion"
           animate:flip={{ duration: 180 }}
           transition:scale={{ duration: 130, start: 0.92 }}
         >
-          {@render renderWorkOverviewPill(overview, pill)}
+          {@render renderWorkOverviewPill(overview, pills[index])}
         </span>
       {/each}
     </span>
@@ -4941,33 +4948,12 @@
   .work-summary-chip.numeric {
     font-variant-numeric: tabular-nums;
   }
-  .work-summary-value-changed {
-    display: inline-block;
-    animation: work-summary-value-pop 320ms cubic-bezier(0.2, 0.9, 0.2, 1);
-  }
-  @keyframes work-summary-value-pop {
-    0% {
-      color: var(--text-muted);
-      transform: translateY(0) scale(1);
-    }
-    38% {
-      color: var(--text-1);
-      transform: translateY(-0.06rem) scale(1.22);
-    }
-    100% {
-      color: inherit;
-      transform: translateY(0) scale(1);
-    }
-  }
   @media (prefers-reduced-motion: reduce) {
     .work-summary-pill-shell-motion {
       will-change: auto;
     }
     .work-summary-chip {
       transition: none;
-    }
-    .work-summary-value-changed {
-      animation: none;
     }
   }
   .work-changed-tooltip {

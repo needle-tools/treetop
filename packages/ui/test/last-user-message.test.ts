@@ -11,6 +11,8 @@ import {
   getVisualWorkDisplayEntryKey,
   buildVisualTranscriptItems,
   createVisualSubagentTracker,
+  createSessionActivityTracker,
+  createVisualMessageTracker,
   visualSubagentMetaFromBlock,
   buildVisibleVisualWorkDisplayEntries,
   cleanVisualUserText,
@@ -93,6 +95,72 @@ function msg(role: string, text: string, timestamp?: string): Message {
 function ts(offsetMs: number): string {
   return new Date(Date.now() + offsetMs).toISOString();
 }
+
+it("streamed result badges reuse command analysis while replacement commands are reclassified", () => {
+  let reads = 0;
+  const tool = { type: "tool_use", toolName: "exec_command",
+    toolInput: { get cmd() { reads++; return "git status --short"; } } };
+  const expected = visualToolCommandResultBadges(tool);
+  const initialReads = reads;
+  expect(initialReads).toBeGreaterThan(0);
+  for (let i = 0; i < 10; i++) {
+    const result = { type: "tool_result", text: "M changed-" + i };
+    visualToolTestResultBadges(tool, result);
+    visualToolFetchResultBadges(tool, result);
+    expect(visualToolCommandResultBadges(tool, result)).toEqual(expected);
+  }
+  expect(reads).toBe(initialReads);
+  expect(visualToolCommandResultBadges({ ...tool, toolInput: { cmd: "git add -- src/main.ts src/test.ts" } })).not.toEqual(expected);
+});
+
+describe("session message indexes", () => {
+  it("matches full scans after appends, older edits, rewinds and a window slide", () => {
+    const stats = createSessionActivityTracker();
+    const visual = createVisualMessageTracker();
+    const first = msg("user", "prompt", "2026-09-02T10:00:00Z");
+    const goal = { role: "assistant", blocks: [{ type: "goal", goalObjective: "test" }] };
+    const plan = { role: "assistant", blocks: [{ type: "plan", planItems: [{ step: "start", status: "completed" }] }] };
+    const messages = [first, goal, plan, ...Array.from({ length: 1024 }, () => msg("tool", "data"))];
+    const end = [
+      { role: "assistant", blocks: [{ type: "goal", goalStatus: "active" }] },
+      msg("user", "next", "2026-09-01T10:00:00Z"),
+      msg("assistant", "   "),
+      { role: "assistant", blocks: [{ type: "marker", text: "done" }] },
+    ];
+    const edited = [msg("assistant", "replacement"), ...messages.slice(3), ...end];
+    for (const history of [messages, [...messages, ...end], edited, messages, messages.slice(1), []]) {
+      const index = visual(history);
+      expect(index.turns).toEqual(visualMessageTurnIndexes(history));
+      expect(index.plan).toEqual(latestVisualPlan(history));
+      expect(index.goal).toEqual(latestVisualGoal(history));
+      for (const at of [undefined, "invalid", "2026-09-01T20:00:00Z", "2026-09-03T10:00:00Z"]) {
+        const activity = stats(history, at);
+        expect(activity.latest).toBe(latestSessionMessageActivityIso(history, at));
+        expect(activity.sampled).toBe(history.filter(m =>
+          ["user", "assistant"].includes(m.role) &&
+          m.blocks.some(b => ["text", "marker"].includes(b.type) && ("text" in b && b.text?.trim()))
+        ).length);
+      }
+    }
+  });
+
+  it("does not reread old blocks on a text delta", () => {
+    const stats = createSessionActivityTracker();
+    const visual = createVisualMessageTracker();
+    let reads = 0;
+    const history = Array.from({ length: 10_000 }, () => ({
+      role: "assistant", get blocks() { reads++; return [{ type: "text", text: "answer" }]; },
+    }));
+    stats(history);
+    const original = visual(history);
+    reads = 0;
+    const next = [...history, msg("user", "more")];
+    expect(stats(next).sampled).toBe(10_001);
+    expect(visual(next).turns.length).toBe(10_001);
+    expect(original.turns.length).toBe(10_000);
+    expect(reads).toBeLessThan(1000);
+  });
+});
 
 describe("session subagent roster", () => {
   it("refreshes paired subagent results through the real immutable stream patcher", () => {
@@ -2775,6 +2843,22 @@ describe("updateVisualTranscriptItems", () => {
     expect(key(3)).toBe(key(1));
   });
 
+  it("updates completion timestamps without replacing a streaming response scroll anchor", () => {
+    const row = (timestamp: string, id?: string) => {
+      const message = { ...msg("assistant", "progress", timestamp), id };
+      const entry = { message, blocks: message.blocks, messageIndex: 2 };
+      return { item: { kind: "message" as const, ...entry },
+        key: getVisualWorkDisplayEntryKey(buildVisualWorkDisplayEntries([entry])[0]!) };
+    };
+    const start = "2026-03-01T10:00:00Z", done = "2026-03-01T10:00:02Z";
+    const delta = row(start, "reply");
+    const final = row(done, "reply");
+    expect(final.key).toBe(delta.key);
+    expect(row(done, "different").key).not.toBe(delta.key);
+    expect(row(start).key).not.toBe(row(done).key);
+    expect(reuseStableVisualTranscriptItems([delta.item], [final.item])[0]).toBe(final.item);
+  });
+
   it("keeps an appended live steering message inside the open work round", () => {
     const user = msg("user", "validate externally", "2026-06-20T15:00:00.000Z");
     const taskStarted: Message = {
@@ -3352,6 +3436,20 @@ describe("visualMessageTurnIndexes", () => {
 });
 
 describe("applyVisualTranscriptDeltaPatches", () => {
+  it("a streaming tail patch does not index every historical message", () => {
+    let reads = 0;
+    const history = Array.from({ length: 10_000 }, (_, i) => ({
+      ...msg("assistant", "previous"),
+      get id() { reads++; return String(i); },
+    }));
+    const next = applyVisualTranscriptDeltaPatches(history, [{
+      id: "9999", role: "assistant", type: "text", delta: " more",
+    }]);
+    expect(next.at(-1)?.blocks[0]?.text).toBe("previous more");
+    expect(next[0]).toBe(history[0]);
+    expect(reads).toBeLessThan(10);
+  });
+
   it("coalesces streamed deltas and preserves untouched message identities", () => {
     const existing = msg("user", "run tests", "2026-06-21T20:00:00.000Z");
     existing.id = "user-1";
@@ -5994,6 +6092,21 @@ describe("visual tool payload display helpers", () => {
         title: "Screenshot",
       }),
     ]);
+  });
+
+  it("keeps variable and command boundaries separate across repeated shell previews", () => {
+    const fetch = 'curl https://example.test/asset.png -o "$dir/file.png"';
+    const command = 'env -u TOKEN MODE=dev git status --short';
+    const first = nicifyCommand(command);
+    first.env[0]!.name = "changed";
+    const images = (dir: string) => visualToolMediaBlocks({
+      type: "tool_use", toolName: "exec_command",
+      toolInput: { cmd: `dir=${dir}; ${fetch}` },
+    }).map(media => media.path);
+    expect(images("/one")).toEqual(["/one/file.png"]);
+    expect(images("/two")).toEqual(["/two/file.png"]);
+    expect(nicifyCommand(command).env.map(pair => pair.name)).toEqual(["TOKEN", "MODE"]);
+    expect(nicifyCommand(command).text).toBe("Check git status");
   });
 
   it("resolves downloaded image paths from literal shell assignments", () => {
@@ -10102,6 +10215,30 @@ describe("visualWorkOverview", () => {
     expect(groups.map(group => group.kind)).toEqual(["response", "user", "response", "actions"]);
     expect(groups[1]?.entries[0]?.entry.message.role).toBe("user");
     expect(visualWorkAutoOpenActionGroupId(groups, true)).toBe(groups[3]?.id);
+  });
+
+  it("reuses completed group summaries across streaming snapshots but invalidates changed results and costs", () => {
+    const start = "2026-10-14T10:00:00Z";
+    const tool = { role: "assistant", timestamp: start, blocks: [{ type: "tool_use", toolUseId: "id", toolName: "exec_command" }] };
+    const action = { message: tool, blocks: tool.blocks, messageIndex: 0 };
+    const result = (second: number) => {
+      const blocks = [{ type: "tool_result", toolUseId: "id", text: "ok" }];
+      return { message: { role: "tool", timestamp: `2026-10-14T10:00:0${second}Z`, blocks }, blocks, messageIndex: 1 };
+    };
+    const round = { open: true, startedAt: start };
+    const read = (seconds: number, pairedResult?: ReturnType<typeof result>, model = "a") =>
+      visualWorkOverview(round, [{ kind: "entry", entry: action, pairedResult }], {
+        timeScope: "entries", now: Date.parse(start) + seconds * 1000, model, fileEdits: new Map(),
+      });
+    expect(read(1).time.toolWaitMs).toBe(1000);
+    expect(read(2).time.toolWaitMs).toBe(2000);
+    const finished = result(3);
+    const summary = read(4, finished);
+    expect(summary.time.toolWaitMs).toBe(3000);
+    expect(read(5, finished)).toBe(summary);
+    expect(read(6, finished, "b")).not.toBe(summary);
+    expect(read(7, result(4)).time.toolWaitMs).toBe(4000);
+    expect(read(8).time.toolWaitMs).toBe(8000);
   });
 
   it("reuses unchanged work projections while live clocks advance", () => {

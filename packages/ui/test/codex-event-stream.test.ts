@@ -741,6 +741,83 @@ await tab.cua.scroll({scrollY: -120, scrollX: 0});`,
     );
   });
 
+  test("interleaved streams compact per thread and keep item boundaries and text order", () => {
+    const received = Array.from({ length: 50 }, () => [] as string[]);
+    for (const [index, text] of received.entries()) {
+      subscribeCodexEvents(undefined, "t" + index, {
+        batchItems: true,
+        onEvent: e => text.push(String(e.params.delta ?? e.method)),
+      });
+    }
+    const emit = (start: number) => FakeEventSource.instances[0]!.emit("codex",
+      Array.from({ length: 500 }, (_, i) => ({
+        ...event("t" + (i % 50), start + i),
+        method: "item/agentMessage/delta",
+        params: { itemId: "reply", turnId: "turn", delta: String(Math.floor(i / 50)) },
+      })),
+    );
+    emit(0);
+    FakeEventSource.instances[0]!.emit("codex", { ...event("t0", 500), method: "item/completed" });
+    emit(501);
+    FakeEventSource.instances[0]!.emit("codex", event("t0", 1001));
+    expect(received[0]).toEqual(["0123456789", "item/completed", "0123456789", "turn/status"]);
+    for (const text of received.slice(1)) {
+      expect(text.join("")).toBe("01234567890123456789");
+      expect(text.length).toBeLessThanOrEqual(2);
+    }
+  });
+
+  test("routing via params preserves repeated items, turn changes and unsubscribe boundaries", () => {
+    const seen: string[] = [];
+    const subscribe = () => subscribeCodexEvents(undefined, "a", {
+      onEvent: e => seen.push(String(e.params.delta)),
+    });
+    const first = subscribe();
+    const other: string[] = [];
+    subscribeCodexEvents(undefined, "b", { onEvent: e => other.push(String(e.params.delta)) });
+    const send = (stream: string[][]) => FakeEventSource.instances[0]!.emit("codex",
+      stream.map(([threadId, itemId, turnId, delta], i) => ({
+        ...event(threadId!, i), threadId: undefined, method: "item/agentMessage/delta",
+        params: { threadId, itemId, turnId, delta },
+      })),
+    );
+    send([
+      ["a", "m", "1", "first"], ["b", "m", "1", "x"], ["a", "m", "1", " part"],
+      ["a", "n", "1", "second"], ["a", "m", "1", "third"], ["a", "m", "2", "fourth"],
+    ]);
+    first();
+    const second = subscribe();
+    first();
+    send([["a", "m", "2", "fifth"]]);
+    second();
+    expect(seen).toEqual(["first part", "second", "third", "fourth", "fifth"]);
+    expect(other).toEqual(["x"]);
+  });
+
+  test("a daemon-wide observer sees interleaved streams in wire order until it unsubscribes", () => {
+    const seen: string[] = [];
+    const local: string[] = [];
+    const off = subscribeCodexEvents(undefined, undefined, {
+      onEvent: e => seen.push(String(e.params.delta ?? e.method)),
+    });
+    subscribeCodexEvents(undefined, "a", {
+      onEvent: e => local.push(String(e.params.delta ?? e.method)),
+    });
+    subscribeCodexEvents(undefined, "b", { onEvent: () => {} });
+    const interleave = () => FakeEventSource.instances[0]!.emit("codex",
+      ["a", "b", "a"].map((threadId, i) => ({
+        ...event(threadId, i), method: "item/agentMessage/delta",
+        params: { itemId: "m", delta: String(i) },
+      })),
+    );
+    interleave();
+    off();
+    interleave();
+    FakeEventSource.instances[0]!.emit("codex", event("a", 9));
+    expect(seen).toEqual(["0", "1", "2"]);
+    expect(local).toEqual(["0", "2", "02", "turn/status"]);
+  });
+
   test("accepts daemon transport batches and preserves event order", () => {
     const received: CodexAppEvent[] = [];
     subscribeCodexEvents(undefined, "t1", {
@@ -788,6 +865,38 @@ await tab.cua.scroll({scrollY: -120, scrollX: 0});`,
     expect(received.map((entry) => entry.params.delta).join("")).toBe(
       "x".repeat(30_000),
     );
+  });
+
+  test("a disconnect publishes queued items before the reconnect state", () => {
+    const received: string[] = [];
+    subscribeCodexEvents(undefined, "t1", {
+      batchItems: true, onEvent: e => received.push(e.method),
+      onState: state => received.push(state),
+    });
+    const stream = FakeEventSource.instances[0]!;
+    stream.onopen?.();
+    stream.emit("codex", { ...event("t1", 1), method: "item/completed" });
+    stream.onerror?.();
+    stream.onopen?.();
+    expect(received).toEqual(["connecting", "live", "item/completed", "reconnecting", "live"]);
+  });
+
+  test("a visual subscriber gets a burst in order before turn completion or a user request", () => {
+    const received: number[] = [];
+    subscribeCodexEvents(undefined, "t1", {
+      batchItems: true, onEvent: e => received.push(e.seq!),
+    });
+    const emit = (method: string, seq: number, kind = "notification") =>
+      FakeEventSource.instances[0]?.emit("codex", { ...event("t1", seq), method, kind });
+    emit("item/started", 1);
+    emit("item/completed", 2);
+    emit("thread/tokenUsage/updated", 3);
+    expect(received).toEqual([]);
+    emit("item/commandExecution/requestApproval", 4, "request");
+    expect(received).toEqual([1, 2, 3, 4]);
+    emit("item/completed", 5);
+    emit("turn/completed", 6);
+    expect(received).toEqual([1, 2, 3, 4, 5, 6]);
   });
 
   test("flushes pending deltas before an immediate item snapshot", () => {

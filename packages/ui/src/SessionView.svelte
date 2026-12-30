@@ -83,12 +83,10 @@
     getVisualTranscriptItemKey,
     lastUserMessageBurst,
     lastUserMessageWithContext as buildLastUserMessageWithContext,
-    latestSessionMessageActivityIso,
-    latestVisualGoal,
-    latestVisualPlan,
+    createSessionActivityTracker,
+    createVisualMessageTracker,
     mergeVisualSessionMessages,
     updateVisualTranscriptItems,
-    visualMessageTurnIndexes,
     visualPendingQuestions,
     visualSubagentLabel,
     createVisualSubagentTracker,
@@ -782,21 +780,9 @@
   // the number of messages retained in the UI's sliding history window.
   let summaryGeneratedAt: string | undefined;
   let summaryReportedStale = false;
-  $: currentSampledCount = ((): number => {
-    const msgs = session?.messages;
-    if (!msgs) return 0;
-    let n = 0;
-    for (const m of msgs) {
-      if (m.role !== "user" && m.role !== "assistant") continue;
-      const text = (m.blocks ?? [])
-        .filter((b) => b?.type === "text" || b?.type === "marker")
-        .map((b) => b?.text ?? "")
-        .join("")
-        .trim();
-      if (text) n++;
-    }
-    return n;
-  })();
+  const trackActivity = createSessionActivityTracker();
+  $: activity = trackActivity(session?.messages ?? [], indexedLastMessageIso ?? session?.endedAt);
+  $: currentSampledCount = activity.sampled;
   $: shouldShowRefresh = !!summarySnippet && isSessionSummaryOutdated(
     summaryGeneratedAt, summaryReportedStale, session?.messages ?? [],
   );
@@ -1461,8 +1447,9 @@
     transcriptSessionOverride?.messages ?? session?.messages ?? [],
     codexOptimisticUserMessages,
   );
-  $: visualSessionMessageTurnIndexes =
-    visualMessageTurnIndexes(visualSessionMessages);
+  const trackVisualMessages = createVisualMessageTracker();
+  $: visualIndex = trackVisualMessages(visualSessionMessages);
+  $: visualSessionMessageTurnIndexes = visualIndex.turns;
   $: visualRenderWindow = currentVisualRenderWindow(
     visualSessionMessages,
     visualHistoryMinMessages,
@@ -1581,11 +1568,11 @@
     });
   }
   $: codexLatestPlan = renderReadBody
-    ? latestVisualPlan(visualSessionMessages)
+    ? visualIndex.plan
     : null;
   $: codexLatestGoal = renderReadBody
     ? (visualGoalFromSessionGoal(session?.goal) ??
-      latestVisualGoal(visualSessionMessages))
+      visualIndex.goal)
     : null;
 
   /** Build the shell command we'd hand to an external terminal to
@@ -2995,10 +2982,7 @@
   $: codexVisualAppCanStop =
     codexVisualAppSurface && (codexRunning || !!onStopVisualApp);
   $: visualTranscriptActive = liveCodexApp ? codexWorking : sending;
-  $: effectiveLastActivityIso = latestSessionMessageActivityIso(
-    session?.messages ?? [],
-    indexedLastMessageIso ?? session?.endedAt,
-  );
+  $: effectiveLastActivityIso = activity.latest;
   $: sessionTokenCost =
     measuredPricingUsage?.length || (pricingUsageExact && pricingUsage?.length)
       ? estimateSessionTokenCost(
@@ -3533,6 +3517,7 @@
     codexEventsThreadId = threadId;
     codexEventStreamState = "connecting";
     const subscriber = {
+      batchItems: true,
       onState: (state) => {
         const previousState = codexEventStreamState;
         codexEventStreamState = state;
@@ -3699,21 +3684,12 @@
     if (!session) return;
     const patches = codexPendingDeltaPatches;
     codexPendingDeltaPatches = [];
-    let firstChangedIndex = session.messages.length;
-    for (const patch of patches) {
-      const existingIndex = session.messages.findIndex(
-        (message) => message.id === patch.id,
-      );
-      firstChangedIndex = Math.min(
-        firstChangedIndex,
-        existingIndex >= 0 ? existingIndex : session.messages.length,
-      );
-    }
-    noteVisualTranscriptChangedFrom(firstChangedIndex);
-    session = {
-      ...session,
-      messages: applyVisualTranscriptDeltaPatches(session.messages, patches),
-    };
+    const messages = applyVisualTranscriptDeltaPatches(
+      session.messages,
+      patches,
+      noteVisualTranscriptChangedFrom,
+    );
+    session = { ...session, messages };
   }
 
   function noteVisualTranscriptChangedFrom(index: number): void {

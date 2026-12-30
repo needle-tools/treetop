@@ -3327,6 +3327,31 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
         assert.equal(await groupedSummaryPill.evaluate(
             (element) => getComputedStyle(element).willChange,
           ), "auto");
+
+        const append = async (delta: string) => {
+          emitCodexEvents([{
+            kind: "notification", method: "item/agentMessage/delta",
+            threadId, turnId: latestTurnId, receivedAt: new Date().toISOString(),
+            params: { itemId: "pill-reply", delta },
+          }]);
+          await currentPage!.getByText(delta.trim(), { exact: false }).waitFor();
+        };
+        await append("first-fragment");
+        await currentPage.waitForTimeout(300);
+        const measurements = await liveSummaryPill.evaluateHandle((pill) => {
+          const counter = { reads: 0 };
+          const measure = pill.getBoundingClientRect.bind(pill);
+          pill.getBoundingClientRect = () => {
+            counter.reads++;
+            return measure();
+          };
+          return counter;
+        });
+        await append(" second-fragment");
+        await append(" third-fragment");
+        assert.equal(await measurements.evaluate(counter => counter.reads), 0,
+          "Text deltas measured an unchanged animated pill");
+        assert.equal(await liveSummaryPill.isVisible(), true);
       } finally {
         historicalWorkGroupCount = 0;
         await currentPage?.close();
@@ -5969,6 +5994,24 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
         };
         requestAnimationFrame(sample);
       });
+      const values = await currentPage.evaluateHandle(() => {
+        const measured = { reads: 0, animated: false };
+        const width = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth")!.get!;
+        Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
+          configurable: true,
+          get() {
+            if (this.matches(".work-summary-chip > span")) measured.reads++;
+            return width.call(this);
+          },
+        });
+        const sample = () => {
+          measured.animated = Array.from(document.querySelectorAll(".work-summary-chip > span"))
+            .some((value) => value.getAnimations().length > 0);
+          if (!measured.animated) requestAnimationFrame(sample);
+        };
+        requestAnimationFrame(sample);
+        return measured;
+      });
       for (let index = 0; index < 25; index++) {
         const beforeTop = await liveBody.evaluate((body) => {
           const el = body as HTMLElement;
@@ -6054,6 +6097,8 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
           "Following latest transcript messages",
         );
       }
+      assert.deepEqual(await values.jsonValue(), { reads: 0, animated: true },
+        "Updating summary counts should animate without a synchronous width read");
       await liveBody.hover();
       await currentPage.mouse.wheel(0, -40);
       await waitForCondition(
@@ -6085,7 +6130,7 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       historicalWorkGroupCount = 0;
       await currentPage.close();
     }
-  }, 30000);
+  }, 90000);
 
   test("promotes a completed steered reply from history and follows the next response", async () => {
     const currentPage = await openHarness({

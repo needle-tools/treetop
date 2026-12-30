@@ -1351,21 +1351,55 @@ const workOverviewCache = new WeakMap<readonly VisualWorkDisplayEntryLike[], {
   overview: VisualWorkOverview;
 }>();
 
+// Streaming rebuilds the group arrays, but completed entries remain immutable.
+// Hold only the edits used by this group, never the entire enclosing round.
+const completedGroups = new WeakMap<VisualWorkEntryLike, {
+  entries: readonly VisualWorkDisplayEntryLike[];
+  edits: (VisualFileEditSummary | undefined)[];
+  open: boolean | undefined;
+  model: string | undefined;
+  modelsDev: ModelsDevPricingSnapshot | undefined;
+  overview: VisualWorkOverview;
+}>();
+
 export function visualWorkOverview(
   item: VisualWorkItemLike,
   entries: readonly VisualWorkDisplayEntryLike[],
   options: VisualWorkOverviewOptions = {},
 ): VisualWorkOverview {
+  const first = options.timeScope === "entries" && entries[0]?.entry;
+  if (first) {
+    const group = completedGroups.get(first);
+    if (
+      group && group.open === item.open &&
+      group.model === options.model && group.modelsDev === options.modelsDev &&
+      group.entries.length === entries.length &&
+      entries.every((current, index) => {
+        const previous = group.entries[index]!;
+        return current.entry === previous.entry && current.kind === previous.kind &&
+          current.markerKind === previous.markerKind &&
+          current.pairedToolUse === previous.pairedToolUse &&
+          current.pairedResult === previous.pairedResult &&
+          group.edits[index] === options.fileEdits?.get(current.entry);
+      })
+    ) return group.overview;
+  }
+  const scopedItem = first ? itemScopedToEntries(item, entries) : item;
   const cached = workOverviewCache.get(entries);
   if (!cached || cached.model !== options.model || cached.modelsDev !== options.modelsDev || cached.fileEdits !== options.fileEdits) {
-    const overview = computeVisualWorkOverview(item, entries, options);
+    const overview = computeVisualWorkOverview(scopedItem, entries, options);
+    if (first && scopedItem !== item && !scopedItem.open) {
+      completedGroups.set(first, {
+        entries, edits: entries.map(({ entry }) => options.fileEdits?.get(entry)),
+        open: item.open, model: options.model, modelsDev: options.modelsDev, overview,
+      });
+    }
     workOverviewCache.set(entries, { model: options.model, modelsDev: options.modelsDev, fileEdits: options.fileEdits, overview });
     return overview;
   }
   const now = options.now instanceof Date ? options.now.getTime()
     : typeof options.now === "string" ? Date.parse(options.now)
     : options.now ?? Date.now();
-  const scopedItem = options.timeScope === "entries" ? itemScopedToEntries(item, entries) : item;
   const time = workTimeOverview(scopedItem, entries, Number.isFinite(now) ? now : Date.now());
   const tokens = cached.overview.tokens;
   return { ...cached.overview, time, tokens: {
@@ -1390,9 +1424,7 @@ function computeVisualWorkOverview(
           ? Date.parse(options.now)
           : Date.now();
   const safeNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
-  const scopedItem =
-    options.timeScope === "entries" ? itemScopedToEntries(item, entries) : item;
-  const time = workTimeOverview(scopedItem, entries, safeNowMs);
+  const time = workTimeOverview(item, entries, safeNowMs);
   const tokens = tokenOverview(entries, time);
   const cost = costOverview(entries, options.model, options.modelsDev);
   const categories = actionCategoryCounts(entries);

@@ -652,6 +652,8 @@ interface EventSourceLike {
 type EventSourceConstructor = new (url: string) => EventSourceLike;
 
 export interface CodexAppEventSubscriber {
+  /** Render bursts of item snapshots together on the next frame. */
+  batchItems?: boolean;
   onEvent?: (event: CodexAppEvent) => void;
   onState?: (state: CodexEventStreamState) => void;
 }
@@ -755,6 +757,7 @@ type DeferredEventEntry =
  */
 export class CodexDeferredEventBuffer {
   private entries: DeferredEventEntry[] = [];
+  private lastDeltaByThread?: Map<string, DeferredEventEntry>;
   private bytes = 0;
   private complete = true;
 
@@ -764,12 +767,12 @@ export class CodexDeferredEventBuffer {
     return !this.complete || this.entries.length > 0;
   }
 
-  push(event: CodexAppEvent): void {
+  push(event: CodexAppEvent, independentThreads = false): void {
     if (!this.complete) return;
     if (Number.isFinite(this.maxBytes)) {
       this.bytes += JSON.stringify(event).length;
       if (this.bytes > this.maxBytes) {
-        this.entries = [];
+        this.clear();
         this.complete = false;
         return;
       }
@@ -780,7 +783,13 @@ export class CodexDeferredEventBuffer {
       typeof event.params.delta === "string"
         ? event.params.delta
         : undefined;
-    const previous = this.entries.at(-1);
+    // A daemon can interleave many conversations in one SSE batch. Only
+    // thread-scoped subscribers see these deltas as adjacent. A snapshot
+    // or other non-delta closes the run for everyone.
+    const stream = independentThreads && delta !== undefined
+      ? eventThreadId(event) : undefined;
+    if (!stream) this.lastDeltaByThread?.clear();
+    const previous = stream ? this.lastDeltaByThread?.get(stream) : this.entries.at(-1);
     if (
       delta !== undefined &&
       previous?.kind === "delta" &&
@@ -795,12 +804,14 @@ export class CodexDeferredEventBuffer {
       return;
     }
     if (delta !== undefined) {
-      this.entries.push({
+      const entry: DeferredEventEntry = {
         kind: "delta",
         event,
         deltas: [delta],
         chars: delta.length,
-      });
+      };
+      this.entries.push(entry);
+      if (stream) (this.lastDeltaByThread ??= new Map()).set(stream, entry);
       return;
     }
     this.entries.push({ kind: "event", event });
@@ -828,6 +839,7 @@ export class CodexDeferredEventBuffer {
   }
 
   clear(): void {
+    this.lastDeltaByThread?.clear();
     this.entries = [];
     this.bytes = 0;
     this.complete = true;
@@ -1164,6 +1176,7 @@ interface Hub {
   es: EventSourceLike;
   state: CodexEventStreamState;
   subscribers: Set<HubSubscriber>;
+  byThread: Map<string, Set<HubSubscriber>>;
   pendingEvents: CodexDeferredEventBuffer;
   flushFrame: number | null;
   flushTimer: ReturnType<typeof setTimeout> | null;
@@ -1223,6 +1236,14 @@ export function codexEventReplayKey(event: CodexAppEvent): string {
   ].join(":");
 }
 
+// Keep registration order for daemon-wide observers. In the common
+// case a thread can route directly to its views and voice listeners.
+function candidates(hub: Hub, event: CodexAppEvent) {
+  return hub.byThread.has("")
+    ? hub.subscribers
+    : hub.byThread.get(eventThreadId(event) ?? "");
+}
+
 function subscriberWantsEvent(
   subscriber: HubSubscriber,
   event: CodexAppEvent,
@@ -1232,7 +1253,9 @@ function subscriberWantsEvent(
 }
 
 function deliverEvent(hub: Hub, event: CodexAppEvent): void {
-  for (const subscriber of hub.subscribers) {
+  const receivers = candidates(hub, event);
+  if (!receivers) return;
+  for (const subscriber of receivers) {
     if (subscriberWantsEvent(subscriber, event)) subscriber.onEvent?.(event);
   }
 }
@@ -1265,16 +1288,31 @@ function schedulePendingEventFlush(hub: Hub): void {
 }
 
 function pushEvent(hub: Hub, event: CodexAppEvent): void {
-  if (codexEventVisualDelivery(event) === "ignore") return;
-  let hasSubscriber = false;
-  for (const subscriber of hub.subscribers) {
-    if (!subscriberWantsEvent(subscriber, event)) continue;
-    hasSubscriber = true;
-    break;
+  const delivery = codexEventVisualDelivery(event);
+  if (delivery === "ignore") return;
+  const receivers = candidates(hub, event);
+  if (!receivers) return;
+  // Deltas always batch. Only item events need to check subscriber
+  // preferences. The index already guarantees at least one match.
+  let batchItems = delivery !== "batched-delta" && event.kind === "notification" && (
+    event.method === "item/started" ||
+    event.method === "item/completed" ||
+    event.method === "thread/tokenUsage/updated" ||
+    event.method === "turn/moderationMetadata"
+  );
+  if (batchItems) {
+    for (const subscriber of receivers) {
+      if (!subscriber.batchItems && subscriberWantsEvent(subscriber, event)) {
+        batchItems = false;
+        break;
+      }
+    }
   }
-  if (!hasSubscriber) return;
-  if (codexEventVisualDelivery(event) === "batched-delta") {
-    hub.pendingEvents.push(event);
+  // A catch-up burst may span many SSE tasks within one frame. Preserve
+  // every item in order, flushing before requests, lifecycle and status.
+  if (delivery === "batched-delta" || batchItems) {
+    const independentThreads = hub.byThread.size > 1 && !hub.byThread.has("");
+    hub.pendingEvents.push(event, independentThreads);
     schedulePendingEventFlush(hub);
     return;
   }
@@ -3570,12 +3608,18 @@ function createHub(daemonId: string | undefined): Hub {
     es,
     state: "connecting",
     subscribers: new Set(),
+    byThread: new Map(),
     pendingEvents: new CodexDeferredEventBuffer(Number.POSITIVE_INFINITY),
     flushFrame: null,
     flushTimer: null,
   };
   es.onopen = () => setState(hub, "live");
-  es.onerror = () => setState(hub, "reconnecting");
+  es.onerror = () => {
+    // A queued event delivered after the disconnect would mark the view
+    // live again, bypassing history reconciliation when the stream reopens.
+    flushPendingEvents(hub);
+    setState(hub, "reconnecting");
+  };
   es.addEventListener("codex", (msg) => {
     for (const event of parseEvents(msg.data)) pushEvent(hub, event);
   });
@@ -3599,12 +3643,18 @@ export function subscribeCodexEvents(
   flushPendingEvents(hub);
   const hubSubscriber: HubSubscriber = { ...subscriber, threadId };
   hub.subscribers.add(hubSubscriber);
+  const threadKey = threadId ?? "";
+  const group = hub.byThread.get(threadKey) ?? new Set<HubSubscriber>();
+  group.add(hubSubscriber);
+  hub.byThread.set(threadKey, group);
   hubSubscriber.onState?.(hub.state);
   return () => {
     const current = hubs.get(key);
-    if (!current) return;
+    if (!current?.subscribers.has(hubSubscriber)) return;
     flushPendingEvents(current);
     current.subscribers.delete(hubSubscriber);
+    group.delete(hubSubscriber);
+    if (!group.size) current.byThread.delete(threadKey);
     if (current.subscribers.size > 0) return;
     current.es.close();
     hubs.delete(key);

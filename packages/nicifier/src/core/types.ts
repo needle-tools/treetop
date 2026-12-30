@@ -2,6 +2,7 @@
 export interface VisualToolBlock {
   type: string;
   text?: string;
+  streaming?: boolean;
   toolUseId?: string;
   toolName?: string;
   toolInput?: unknown;

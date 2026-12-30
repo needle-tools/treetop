@@ -1562,13 +1562,25 @@ interface CommandFileBadgeInfo {
     | "touched";
 }
 
+// Command, test and fetch badges all inspect the same immutable tool call.
+// Streamed output replaces the result block only. Keep command parsing out of
+// the result update path and let the cache die with the original call.
+const commandPreviews = new WeakMap<MessageBlock, ReturnType<typeof visualCommandPreview> | null>();
+
+function toolCommandPreview(block: MessageBlock | undefined) {
+  if (!block || block.type !== "tool_use") return null;
+  const cached = commandPreviews.get(block);
+  if (cached !== undefined) return cached;
+  const command = commandTextFromToolInput(block.toolInput, block.toolName);
+  const preview = command ? visualCommandPreview(command) : null;
+  commandPreviews.set(block, preview);
+  return preview;
+}
+
 function visualToolCommandSummaries(
   block: MessageBlock | undefined,
 ): VisualCommandSummary[] {
-  if (!block || block.type !== "tool_use") return [];
-  const command = commandTextFromToolInput(block.toolInput, block.toolName);
-  if (!command) return [];
-  return visualCommandPreview(command).summaries;
+  return toolCommandPreview(block)?.summaries ?? [];
 }
 
 function commandFileBadgeInfo(
@@ -1633,10 +1645,7 @@ function fileCountBadge(
 function visualToolTestSummary(
   block: MessageBlock | undefined,
 ): Extract<VisualCommandSummary, { kind: "test" }> | undefined {
-  if (!block || block.type !== "tool_use") return undefined;
-  const command = commandTextFromToolInput(block.toolInput, block.toolName);
-  if (!command) return undefined;
-  return visualCommandPreview(command).summaries.find(
+  return visualToolCommandSummaries(block).find(
     (summary): summary is Extract<VisualCommandSummary, { kind: "test" }> =>
       summary.kind === "test",
   );
@@ -1862,10 +1871,7 @@ function plural(count: number, singular: string): string {
 function visualToolFetchSummaries(
   block: MessageBlock | undefined,
 ): Extract<VisualCommandSummary, { kind: "fetch" }>[] {
-  if (!block || block.type !== "tool_use") return [];
-  const command = commandTextFromToolInput(block.toolInput, block.toolName);
-  if (!command) return [];
-  return visualCommandPreview(command).summaries.filter(
+  return visualToolCommandSummaries(block).filter(
     (summary): summary is Extract<VisualCommandSummary, { kind: "fetch" }> =>
       summary.kind === "fetch",
   );
@@ -1947,8 +1953,7 @@ function computeVisualToolMediaBlocks(
   const command = commandTextFromToolInput(block.toolInput, block.toolName);
   let commandResultCwd = cwd;
   if (command) {
-    const preview = visualCommandPreview(command);
-    commandRunsRemotely = !!preview.remoteHost;
+    commandRunsRemotely = !!toolCommandPreview(block)?.remoteHost;
     const mediaSummaries = visualCommandMediaSummaries(command, cwd);
     const onlyFetch = mediaSummaries.length === 1 && mediaSummaries[0]?.summary.kind === "fetch";
     const exitCode = onlyFetch && !resultBlock?.streaming
@@ -2331,7 +2336,7 @@ export function visualToolPreviewParts(
   block: MessageBlock | undefined,
   context?: VisualToolPreviewContext,
 ): VisualToolPreviewPart[] {
-  if (!block || (context && block.toolName !== "codex_tool_script")) {
+  if (!block || (context?.snapshotUidLabels?.size && block.toolName !== "codex_tool_script")) {
     return computeVisualToolPreviewParts(block, context);
   }
   const cached = visualToolPreviewPartsCache.get(block);
@@ -2569,7 +2574,7 @@ export function visualToolRemoteHostLabel(
     visualToolRemoteHostCache.set(block, normalized.remoteHost);
     return normalized.remoteHost;
   }
-  const transfer = visualCommandPreview(command).summaries.find(
+  const transfer = visualToolCommandSummaries(block).find(
     (
       summary,
     ): summary is Extract<VisualCommandSummary, { kind: "remote-transfer" }> =>
@@ -2588,10 +2593,7 @@ export interface VisualToolConfigAssignment {
 export function visualToolEnvAssignments(
   block: MessageBlock | undefined,
 ): VisualToolEnvAssignment[] {
-  if (!block || block.type !== "tool_use") return [];
-  const command = commandTextFromToolInput(block.toolInput, block.toolName);
-  if (!command) return [];
-  return visualCommandPreview(command).env;
+  return toolCommandPreview(block)?.env ?? [];
 }
 
 export function visualToolEnvSummaryLabel(
@@ -5020,7 +5022,34 @@ function lsRequestsDetails(tokens: string[]): boolean {
     );
 }
 
+// A single projection asks for tokens repeatedly (launcher, setup, files,
+// badges and media). Share lexical work only within the synchronous burst.
+// Never retain a command history or cache variable-dependent expansions.
+type ShellLex = { tokens: string[]; starts: number[] };
+const shellLexemes = [new Map<string, ShellLex>(), new Map<string, ShellLex>()] as const;
+
 function shellTokens(
+  command: string,
+  tokenStarts?: number[],
+  stopAtOperator = false,
+  variables?: ReadonlyMap<string, string>,
+): string[] {
+  if (variables?.size || command.length > 32_768)
+    return tokenizeShell(command, tokenStarts, stopAtOperator, variables);
+  const cache = shellLexemes[stopAtOperator ? 1 : 0];
+  let lex = cache.get(command);
+  if (!lex) {
+    if (cache.size === 0) queueMicrotask(() => cache.clear());
+    if (cache.size >= 32) cache.clear();
+    const starts: number[] = [];
+    lex = { tokens: tokenizeShell(command, starts, stopAtOperator), starts };
+    cache.set(command, lex);
+  }
+  if (tokenStarts) for (const start of lex.starts) tokenStarts.push(start);
+  return lex.tokens.slice();
+}
+
+function tokenizeShell(
   command: string,
   tokenStarts?: number[],
   stopAtOperator = false,
