@@ -7,6 +7,7 @@
  * The daemon does not start agents; this is observation only.
  */
 
+import { claudePromptExcerpt } from "@treetop/nicifier";
 import type { Stats } from "node:fs";
 import { readdir, stat, readFile, open } from "node:fs/promises";
 import { Database } from "bun:sqlite";
@@ -269,13 +270,15 @@ async function readHead(path: string, bytes = 64 * 1024): Promise<string> {
   }
 }
 
-function firstTextFromMessageContent(content: unknown): string | undefined {
-  if (typeof content === "string") return content;
+function firstTextFromMessageContent(content: unknown, user = false): string | undefined {
+  if (typeof content === "string") return user ? claudePromptExcerpt(content) : content;
   if (Array.isArray(content)) {
     for (const raw of content) {
       if (typeof raw !== "object" || raw === null) continue;
       const b = raw as Record<string, unknown>;
-      if (b.type === "text" && typeof b.text === "string") return b.text;
+      if (b.type !== "text" || typeof b.text !== "string") continue;
+      const text = user ? claudePromptExcerpt(b.text) : b.text;
+      if (text) return text;
     }
   }
   return undefined;
@@ -367,7 +370,7 @@ export async function readClaudeSessionMeta(
     }
     if (obj.type === "user") {
       const msg = obj.message as { content?: unknown } | undefined;
-      ingestUser(firstTextFromMessageContent(msg?.content));
+      ingestUser(firstTextFromMessageContent(msg?.content, true));
     } else if (obj.type === "assistant" && !firstAssistantText) {
       const msg = obj.message as { content?: unknown } | undefined;
       const raw = firstTextFromMessageContent(msg?.content);
@@ -392,7 +395,7 @@ export async function readClaudeSessionMeta(
       }
       if (obj.type === "user") {
         const msg = obj.message as { content?: unknown } | undefined;
-        ingestUser(firstTextFromMessageContent(msg?.content));
+        ingestUser(firstTextFromMessageContent(msg?.content, true));
       }
     }
   }
@@ -657,7 +660,7 @@ function ingestUserScanLines(
           result.lastMessageTs = obj.timestamp;
         }
       }
-      const raw = firstTextFromMessageContent(content);
+      const raw = firstTextFromMessageContent(content, true);
       if (!raw) continue;
       const cleaned = cleanForTitle(raw);
       if (!cleaned) continue;

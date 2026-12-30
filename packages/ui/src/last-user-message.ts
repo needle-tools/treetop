@@ -1,4 +1,5 @@
 import {
+  claudePromptExcerpt,
   CODEX_BROWSER_COMPLETION_MARKER,
   codexGitActivityLabel,
   codexStreamingActivityBlocks,
@@ -977,7 +978,7 @@ export function sessionScrollPreview(messages: readonly Message[], indexedPrompt
     const clipped = raw.length > 600;
     const prefix = clipped ? raw.slice(0, 599) : raw;
     if (user && isInternalUserMessageText(prefix)) return "";
-    const text = user ? cleanVisualUserText(prefix) : prefix.trim();
+    const text = user ? cleanVisualUserText(claudePromptExcerpt(prefix)) : prefix.trim();
     return text && clipped ? text + "…" : text;
   }
   let reply = "";
@@ -985,11 +986,14 @@ export function sessionScrollPreview(messages: readonly Message[], indexedPrompt
     const message = messages[i]!;
     if (message.role !== "user" && (reply || message.role !== "assistant")) continue;
     const user = message.role === "user";
-    const raw = message.blocks.find(block => block.type === "text" && block.text)?.text;
-    if (!raw) continue;
-    const text = excerpt(raw, user);
-    if (user && text) return { prompt: text, reply };
-    if (!user) reply = text;
+    for (const block of message.blocks) {
+      if (block.type !== "text" || !block.text) continue;
+      const text = excerpt(block.text, user);
+      if (!text) continue;
+      if (user) return { prompt: text, reply };
+      reply = text;
+      break;
+    }
   }
   return { prompt: excerpt(indexedPrompt ?? "", true), reply };
 }

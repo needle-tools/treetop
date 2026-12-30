@@ -16,6 +16,7 @@ import { basename, join } from "node:path";
 import type { AgentKind } from "./agents";
 import { createLimiter, createSharedTimeBudget } from "./concurrency";
 import {
+  claudePromptExcerpt,
   createCodexTranscriptNormalizer,
   codexUsageForTranscriptRecord,
   type CodexTranscriptUsageState,
@@ -2113,10 +2114,10 @@ export async function readSessionPreview(agent: AgentKind, path: string): Promis
       return JSON.parse(cached.json);
     }
   }
-  // A single tool result can fill the entire first window. Try one
-  // larger snapshot only when we would otherwise show an empty row.
-  const maxBytes = 512 * 1024;
-  for (const bytes of [128 * 1024, maxBytes]) {
+  // A single tool result or unfinished write can exceed 512 KiB.
+  // Widen only an empty excerpt and never populate the full session cache.
+  const maxBytes = 2 * 1024 * 1024;
+  for (const bytes of [128 * 1024, 512 * 1024, maxBytes]) {
     const tail = await readSessionTail(agent, path, bytes, 0, { sourcePath: path });
     if (!tail?.parsed) return [];
     const { messages } = tail.parsed;
@@ -2127,9 +2128,14 @@ export async function readSessionPreview(agent: AgentKind, path: string): Promis
       if (i < messages.length - 24 && preview.length) break;
       const { role, blocks } = messages[i]!;
       if (role !== "user" && role !== "assistant") continue;
-      const text = blocks.find(block => block.type === "text" && block.text)?.text;
-      // Keep one character beyond the client's 600-character ellipsis threshold.
-      if (text) preview.push({ role, blocks: [{ type: "text", text: text.slice(0, 601) }] });
+      for (const block of blocks) {
+        if (block.type !== "text" || !block.text) continue;
+        const text = agent === "claude" && role === "user" ? claudePromptExcerpt(block.text) : block.text;
+        if (!text) continue;
+        // Keep one character beyond the client's 600-character ellipsis threshold.
+        preview.push({ role, blocks: [{ type: "text", text: text.slice(0, 601) }] });
+        break;
+      }
     }
     if (preview.length || tail.st.size <= bytes || bytes === maxBytes) {
       preview.reverse();
@@ -2152,10 +2158,10 @@ export async function* readSessionRecordChunks(
   fh: Awaited<ReturnType<typeof open>>,
   offset: number,
   length: number,
-  wholeWindow = false,
+  mode: "records" | "whole" | "skip-fragment" = "records",
 ): AsyncGenerator<Buffer> {
   const end = offset + length;
-  let buf = Buffer.alloc(wholeWindow ? length : Math.min(length, SESSION_CHUNK_BYTES));
+  let buf = Buffer.alloc(mode === "whole" ? length : Math.min(length, SESSION_CHUNK_BYTES));
   let used = 0;
   while (offset < end) {
     if (used === buf.length) {
@@ -2168,6 +2174,19 @@ export async function* readSessionRecordChunks(
     if (!bytesRead) throw new TruncatedSessionRead("Session truncated during tail read");
     offset += bytesRead;
     used += bytesRead;
+    if (mode === "skip-fragment") {
+      // The record started outside the warmup window. Even a many-MiB
+      // fragment can be discarded one chunk at a time.
+      const newline = buf.subarray(0, used).indexOf(10);
+      if (newline < 0) {
+        used = 0;
+        continue;
+      }
+      buf.copyWithin(0, newline + 1, used);
+      used -= newline + 1;
+      mode = "records";
+      if (!used) continue;
+    }
     if (offset === end) {
       yield buf.subarray(0, used);
       return;
@@ -2207,27 +2226,40 @@ async function readSessionTail(
     const mayPrimeTools = agent === "codex" && !headMeta.forked && headBytes > 0 &&
       startPos > headBytes && startPos <= MAX_TOOL_SCRIPT_PREFIX_BYTES;
     const parsed = emptySession(agent);
-    let first = true;
+    // A null seam means the tail starts on a record boundary. A buffer
+    // contains the missing prefix for Codex state. Otherwise skip just
+    // the fragment, without assembling it in memory.
+    let seam: Buffer | null | undefined = null;
+    if (startPos && !mayPrimeTools) {
+      if (agent === "codex" && headBytes) {
+        seam = await primeCodexNormalizerBeforeTail(fh, startPos, headBytes, context);
+      } else {
+        const previous = Buffer.alloc(1);
+        await fh.read(previous, 0, 1, startPos - 1);
+        if (previous[0] !== 10) seam = undefined;
+      }
+    }
+    const mode = mayPrimeTools ? "whole" : seam === undefined ? "skip-fragment" : "records";
+    if (mode === "skip-fragment") seam = null; // The reader handles this case.
     let checkPrefix = allowWidening && startPos > 0 && readSize < MAX_TAIL_BYTES;
     let partialLineBytes = 0;
-    for await (const buf of readSessionRecordChunks(fh, startPos, readSize, mayPrimeTools)) {
+    for await (const buf of readSessionRecordChunks(fh, startPos, readSize, mode)) {
       let cursor = 0;
-      if (first && startPos > 0) {
-        if (mayPrimeTools && buf.includes('"custom_tool_call"') && buf.includes("load")) {
+      if (mayPrimeTools) {
+        // Restore script definitions before warming the adjacent records.
+        if (buf.includes('"custom_tool_call"') && buf.includes("load")) {
           await primeCodexToolScriptPrefix(fh, startPos, headBytes, context);
         }
-        const seam = agent === "codex"
-          ? await primeCodexNormalizerBeforeTail(fh, startPos, headBytes, context)
-          : undefined;
-        if (seam !== null) {
-          const newline = buf.indexOf(10);
-          if (newline >= 0 && seam !== undefined) {
-            primeCodexNormalizerWithSeam(seam, buf.subarray(0, newline), context);
-          }
-          cursor = newline < 0 ? buf.length : newline + 1;
-        }
+        seam = await primeCodexNormalizerBeforeTail(fh, startPos, headBytes, context);
       }
-      first = false;
+      if (seam !== null) {
+        const newline = buf.indexOf(10);
+        if (newline >= 0 && seam) {
+          primeCodexNormalizerWithSeam(seam, buf.subarray(0, newline), context);
+        }
+        cursor = newline < 0 ? buf.length : newline + 1;
+        seam = null;
+      }
       const decision = await parseSessionRecords(buf, cursor, parsed, context, checkPrefix);
       if (decision === "widen") return { widen: true as const };
       checkPrefix = decision === "undecided";

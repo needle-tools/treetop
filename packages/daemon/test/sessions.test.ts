@@ -41,6 +41,22 @@ async function getSessionResponseJson(
   return body;
 }
 
+test("cold previews omit injected Claude text without hiding the assistant or changing history", async () => {
+  const source = join(await mkdtemp(join(tmpdir(), "cold-preview-")), "test.jsonl");
+  const hint = "[Image: original 1600x1200, displayed at 800x600. Multiply coordinates by 2.00 to map to original image.]";
+  const record = (role: string, ...texts: string[]) => JSON.stringify({
+    type: role, message: { role, content: texts.map(text => ({ type: "text", text })) },
+  });
+  await writeFile(source, [
+    record("user", hint, "Check the crop"), record("assistant", "Looks good"),
+    record("user", "<task-notification><summary>Complete</summary></task-notification>"),
+  ].join("\n"));
+  expect((await readSessionPreview("claude", source)).map(m => m.blocks[0]?.text))
+    .toEqual(["Check the crop", "Looks good"]);
+  const full = JSON.parse(await getSessionResponseJson("claude", source));
+  expect(full.messages[0].blocks[0].text).toBe(hint);
+});
+
 test("cold previews read only recent text without priming the full transcript cache", async () => {
   const source = join(await mkdtemp(join(tmpdir(), "cold-preview-")), "test.jsonl");
   const record = (role: string, content: string, isMeta = false) =>
@@ -100,6 +116,8 @@ test("a Codex file preview excludes tools and omits oversized unfinished records
   await appendFile(source, '{"role":"assistant","content":"' + "x".repeat(150_000));
   expect(await readSessionPreview("codex", source)).toEqual(complete);
   await appendFile(source, "x".repeat(400_000));
+  expect(await readSessionPreview("codex", source)).toEqual(complete);
+  await appendFile(source, "x".repeat(1_600_000));
   expect(await readSessionPreview("codex", source)).toEqual([]);
 });
 
@@ -112,6 +130,8 @@ test("tool-only bursts do not displace the latest real exchange from a passing r
   await writeFile(source, prompt + output.repeat(80));
   expect(await readSessionPreview("claude", source)).toEqual(preview);
   await appendFile(source, output.repeat(160));
+  expect(await readSessionPreview("claude", source)).toEqual(preview);
+  await appendFile(source, user([{ type: "tool_result", tool_use_id: "big", content: "private".repeat(140_000) }]));
   expect(await readSessionPreview("claude", source)).toEqual(preview);
   expect(sessionCacheStats().perEntry.some(e => e.path === source)).toBe(false);
 });
@@ -3148,6 +3168,39 @@ describe("getSessionResponseJson cache", () => {
       expect(session.messages.map((m: NormalizedMessage) => m.blocks[0]?.text)).toEqual(["new"]);
     } finally {
       JSON.parse = parse;
+    }
+  });
+
+  test("a bounded tail keeps complete rows at an exact newline boundary even without warmup", async () => {
+    const source = join(await mkdtemp(join(tmpdir(), "session-window-")), "test.jsonl");
+    for (const agent of ["claude", "codex"] as const) {
+      const row = agent === "claude"
+        ? claudeLine("visible", "2026-05-12T01:00:00Z")
+        : JSON.stringify({ role: "user", content: "visible" });
+      await writeFile(source, "earlier\n" + row + "\n");
+      const tail = await tailParseSessionFile(agent, source, Buffer.byteLength(row) + 1, 0);
+      expect(tail.messages.map(m => m.blocks[0]?.text)).toEqual(["visible"]);
+    }
+  });
+
+  test("discarding an oversized leading fragment keeps the read buffer bounded", async () => {
+    const source = join(await mkdtemp(join(tmpdir(), "session-window-")), "test.jsonl");
+    const visible = Buffer.from("🌳 complete\nlast");
+    const fragment = Buffer.from("x".repeat(4 * 1024 * 1024 + 30) + "\n");
+    await writeFile(source, Buffer.concat([fragment, visible]));
+    const fh = await open(source, "r");
+    try {
+      const chunks: Buffer[] = [];
+      for await (const chunk of readSessionRecordChunks(fh, 1, fragment.length + visible.length - 1, "skip-fragment")) {
+        expect(chunk.buffer.byteLength).toBeLessThanOrEqual(1024 * 1024);
+        chunks.push(Buffer.from(chunk));
+      }
+      expect(Buffer.concat(chunks).equals(visible)).toBe(true);
+      for await (const chunk of readSessionRecordChunks(fh, 1, fragment.length - 2, "skip-fragment")) {
+        throw new Error("fragment leaked into the tail: " + chunk.length);
+      }
+    } finally {
+      await fh.close();
     }
   });
 

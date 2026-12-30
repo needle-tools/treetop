@@ -89,6 +89,17 @@ describe("readJsonlField", () => {
 });
 
 describe("readClaudeSessionMeta", () => {
+  test("finds the human prompt past Claude image sizing instructions", async () => {
+    const file = join(await tempDir(), "image.jsonl");
+    const hint = "[Image: original 1600x1200, displayed at 800x600. Multiply coordinates by 2.00 to map to original image.]";
+    const row = (...texts: string[]) => JSON.stringify({
+      type: "user", message: { role: "user", content: texts.map(text => ({ type: "text", text })) },
+    });
+    await writeFile(file, [row(hint, "Check the crop"), row(hint)].join("\n"));
+    expect((await readClaudeSessionMeta(file)).lastUserMessage).toBe("Check the crop");
+    expect((await scanClaudeUserMessages(file)).lastUserMessages).toEqual(["Check the crop"]);
+  });
+
   test("returns empty object when file is missing", async () => {
     expect(await readClaudeSessionMeta("/no/such/file")).toEqual({});
   });

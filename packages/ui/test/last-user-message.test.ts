@@ -451,6 +451,17 @@ describe("latestSessionMessageActivityIso", () => {
 });
 
 describe("sessionScrollPreview", () => {
+  it("keeps the answer when the last records are Claude notifications and image instructions", () => {
+    const hint = "[Image: original 1600x1200, displayed at 800x600. Multiply coordinates by 2.00 to map to original image.]";
+    const text = (role: string, text: string) => ({ role, blocks: [{ type: "text", text }] });
+    const tail = [
+      text("assistant", "Fixed the layout"),
+      text("user", "<task-notification><summary>Done</summary></task-notification>"),
+    ];
+    expect(sessionScrollPreview(tail, hint)).toEqual({ prompt: "", reply: "Fixed the layout" });
+    expect(sessionScrollPreview([], "Review this\n" + hint).prompt).toBe("Review this");
+  });
+
   it("uses indexed text while cold, then the most recent exchange without tool output", () => {
     expect(sessionScrollPreview([], "Review this")).toEqual({ prompt: "Review this", reply: "" });
     const text = (role: string, text: string) => ({ role, blocks: [{ type: "text", text }] });
