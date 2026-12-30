@@ -26,7 +26,7 @@ test("a test run leaves nothing in the temporary folder, also when a test fails"
   await writeFile(join(base, "one.test.ts"), source("one", true));
   await writeFile(join(base, "two.test.ts"), source("two", false));
 
-  const run = Bun.spawn([process.execPath, "test", "--preload", preload], {
+  const run = Bun.spawn([process.execPath, "test", "--rerun-each=2", "--preload", preload], {
     cwd: base,
     env: { ...process.env, TMPDIR: temp, TEMP: temp, TMP: temp },
     stdout: "pipe",
@@ -35,6 +35,6 @@ test("a test run leaves nothing in the temporary folder, also when a test fails"
   const said = await new Response(run.stdout).text();
   expect(await run.exited).toBe(1);
 
-  expect(said.match(/^made /gm)?.length).toBe(2);
+  expect(said.match(/^made /gm)?.length).toBe(4);
   expect(await readdir(temp)).toEqual(["somebody-elses"]);
 });
