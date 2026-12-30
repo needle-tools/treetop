@@ -3,7 +3,7 @@ import { WorkTimeStore, handleWorkTimeRequest } from "./work-time";
 import { TimelapseStore,findTimelapseEncoder,stopTimelapseEncoders,TimelapseEncoderInstaller,configureTimelapseEncoder } from "./timelapse";
 import { TimelapseWindows } from "./timelapse-capture";
 import { restoreCandidateTitles } from "./background-restore";
-import { createReplayNDJSONStream, progressiveJsonResponse } from "./server-helpers";
+import { createReplayNDJSONStream, progressiveJsonResponse, readInteractiveShellPath } from "./server-helpers";
 import { updateInstallParent, watchForUpdate } from "../../../src/electrobun/update-handoff";
 import {
   join,
@@ -1075,44 +1075,6 @@ async function revealMcpCommand(result: Record<string, unknown>): Promise<void> 
     "supergit:commandTermSources": JSON.stringify(commands),
   });
   broadcast("change", { kind: "mcp_open_session", repoId, cwd: repoPath, session, commandId });
-}
-
-// GUI launchers can give the daemon a minimal system PATH. Sample the user's
-// login shell once so Supergit-launched commands can still find npm/bun/node.
-async function readInteractiveShellPath(): Promise<string | undefined> {
-  if (process.platform === "win32") return undefined;
-  const shell = process.env.SHELL || "/bin/zsh";
-  try {
-    const proc = Bun.spawn(
-      [shell, "-lic", "printf '\\n__SUPERGIT_PATH__%s\\n' \"$PATH\""],
-      {
-        windowsHide: true,
-        stdin: "ignore",
-        stdout: "pipe",
-        stderr: "ignore",
-        env: process.env,
-      },
-    );
-    const timeout = setTimeout(() => {
-      try {
-        proc.kill();
-      } catch {}
-    }, 2000);
-    const [stdout, code] = await Promise.all([
-      new Response(proc.stdout).text(),
-      proc.exited,
-    ]);
-    clearTimeout(timeout);
-    if (code !== 0) return undefined;
-    const line = stdout
-      .split("\n")
-      .filter((x) => x.startsWith("__SUPERGIT_PATH__"))
-      .at(-1);
-    const path = line?.slice("__SUPERGIT_PATH__".length).trim();
-    return path && path.includes(":") ? path : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 const INTERACTIVE_SHELL_PATH = await readInteractiveShellPath();

@@ -286,6 +286,55 @@ export function stripThinkingArtifacts(raw: string): string {
   return s.trim();
 }
 
+// GUI launchers can give the daemon a minimal system PATH. Sample the user's
+// login shell once so Supergit-launched commands can still find npm/bun/node.
+export async function readInteractiveShellPath(shell = process.env.SHELL || "/bin/zsh", timeoutMs = 2000): Promise<string | undefined> {
+  if (process.platform === "win32") return undefined;
+  try {
+    const proc = Bun.spawn(
+      [shell, "-lic", "printf '\\n__SUPERGIT_PATH__%s\\n' \"$PATH\""],
+      {
+        windowsHide: true,
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "ignore",
+        env: process.env,
+      },
+    );
+    // Interactive shells can ignore TERM. An init script can also leave a
+    // descendant holding stdout after the shell exits. Bound both waits.
+    const reader = proc.stdout.getReader();
+    const read = async () => {
+      const decoder = new TextDecoder();
+      let output = "";
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) return output + decoder.decode();
+        output += decoder.decode(value, { stream: true });
+      }
+    };
+    const deadline = Promise.withResolvers<undefined>();
+    const timeout = setTimeout(() => deadline.resolve(undefined), timeoutMs);
+    const result = await Promise.race([Promise.all([read(), proc.exited]), deadline.promise])
+      .finally(() => clearTimeout(timeout));
+    if (!result) {
+      void reader.cancel();
+      if (proc.exitCode === null) proc.kill("SIGKILL");
+      return undefined;
+    }
+    const [stdout, code] = result;
+    if (code !== 0) return undefined;
+    const line = stdout
+      .split("\n")
+      .filter((x) => x.startsWith("__SUPERGIT_PATH__"))
+      .at(-1);
+    const path = line?.slice("__SUPERGIT_PATH__".length).trim();
+    return path && path.includes(":") ? path : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The user's default interactive shell with appropriate flags.
  *  Used by /api/shell-default and cmdForOpenSession-equivalent logic. */
 /** Pick a POSIX login shell that actually EXISTS on this box. The old

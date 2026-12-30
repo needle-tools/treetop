@@ -6,7 +6,29 @@
 
 import { test, expect, describe, jest } from "bun:test";
 import { Buffer } from "node:buffer";
-import { pendingNDJSONStream, createReplayNDJSONStream, progressiveJsonResponse } from "../src/server-helpers";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pendingNDJSONStream, createReplayNDJSONStream, progressiveJsonResponse, readInteractiveShellPath } from "../src/server-helpers";
+
+if (process.platform !== "win32") {
+  test("login PATH sampling ignores banners and bounds shells that ignore TERM or leave stdout open", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "shell-path-"));
+    const shell = join(dir, "shell");
+    try {
+      await writeFile(shell, "#!/bin/sh\necho welcome\necho __SUPERGIT_PATH__/tools:/bin\n", { mode: 0o700 });
+      expect(await readInteractiveShellPath(shell)).toBe("/tools:/bin");
+      for (const delay of ["trap '' TERM; sleep 2", "sleep 2 &"]) {
+        await writeFile(shell, `#!/bin/sh\n${delay}\n`);
+        const start = performance.now();
+        expect(await readInteractiveShellPath(shell, 100)).toBeUndefined();
+        expect(performance.now() - start).toBeLessThan(1500);
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+}
 
 test("repo scan joiners replay current rows and receive new rows before scan completion", async () => {
   const feed=createReplayNDJSONStream();
