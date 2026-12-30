@@ -556,7 +556,7 @@
         "[NewSessionCol] onSshBrowse → dispatching sshBrowse, sshSession=",
         sshSession,
       );
-      dispatch("sshBrowse", sshSession);
+      if (sshSession) dispatch("sshBrowse", sshSession);
     }}
   />
 

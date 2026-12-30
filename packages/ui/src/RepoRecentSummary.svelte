@@ -74,7 +74,7 @@
   /** Cancel handle returned by `enqueueSummary`. Lets us drop a
    *  job from the queue if the component unmounts before it runs. */
   let cancelQueued: (() => void) | null = null;
-  let stripEl: HTMLDivElement | undefined;
+  let stripEl: HTMLElement | undefined;
   let io: IntersectionObserver | null = null;
 
   async function fetchCached(): Promise<GetResponse | null> {

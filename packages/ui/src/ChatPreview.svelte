@@ -13,6 +13,7 @@
    * forking the bubble styles.
    */
   import ToolIcon from "./ToolIcon.svelte";
+  import type { AgentSession } from "./session-source-routing";
   import type {
     PreviewAction,
     PreviewGap,
@@ -27,13 +28,7 @@
    *  array means "loaded, but no messages" → the empty state. */
   export let items: PreviewItem[] | undefined = undefined;
   /** Drives the agent icon next to assistant role captions. */
-  export let agent:
-    | "claude"
-    | "codex"
-    | "copilot"
-    | "ollama"
-    | "shell"
-    | undefined = undefined;
+  export let agent: AgentSession["agent"] | undefined = undefined;
   /** Surfaces a spinner row when items are not yet cached. */
   export let loading: boolean = false;
   /** Cached Ollama summary, when one already exists for this session.

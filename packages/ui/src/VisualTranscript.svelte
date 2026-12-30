@@ -3230,10 +3230,10 @@
                             )}
                           >
                             {@render renderWorkEntryBlocks(entry.blocks)}
-                            {#each displayEntry.pairedResults ??
+                            {#each (displayEntry.pairedResults ??
                               (displayEntry.pairedResult
                                 ? [displayEntry.pairedResult]
-                                : []) as pairedResult}
+                                : [])) as pairedResult}
                               {@render renderWorkEntryBlocks(
                                 pairedResult.blocks,
                               )}
@@ -3791,10 +3791,10 @@
                                       {@render renderWorkEntryBlocks(
                                         entry.blocks,
                                       )}
-                                      {#each displayEntry.pairedResults ??
+                                      {#each (displayEntry.pairedResults ??
                                         (displayEntry.pairedResult
                                           ? [displayEntry.pairedResult]
-                                          : []) as pairedResult}
+                                          : [])) as pairedResult}
                                         {@render renderWorkEntryBlocks(
                                           pairedResult.blocks,
                                         )}
@@ -3809,10 +3809,10 @@
                                     {@render renderWorkEntryBlocks(
                                       entry.blocks,
                                     )}
-                                    {#each displayEntry.pairedResults ??
+                                    {#each (displayEntry.pairedResults ??
                                       (displayEntry.pairedResult
                                         ? [displayEntry.pairedResult]
-                                        : []) as pairedResult}
+                                        : [])) as pairedResult}
                                       {@render renderWorkEntryBlocks(
                                         pairedResult.blocks,
                                       )}

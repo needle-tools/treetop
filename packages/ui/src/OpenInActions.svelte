@@ -389,8 +389,6 @@
 
   $: addSuggestions = filteredSuggestions(newCmd, npmScripts);
   $: editSuggestions = filteredSuggestions(editCmd, npmScripts);
-  let addSuggestions: string[] = [];
-  let editSuggestions: string[] = [];
   let showEditSuggestions = false;
   let selectedEditSuggestionIdx = -1;
 
@@ -632,7 +630,7 @@
     const label = linkLabel(link);
     const ok = await confirmDialog({
       title: `Remove the “${label}” link?`,
-      message: link.url,
+      message: customLinkTarget(link),
       confirmLabel: "Remove",
       danger: true,
     });
@@ -1023,7 +1021,7 @@
     const label = linkLabel(link);
     const ok = await confirmDialog({
       title: `Remove the “${label}” link?`,
-      message: link.url,
+      message: customLinkTarget(link),
       confirmLabel: "Remove",
       danger: true,
     });

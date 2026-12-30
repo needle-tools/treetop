@@ -15,8 +15,10 @@
  * match. Score 0 means "no hit anywhere" and the row is dropped.
  */
 
+import type { AgentSession as RoutedSession } from "./session-source-routing";
+
 export interface AgentSession {
-  agent: "claude" | "codex" | "copilot" | "ollama" | "shell";
+  agent: RoutedSession["agent"];
   cwd: string;
   lastActive: string;
   source: string;

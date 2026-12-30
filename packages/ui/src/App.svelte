@@ -3680,7 +3680,8 @@
   // Sessions live anchored to their worktree (so the connection to the
   // repo stays visually obvious) but can be opened side-by-side as a
   // horizontal strip below the row.
-  interface OpenSession {
+  type OpenSession = {
+    surface?: SessionSurface;
     visualAppStopped?: boolean;
     /** Includes `"shell"` for plain-terminal columns (no JSONL transcript;
      *  the daemon spawns the user's $SHELL as a PTY). */
@@ -3741,7 +3742,7 @@
      *  PowerShell vs CMD). cmdForOpenSession prefers it over the
      *  daemon's default shell. */
     shellCmd?: string[];
-  }
+  };
   let openSessionsByWt: Record<string, OpenSession[]> = {};
   const artifactItemStores = new Map<
     string,
@@ -6925,6 +6926,8 @@
           kind?: string;
           path?: string;
           details?: Record<string, unknown>;
+          restore?: unknown;
+          error?: string;
         } = {};
         if (typeof data === "string") {
           try {
@@ -6937,7 +6940,7 @@
         }
         if (payload.kind === "mcp_terminal_message") {
           const message = payload as unknown as { status: string };
-          if (message.status === "staged") addToast({ type: "info", title: "AI-filled CLI draft", message: "Text was pasted into the target terminal without Enter. Review it before sending." });
+          if (message.status === "staged") addToast({ kind: "info", title: "AI-filled CLI draft", message: "Text was pasted into the target terminal without Enter. Review it before sending." });
           return;
         }
         if (payload.kind === "mcp_ui_action") {
@@ -10922,7 +10925,7 @@
                     wt.fileStatus.untracked}
                   {@const fDirtyWarn =
                     fDirty > 3 || (wt.fileStatus.dirtyLines ?? 0) > 200}
-                  {#if fAhead > 0}
+                  {#if fAhead > 0 && wt.branchStatus}
                     <Tooltip
                       variant="wide"
                       onShow={() => loadWtSummary(wt.path)}
@@ -12700,7 +12703,8 @@
                                   onClose={() => closeSessionInWt(wt.path, s)}
                                 />
                               </div>
-                            {:else if s.source.startsWith("__new__:") || s.source.startsWith("__attached__:")}
+                            {:else if (s.source.startsWith("__new__:") || s.source.startsWith("__attached__:")) &&
+                              (s.agent === "shell" || s.agent === "claude" || s.agent === "codex" || s.agent === "copilot" || s.agent === "ollama")}
                               <!-- Transient column: a brand-new agent we just
                                spawned, before its JSONL has been created on
                                disk. NewSessionCol.svelte handles the shell

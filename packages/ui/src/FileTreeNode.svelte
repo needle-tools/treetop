@@ -20,7 +20,7 @@
   export let gitStatusByDir: Record<string, Map<string, string>>;
   export let showDotfiles: boolean;
   export let wtPath: string;
-  export let onSelect: (path: string, e: MouseEvent) => void;
+  export let onSelect: (path: string, e: MouseEvent | KeyboardEvent) => void;
   export let onDblClick: (path: string, type: string) => void;
   export let onToggleExpand: (name: string, parentDir: string) => void;
   export let onNavigateToFile: (path: string) => void;

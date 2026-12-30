@@ -178,7 +178,7 @@
     tokens: contextTokens,
     exact: contextTokensExact,
     model,
-    agent: agent === "shell" || agent === "ollama" || agent === "antigravity" ? undefined : agent,
+    agent: agent === "codex" || agent === "claude" || agent === "copilot" ? agent : undefined,
     cap: contextWindow,
   });
   $: transcriptStats = formatSessionTranscriptStats({ loadedMessageCount, totalMessageCount, lineCount, fileSizeBytes, fileStatsExact, messageCountFallback });

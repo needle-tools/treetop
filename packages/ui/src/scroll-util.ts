@@ -141,7 +141,7 @@ export function stickScrollerToBottom(
         cb();
       }));
   const cancelRaf = opts.cancelRaf ?? cancelAnimationFrame;
-  const setTimer = opts.setTimeout ?? setTimeout;
+  const setTimer: NonNullable<StickScrollerToBottomOpts["setTimeout"]> = opts.setTimeout ?? setTimeout;
   const clearTimer = opts.clearTimeout ?? clearTimeout;
   const ResizeObserverCtor = opts.ResizeObserver ?? globalThis.ResizeObserver;
   const MutationObserverCtor =

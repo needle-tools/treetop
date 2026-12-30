@@ -468,6 +468,9 @@
     toolName?: string;
     toolInput?: unknown;
     toolUseId?: string;
+    approvalPolicy?: string;
+    approvalDecision?: string;
+    sandboxPolicy?: string;
     explanation?: string;
     planItems?: VisualPlanItem[];
     goalObjective?: string;
@@ -511,6 +514,8 @@
     model?: string;
     turnId?: string;
     intent?: "steer";
+    optimisticAfterMessageId?: string;
+    optimisticAfterMessageIndex?: number;
     /** Optional per-turn assistant label override. Set by the
      *  daemon's Ollama parser to the model that produced the turn
      *  (e.g. `gemma4:latest`). */
@@ -6792,7 +6797,7 @@
   {/snippet}
 
   {#if sendError && !showChatComposer}<p class="error" role="alert">{sendError}</p>{/if}
-  {#if terminalMounted}
+  {#if terminalMounted && effectiveSessionId}
     {#key terminalSettingsGeneration}
       <TerminalView
         bind:outputMenuItems={terminalOutputMenuItems}
@@ -6937,7 +6942,7 @@
       onQuestionAnswerChange={codexVisualAppSurface ? setCodexQuestionAnswerDraft : undefined}
       {answeredAsyncQuestionIds}
       onOpenSubagent={openSubagentWithContext}
-      parentTask={visibleSubagentParentContext(parentTaskContext, effectiveSessionId, sessionMessageSource.kind)}
+      parentTask={effectiveSessionId ? visibleSubagentParentContext(parentTaskContext, effectiveSessionId, sessionMessageSource.kind) : undefined}
       {onOpenRemotePath}
     />
   {/if}

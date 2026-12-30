@@ -350,7 +350,7 @@
     return paths;
   }
 
-  function handleSelect(path: string, e: MouseEvent) {
+  function handleSelect(path: string, e: MouseEvent | KeyboardEvent) {
     const metaKey = e.metaKey || e.ctrlKey;
     if (e.shiftKey && lastSelectedPath) {
       const all = visibleFilePaths();
@@ -596,8 +596,13 @@
       starredStats = stats;
     });
   }
-  $: canBack = (navTick, nav.canGoBack());
-  $: canForward = (navTick, nav.canGoForward());
+  let canBack: boolean;
+  let canForward: boolean;
+  $: {
+    void navTick; // NavHistory mutates in place.
+    canBack = nav.canGoBack();
+    canForward = nav.canGoForward();
+  }
   $: visibleSelected = [...selected].filter((p) =>
     visibleEntries.some(
       (e) =>

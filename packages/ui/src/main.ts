@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import { refreshBackgroundStatus } from "./background-state";
 import { waitForStartup } from "./startup-ready";
 import { mount, tick } from "svelte";

@@ -1,4 +1,4 @@
-import { defineConfig, type Plugin } from "vite";
+import { defineConfig, type Plugin, type UserConfig } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import { fileURLToPath } from "node:url";
 import { PRODUCT_NAME } from "../../product.ts";
@@ -107,7 +107,7 @@ export function replayLabDevRoutePlugin(standalone = false): Plugin {
   };
 }
 
-export default defineConfig(({ mode, command }) => ({
+export default defineConfig(({ mode, command }): UserConfig => ({
   base: mode === "replay-lab-static" ? "./" : undefined,
   resolve: {
     alias: {

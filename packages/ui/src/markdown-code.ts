@@ -56,7 +56,7 @@ export function markdownSessionDirectiveExtension(): MarkedExtension {
       return sections.map(section => {
         const label = section.label || attributes.subject || kind;
         const metadata = [section.label ? attributes.subject : undefined,
-          ...["recipient", "cc", "bcc"].flatMap(key => attributes[key] ? [`${key}: ${attributes[key]}`] : [])].filter(Boolean);
+          ...["recipient", "cc", "bcc"].flatMap(key => attributes[key] ? [`${key}: ${attributes[key]}`] : [])].filter((value): value is string => !!value);
         const header = `<div class="md-code-head"><span class="md-code-lang">${escapeMarkdownCodeHtml(label)}</span><button type="button" class="md-code-copy" aria-label="Copy ${escapeMarkdownCodeHtml(variant)}">Copy</button></div>`;
         const details = metadata.length ? `<div class="md-directive-meta">${metadata.map(escapeMarkdownCodeHtml).join(" · ")}</div>` : "";
         return `<section class="md-code-frame md-writing-block" data-writing-body="${escapeMarkdownCodeHtml(section.body)}">${header}${details}<div class="md-directive-body">${this.parser.parse(section.tokens)}</div></section>`;

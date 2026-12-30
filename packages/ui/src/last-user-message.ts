@@ -8,6 +8,8 @@ import {
   visualToolIsTestCommand,
   visualToolResultProcessSessionId,
   type ContextCompactionDetails,
+  type VisualFileEdit,
+  type VisualFileEditSummary,
   type VisualObservedProcessOutput,
   type VisualToolPreviewContext,
   type VisualToolPreviewPart,
@@ -455,18 +457,7 @@ function boundedVisualDeltaText(text: string, maxChars: number): string {
   );
 }
 
-export interface VisualFileEdit {
-  path: string;
-  action: "added" | "edited" | "written" | "deleted";
-  additions?: number;
-  deletions?: number;
-  raw?: string;
-}
-
-export interface VisualFileEditSummary {
-  title: string;
-  files: VisualFileEdit[];
-}
+export type { VisualFileEdit, VisualFileEditSummary } from "@treetop/nicifier";
 
 export type VisualFileEditPreview =
   | { kind: "file"; file: VisualFileEdit }
