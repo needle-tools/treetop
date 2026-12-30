@@ -128,6 +128,28 @@ function fakeLiveWorkScroller(opts: { zen?: boolean } = {}): {
 }
 
 describe("session scroll controller", () => {
+  test("queuing live text updates defers row measurements until layout settles", () => {
+    const scheduler = new ManualScheduler();
+    const { scroller, workBody } = fakeLiveWorkScroller();
+    const controller = createSessionScrollController({ scheduler });
+    controller.setElement(scroller);
+    controller.updateTail("initial");
+    scheduler.flush();
+    let reads = 0;
+    scroller.getBoundingClientRect = () => {
+      reads++;
+      return rect(100, 500);
+    };
+    Object.assign(workBody, { scrollHeight: 1890 });
+    controller.updateTail("text");
+    controller.updateTail("text and more");
+    expect(reads).toBe(0);
+    scheduler.flush();
+    expect(reads).toBeGreaterThan(0);
+    expect(workBody.scrollTop).toBe(workBody.scrollHeight);
+    controller.dispose();
+  });
+
   test("a no-movement scroll notification does not request reader history", () => {
     const scheduler = new ManualScheduler();
     const { scroller } = fakeLiveWorkScroller();

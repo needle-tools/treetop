@@ -119,6 +119,7 @@ export class SessionScrollController {
   private viewportObserver: ResizeObserver | null = null;
   private rowObserver: MutationObserver | null = null;
   private rowLayoutPending = false;
+  private readonly replacedBodies = new Set<HTMLElement>();
   private cursorSettled = false;
   private pointerScrollIntent = false;
   private wheelFrame: { direction: number } | null = null;
@@ -217,6 +218,7 @@ export class SessionScrollController {
     this.viewportObserver = null;
     this.rowObserver?.disconnect();
     this.rowObserver = null;
+    this.replacedBodies.clear();
     this.rowLayoutPending = false;
     this.pointerScrollIntent = false;
     this.wheelFrame = null;
@@ -269,17 +271,35 @@ export class SessionScrollController {
         }
       };
       syncRows();
-      this.rowObserver = new MutationObserver(() => {
-        syncRows();
+      this.rowObserver = new MutationObserver((records) => {
+        const rowsChanged = records.some((record) => record.target === next);
+        if (rowsChanged) syncRows();
+        if (this.paused) return;
+        // WebKit can clamp scrollTop while replacing markdown or collapsing
+        // a work group, even when the new content has identical dimensions.
+        // Keep this evidence only through the browser's next scroll delivery.
+        let replaced = false;
+        for (const record of records) {
+          if (!record.removedNodes.length || record.target === next) continue;
+          if (!Array.from(record.removedNodes).some((node) => node.nodeType === Node.ELEMENT_NODE)) continue;
+          const target = record.target as Element;
+          const body = target.closest<HTMLElement>(".work-foldout-live > .work-foldout-body");
+          if (body) {
+            if (!this.replacedBodies.size) {
+              this.scheduler.nextFrame(() => this.replacedBodies.clear());
+            }
+            this.replacedBodies.add(body);
+          }
+          if (body || target.closest(".md")) replaced = true;
+        }
+        if (!rowsChanged && !replaced) return;
         // Replacing an optimistic row can briefly clamp native scrolling even
         // when its replacement leaves the final content height unchanged.
         // Keep this distinct from a reader's same-height native scroll.
-        if (!this.paused) {
-          this.rowLayoutPending = true;
-          if (this.pendingTailFollowSeq === 0) this.scheduleTailFollow();
-        }
+        this.rowLayoutPending = true;
+        if (this.pendingTailFollowSeq === 0) this.scheduleTailFollow();
       });
-      this.rowObserver.observe(next, { childList: true });
+      this.rowObserver.observe(next, { childList: true, subtree: true });
     }
     if (this.restoreMemory(next)) return;
     if (previous && this.renderedOnce) {
@@ -321,6 +341,7 @@ export class SessionScrollController {
     this.rowLayoutPending = false;
     this.rowObserver?.disconnect();
     this.rowObserver = null;
+    this.replacedBodies.clear();
     this.viewportObserver?.disconnect();
     this.viewportObserver = null;
     this.pendingMemoryRestore = null;
@@ -567,7 +588,7 @@ export class SessionScrollController {
         current.clientHeight !== previous.clientHeight);
     if (
       this.el &&
-      bodyLayoutChanged &&
+      (bodyLayoutChanged || this.replacedBodies.has(body)) &&
       !this.paused &&
       !this.pausedLiveWorkBodyKeys.has(workKey) &&
       !readerInput
@@ -698,7 +719,7 @@ export class SessionScrollController {
           (this.pendingTailFollowShouldStick ||
             el.clientHeight !== this.observedClientHeight ||
             this.followExactEnd ||
-            this.liveWorkDelta(el) !== undefined ||
+            this.liveWorkPair(el) !== undefined ||
             isNearVisualScrollEnd(current, VISUAL_TAIL_FOLLOW_NEAR_PX)) &&
           this.liveWorkBodiesAreFollowing(el, true),
         nearPx: VISUAL_TAIL_FOLLOW_NEAR_PX,
@@ -732,7 +753,7 @@ export class SessionScrollController {
       (!this.paused &&
         !selecting &&
         (this.followExactEnd ||
-          this.liveWorkDelta(el) !== undefined ||
+          this.liveWorkPair(el) !== undefined ||
           (this.rowLayoutPending && isNearVisualScrollEnd({
             scrollHeight: this.observedScrollHeight,
             scrollTop: this.observedScrollTop,
@@ -800,7 +821,7 @@ export class SessionScrollController {
     this.setActive(
       !!el &&
         !this.paused &&
-        ((!this.followExactEnd && this.liveWorkDelta(el) !== undefined) ||
+        ((!this.followExactEnd && this.liveWorkPair(el) !== undefined) ||
           isVisualTailFollowActive({
             metrics: metrics(el),
             paused: false,
@@ -866,7 +887,7 @@ export class SessionScrollController {
     }
   }
 
-  private liveWorkDelta(el: HTMLElement): number | undefined {
+  private liveWorkPair(el: HTMLElement) {
     const liveWork = el
       .querySelector<HTMLElement>(".work-foldout-live")
       ?.closest<HTMLElement>(".work-row");
@@ -880,7 +901,13 @@ export class SessionScrollController {
           DOCUMENT_POSITION_FOLLOWING) !==
         0,
     );
-    if (!precedingUser) return undefined;
+    return precedingUser ? { precedingUser, liveWork } : undefined;
+  }
+
+  private liveWorkDelta(el: HTMLElement): number | undefined {
+    const pair = this.liveWorkPair(el);
+    if (!pair) return undefined;
+    const { precedingUser, liveWork } = pair;
     const viewport = el.getBoundingClientRect();
     const user = precedingUser.getBoundingClientRect();
     const work = liveWork.getBoundingClientRect();

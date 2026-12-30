@@ -23,6 +23,7 @@
  * the browser — silently keeps xterm's DOM renderer, which still has
  * the `contain` mitigation.
  */
+import { msSinceScroll, SCROLL_QUIET_MS } from "./scroll-activity";
 import { WebglAddon } from "@xterm/addon-webgl";
 
 /** Minimal surface of @xterm/addon-webgl the pool relies on; tests
@@ -100,3 +101,55 @@ export const webglPool = createWebglPool(
   MAX_WEBGL_TERMINALS,
   () => new WebglAddon(),
 );
+
+type ReconcileRenderer = (visible: boolean) => void;
+
+/** Switching xterm renderers forces synchronous measurements. Don't let
+ * all the columns crossed by a scroll do that work in the same frame.
+ * Release hidden slots first so visible columns can actually acquire one.
+ * This only schedules renderer changes, never terminal writes or input. */
+export function createRendererQueue(
+  schedule: (callback: () => void, delay: number) => void,
+  quietTime: () => number,
+) {
+  const pending = new Map<ReconcileRenderer, boolean>();
+  let scheduled = false;
+  function wake() {
+    if (scheduled || !pending.size) return;
+    scheduled = true;
+    schedule(drain, Math.max(0, SCROLL_QUIET_MS - quietTime()));
+  }
+  function drain() {
+    scheduled = false;
+    if (!pending.size) return;
+    if (quietTime() < SCROLL_QUIET_MS) {
+      wake();
+      return;
+    }
+    let next = pending.keys().next().value!;
+    for (const [renderer, visible] of pending) {
+      if (!visible) {
+        next = renderer;
+        break;
+      }
+    }
+    const visible = pending.get(next)!;
+    pending.delete(next);
+    wake();
+    next(visible);
+  }
+  return {
+    set(renderer: ReconcileRenderer, visible: boolean) {
+      pending.set(renderer, visible);
+      wake();
+    },
+    delete(renderer: ReconcileRenderer) {
+      pending.delete(renderer);
+    },
+  };
+}
+
+export const rendererQueue = createRendererQueue((render, delay) => {
+  if (delay > 0) setTimeout(() => requestAnimationFrame(render), delay);
+  else requestAnimationFrame(render);
+}, msSinceScroll);

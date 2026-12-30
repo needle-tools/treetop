@@ -54,6 +54,7 @@
     sessionViewportNear,
     visibleSessionRequestKey,
   } from "./col-visibility";
+  import { scheduleDashboardReveal } from "./scroll-activity";
   import { getDaemonKV } from "./daemon-kv";
   import { codexResumeCommand, rememberCodexStandalone } from "./terminal-reconnect";
   import { openSummarize, activeSummarize } from "./summarize-dialog";
@@ -1065,9 +1066,22 @@
     return elementNearViewport(sessionEl);
   }
 
-  function syncSessionViewportState(): void {
+  let cancelReveal: (() => void) | undefined;
+  function syncSessionViewportState(initial = false): void {
+    cancelReveal?.();
+    cancelReveal = undefined;
     const near = sessionViewportNear(sessionElementIntersecting);
     if (columnNearViewport === near) return;
+    // Open initially visible rows immediately. Keep normal hold sockets and
+    // live subscriptions while a newly intersecting row moves past.
+    if (near && !initial) {
+      cancelReveal = scheduleDashboardReveal(() => {
+        cancelReveal = undefined;
+        columnNearViewport = true;
+        void requestSessionPollNow();
+      });
+      return;
+    }
     columnNearViewport = near;
     if (near) void requestSessionPollNow();
   }
@@ -1079,7 +1093,7 @@
     }
     sessionVisibilityObs?.disconnect();
     sessionElementIntersecting = elementNearViewport(sessionEl);
-    syncSessionViewportState();
+    syncSessionViewportState(true);
     sessionVisibilityObs = new IntersectionObserver(
       (entries) => {
         const entry = entries[entries.length - 1];
@@ -6277,6 +6291,7 @@
     mounted = false;
     sessionVisibilityObs?.disconnect();
     sessionVisibilityObs = null;
+    cancelReveal?.();
     if (pendingTimer) clearTimeout(pendingTimer);
     if (codexEventSettleTimer !== null) {
       clearTimeout(codexEventSettleTimer);

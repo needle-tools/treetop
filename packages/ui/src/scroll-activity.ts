@@ -35,3 +35,32 @@ if (typeof window !== "undefined") {
 export function msSinceScroll(): number {
   return Date.now() - lastScrollMs;
 }
+
+/** Sample only while a new row is about to become visible. Reading
+ * scrollY on every scroll can force layout during unrelated updates.
+ * At most a third of the 300px viewport lead can pass in one frame,
+ * even when a long task makes the apparent velocity look low. */
+export function canRevealDashboardRow(deltaY: number, elapsedMs: number): boolean {
+  const distance = Math.abs(deltaY);
+  return distance < 100 && distance <= 2 * elapsedMs;
+}
+
+/** IntersectionObserver fires after layout. Check again on the next
+ * frame, when a pending scroll may have moved past the observed row. */
+export function scheduleDashboardReveal(reveal: () => void): () => void {
+  let y = window.scrollY;
+  let time = performance.now();
+  let frame = requestAnimationFrame(check);
+  function check() {
+    const next = window.scrollY;
+    const now = performance.now();
+    if (canRevealDashboardRow(next - y, now - time)) {
+      reveal();
+      return;
+    }
+    y = next;
+    time = now;
+    frame = requestAnimationFrame(check);
+  }
+  return () => cancelAnimationFrame(frame);
+}

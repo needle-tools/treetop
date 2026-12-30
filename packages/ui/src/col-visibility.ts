@@ -59,6 +59,9 @@ export function rectNearViewport(
   viewport: { width: number; height: number },
   marginPx = VISIBILITY_ROOT_MARGIN_PX,
 ): boolean {
+  // display:none rows in Zen have an empty bounding box at (0,0).
+  // Counting that as visible loads every transcript on the next poll.
+  if (rect.left === rect.right && rect.top === rect.bottom) return false;
   return (
     rect.bottom >= -marginPx &&
     rect.top <= viewport.height + marginPx &&

@@ -323,6 +323,7 @@ before(async () => {
       host: "127.0.0.1",
       port: 0,
       strictPort: false,
+      watch: null,
       proxy: {},
       warmup: { clientFiles: ["./test/browser/session-view-lifecycle-main.ts"] },
     },
@@ -350,7 +351,7 @@ after(async () => {
     assert.equal(dirname(cacheDir), resolve(tmpdir()));
     await rm(cacheDir, { recursive: true, force: true });
   }
-}, { timeout: 10_000 });
+}, { timeout: 30_000 });
 
 async function openHarness(options: { query?: string; setup?: (page: Page) => Promise<void> } = {}): Promise<Page> {
   latestTurnComplete = false;
@@ -2774,6 +2775,50 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
     }
   }, 30000);
 
+  test("replacing nested Markdown keeps live follow without overriding reader scrolls", async () => {
+    const currentPage = await openHarness();
+    try {
+      const result = await currentPage.evaluate(async () => {
+        const { createSessionScrollController } = await import("/src/session-scroll-controller.ts");
+        const el = document.createElement("div");
+        el.style.cssText = "position:fixed;inset:20px;width:500px;height:400px;overflow:auto";
+        el.innerHTML = '<div class="work-foldout-live"><div class="work-foldout-body" data-work-key="work" style="height:200px;overflow:auto"><div class="md"><p style="height:800px">Streaming</p></div></div></div>';
+        document.body.append(el);
+        const body = el.querySelector<HTMLElement>(".work-foldout-body")!;
+        const md = body.querySelector<HTMLElement>(".md")!;
+        const controller = createSessionScrollController();
+        const settle = async () => {
+          for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame);
+        };
+        controller.setElement(el);
+        body.addEventListener("scroll", () => controller.onLiveWorkBodyScroll("work", body));
+        controller.updateTail("first");
+        await settle();
+        const end = body.scrollTop;
+        // Force layout between removal and insertion. Native scroll events
+        // arrive later, after the body has recovered its original height.
+        const content = md.firstElementChild!;
+        content.remove();
+        const clamped = body.scrollTop;
+        md.append(content);
+        await settle();
+        const restored = body.scrollTop;
+        body.scrollTop -= 120;
+        await settle();
+        controller.updateTail("second");
+        await settle();
+        const paused = body.scrollTop;
+        controller.dispose();
+        el.remove();
+        return { end, clamped, restored, paused };
+      });
+      assert(result.end > 120);
+      assert(result.clamped < result.end);
+      assert.equal(result.restored, result.end);
+      assert.equal(result.paused, result.end - 120);
+    } finally { await currentPage.close(); }
+  }, 30000);
+
   test("native downward wheel movement wins over a paused render correction", async () => {
     const currentPage = await openHarness();
     try {
@@ -3440,6 +3485,91 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       await page.close();
     }
   }, 30_000);
+
+  test("scrolling through 50 mixed sessions keeps connections and skips passing terminals", async () => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    const connections = new Set<number>();
+    const sockets = new Set<WebSocketRoute>();
+    const notes = Array.from({ length: 250 }, (_, i) => ({
+      id: "paper-" + i, anchors: ["worktree:/project/" + i % 25], tags: [],
+      body: i < 25
+        ? "## Review\n\n" + "- [ ] Check the branch and test the changes\n".repeat(140 + 10 * i)
+        : "Review item **" + i + "**\n\n" + "Some longer text. ".repeat(i % 12),
+      createdAt: "2026-03-01T10:00:00Z", updatedAt: "2026-03-01T10:00:00Z",
+    }));
+    let tick = 0;
+    const timer = setInterval(() => {
+      if (!sockets.size) return;
+      tick++;
+      for (const socket of sockets) socket.send(Buffer.from("\r\x1b[2KOutput " + tick));
+      emitCodexEvents(Array.from({ length: 25 }, (_, i) => {
+        const id = "mixed-" + i;
+        return {
+          kind: "notification", method: "item/agentMessage/delta",
+          threadId: id, turnId: latestTurnId, receivedAt: new Date().toISOString(),
+          params: { threadId: id, turnId: latestTurnId, itemId: "progress", delta: " update" },
+        };
+      }));
+    }, 60);
+    try {
+      await page.route("**/api/notes", route => route.fulfill({ json: notes }));
+      await page.route("**/api/codex-app/thread?**", route => {
+        const data = threadPage(false);
+        data.thread.id = new URL(route.request().url()).searchParams.get("threadId")!;
+        return route.fulfill({ json: data });
+      });
+      await page.routeWebSocket("**/api/terminals/term-*/io", socket => {
+        const index = Number(socket.url().match(/term-(\d+)/)![1]);
+        connections.add(index);
+        sockets.add(socket);
+        socket.onClose(() => { sockets.delete(socket); });
+        socket.onMessage(() => {});
+        socket.send(Buffer.from("Completed step\r\n".repeat(500)));
+      });
+      await page.goto(origin + "/test/browser/session-view-lifecycle.html?mixed&recovery");
+      await page.waitForFunction(() => document.querySelectorAll(".sticky").length === 250);
+      const rows = page.locator("main > [data-wt-row]");
+      const ready = async (index: number) => {
+        const row = rows.nth(index);
+        await row.locator(".xterm").waitFor();
+        await row.locator(".messages .msg").first().waitFor();
+      };
+      await ready(0);
+      await waitForCondition(() => connections.size === 25, "Missing terminal subscriptions");
+      const scroll = (i: number) => rows.nth(i).evaluate(async el => {
+        const frame = () => new Promise<number>(resolve => requestAnimationFrame(resolve));
+        const start = scrollY, end = el.getBoundingClientRect().top + start;
+        const gaps: number[] = [];
+        let last = await frame();
+        for (let step = 1; step <= 64; step++) {
+          window.scrollTo(0, start + (end - start) * step / 64);
+          const next = await frame();
+          gaps.push(next - last);
+          last = next;
+        }
+        return gaps;
+      });
+      const down = await scroll(22);
+      await ready(22);
+      const up = await scroll(0);
+      await ready(0);
+      const gaps = [...down, ...up].sort((a, b) => a - b);
+      const opened = await rows.evaluateAll(rows =>
+        rows.flatMap((row, i) => row.querySelector(".xterm") ? [i] : []),
+      );
+      console.info("Mixed scroll", { opened, p95: gaps[Math.floor(gaps.length * 0.95)], max: gaps.at(-1) });
+      assert(tick > 0);
+      assert.equal(await rows.count(), 25);
+      assert.equal(await page.locator(".session-col").count(), 50);
+      // Include the 300px overscan adjacent to the start and the stop.
+      assert.deepEqual(opened.filter(i => i > 1 && Math.abs(i - 22) > 1), []);
+      assert.equal(await rows.first().evaluate(el => Math.round(el.getBoundingClientRect().top)), 0);
+      await waitForCondition(() => sockets.size === 25, "Lost a terminal while scrolling");
+    } finally {
+      clearInterval(timer);
+      await page.close();
+    }
+  }, 120_000);
 
   test("an offscreen shell receives program status before mounting a renderer", async () => {
     const page = await browser.newPage();
@@ -6239,6 +6369,15 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
           ".messages .work-foldout-live > .work-foldout-body",
         );
         await visibleWork.waitFor({ timeout: 3000 });
+        // A visible foldout can still be aligning to its last action.
+        // Start the reader gesture only once the overflow is scrollable.
+        await waitForCondition(
+          () => visibleWork.evaluate((body) =>
+            body.scrollHeight - body.clientHeight > 240 &&
+            body.scrollHeight - body.clientHeight - body.scrollTop < 2,
+          ),
+          "Live work never reached its initial tail",
+        );
         await visibleWork.hover();
         await currentPage.mouse.wheel(0, -240);
         await waitForCondition(

@@ -1,3 +1,4 @@
+import { canRevealDashboardRow } from "../src/scroll-activity";
 /**
  * Off-screen session columns must DE-PROMOTE their always-on animations.
  *
@@ -47,6 +48,12 @@ describe("shouldPauseColumn", () => {
 
 describe("rectNearViewport", () => {
   const viewport = { width: 1_000, height: 800 };
+
+  test("a row hidden by Zen cannot trigger polling at the origin", () => {
+    expect(rectNearViewport({ top: 0, bottom: 0, left: 0, right: 0 }, viewport)).toBe(false);
+    // A real column on the same edge must wake up immediately on exit.
+    expect(rectNearViewport({ top: 0, bottom: 1, left: 0, right: 200 }, viewport)).toBe(true);
+  });
 
   test("uses the same generous margin as the column observer", () => {
     expect(
@@ -128,5 +135,27 @@ describe("offscreen class helpers", () => {
 
     syncOffscreenClass(t.node, "col-offscreen", false);
     expect(t.classes.has("col-offscreen")).toBe(true);
+  });
+});
+
+describe("fast dashboard scrolling", () => {
+  test("defers a fling and releases on slowdown or after a jump lands", () => {
+    expect(canRevealDashboardRow(12, 16)).toBe(true);
+    expect(canRevealDashboardRow(108, 16)).toBe(false);
+    expect(canRevealDashboardRow(100, 16)).toBe(false);
+    expect(canRevealDashboardRow(4, 16)).toBe(true);
+    expect(canRevealDashboardRow(-124, 16)).toBe(false);
+    expect(canRevealDashboardRow(0, 100)).toBe(true);
+    // A programmatic jump has already landed when the observer fires.
+    expect(canRevealDashboardRow(0, 1)).toBe(true);
+  });
+
+  test("late frames cannot open passing terminals or starve a slow reader", () => {
+    // At 240ms per frame even a whole row can fly by at an apparent
+    // speed below the threshold. Compare the distance to the viewport lead.
+    expect(canRevealDashboardRow(440, 240)).toBe(false);
+    expect(canRevealDashboardRow(-320, 260)).toBe(false);
+    expect(canRevealDashboardRow(38, 180)).toBe(true);
+    expect(canRevealDashboardRow(0, 0)).toBe(true);
   });
 });

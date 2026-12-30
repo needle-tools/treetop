@@ -15,7 +15,7 @@
   } from "@xterm/xterm";
   import { FitAddon } from "@xterm/addon-fit";
   import { WebLinksAddon } from "@xterm/addon-web-links";
-  import { webglPool, type WebglHandle } from "./terminal-webgl";
+  import { rendererQueue, webglPool, type WebglHandle } from "./terminal-webgl";
   import "@xterm/xterm/css/xterm.css";
   import LoadingOverlay from "./LoadingOverlay.svelte";
   import { shrinkImageBlob } from "./image-shrink";
@@ -66,7 +66,6 @@
     terminalWsCloseRepresentsExit,
   } from "./errors";
   import { settingValue, getSetting, setSetting } from "./settings-registry";
-  import { msSinceScroll, SCROLL_QUIET_MS } from "./scroll-activity";
   import { record as recordTiming } from "./timings";
   import { shouldAutofocusOnWsOpen } from "./terminal-autofocus";
   import { createTerminalReconnect, codexWorkingDirectoryCommand, codexResumeCommand, rememberCodexStandalone, createSlowResumeWatch, retryCodexStandalone } from "./terminal-reconnect";
@@ -537,48 +536,13 @@
     webgl?.dispose();
     webgl = null;
   }
-  // Revealing/hiding a terminal column triggers EXPENSIVE layout work: a WebGL
-  // renderer switch (attach/detach re-measures + re-renders every row), and on
-  // reveal a refit whose size-check reads `offsetWidth` — a forced synchronous
-  // reflow — even when the size is unchanged and the fit no-ops. Doing this per
-  // column-crossing during a scroll is a reflow/renderRows storm, so we defer
-  // the layout reconcile until the page has been scroll-quiet for
-  // SCROLL_QUIET_MS. Output paint is deliberately not part of this gate: once a
-  // terminal is visible, buffered bytes must reach xterm immediately instead of
-  // waiting for the page to become "idle."
-  let revealReconcileTimer: ReturnType<typeof setTimeout> | null = null;
-  let revealReconcileTarget = false;
-  function scheduleRevealReconcile(visible: boolean) {
-    revealReconcileTarget = visible;
-    if (revealReconcileTimer) clearTimeout(revealReconcileTimer);
-    const reconcile = () => {
-      revealReconcileTimer = null;
-      if (!revealReconcileTarget) {
-        detachWebgl();
-        return;
-      }
-      attachWebgl();
-      if (xterm) {
-        // Size may have changed while we weren't laying out; coalesce the
-        // refit so a reveal that coincides with a resize doesn't double-fit.
-        resizeCoalescer?.trigger();
-      }
-    };
-    const tick = () => {
-      const wait = SCROLL_QUIET_MS - msSinceScroll();
-      if (wait > 0) {
-        // Still scrolling — re-check after the remaining quiet window.
-        revealReconcileTimer = setTimeout(tick, wait + 20);
-        return;
-      }
-      reconcile();
-    };
-    if (msSinceScroll() >= SCROLL_QUIET_MS) reconcile();
-    else
-      revealReconcileTimer = setTimeout(
-        tick,
-        SCROLL_QUIET_MS - msSinceScroll() + 20,
-      );
+  function reconcileRenderer(visible: boolean) {
+    if (!visible) {
+      detachWebgl();
+      return;
+    }
+    attachWebgl();
+    resizeCoalescer?.trigger();
   }
   const writeBuffer = new TerminalWriteBuffer();
   const terminalWrites = createTerminalWriteQueue({
@@ -1823,13 +1787,13 @@
     // may have changed while we weren't laying out.
     visibilityObs = new IntersectionObserver(
       (entries) => {
-        const visible = entries.some((e) => e.isIntersecting);
-        // The expensive reveal/hide work — the WebGL renderer switch and refit
-        // whose size-check forces a reflow — is deferred until scrolling settles
-        // (see scheduleRevealReconcile), so a scroll that drags columns across
-        // the viewport doesn't storm. Output paint and daemon visibility below
-        // stay immediate.
-        scheduleRevealReconcile(visible);
+        const latest = entries.at(-1);
+        if (!latest) return;
+        const visible = latest.isIntersecting;
+        // Only defer the expensive renderer switch and refit. Output must
+        // resume immediately, even during continuous scrolling.
+        if (visible || webgl) rendererQueue.set(reconcileRenderer, visible);
+        else rendererQueue.delete(reconcileRenderer);
         if (visible === isTerminalVisible) return;
         isTerminalVisible = visible;
         sendVisibilityState();
@@ -1962,7 +1926,7 @@
       sshPollTimer = null;
     }
     if (tuiSettleTimer) clearTimeout(tuiSettleTimer);
-    if (revealReconcileTimer) clearTimeout(revealReconcileTimer);
+    rendererQueue.delete(reconcileRenderer);
     terminalWrites.dispose();
     resizeObs?.disconnect();
     resizeCoalescer?.cancel();

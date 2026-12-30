@@ -15,14 +15,11 @@
  * cap reached, WebGL unavailable, context evicted by the browser —
  * falls back to the DOM renderer (which keeps `contain: layout paint`).
  *
- * The pool is pure (addon factory injected) so it's testable without
- * DOM/GL; the wiring tests below pin TerminalView's integration at the
- * source level, same approach as terminal-view-mount.test.ts.
+ * Use a controlled clock for renderer work. Browser tests exercise
+ * terminal output and subscriptions across real visibility changes.
  */
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import { createWebglPool } from "../src/terminal-webgl";
+import { createRendererQueue, createWebglPool } from "../src/terminal-webgl";
 
 interface FakeAddon {
   dispose(): void;
@@ -124,61 +121,58 @@ describe("createWebglPool", () => {
   });
 });
 
-describe("TerminalView wires the pool to visibility", () => {
-  const SOURCE = readFileSync(
-    join(import.meta.dir, "../src/TerminalView.svelte"),
-    "utf-8",
-  );
-
-  /** The IntersectionObserver follows visibility, but the renderer SWITCH is
-   *  deferred to a scroll-gated reconcile so a scroll that drags columns across
-   *  the viewport (a dock click scrolls the strip) doesn't thrash
-   *  attach→detach→attach, each a renderRows storm. Slice from the observer
-   *  construction to its observe() call. */
-  function observerBlock(): string {
-    const start = SOURCE.indexOf("visibilityObs = new IntersectionObserver");
-    expect(start, "visibility observer not found").toBeGreaterThan(-1);
-    const end = SOURCE.indexOf("visibilityObs.observe", start);
-    expect(end, "observe() call not found").toBeGreaterThan(start);
-    return SOURCE.slice(start, end);
+describe("terminal renderer reconciliation", () => {
+  function fixture() {
+    const frames: Array<() => void> = [];
+    let quiet = 0;
+    const queue = createRendererQueue(fn => frames.push(fn), () => quiet);
+    const changes: string[] = [];
+    return {
+      queue, frames, changes,
+      terminal: (id: string) => (visible: boolean) => changes.push(id + (visible ? "+" : "-")),
+      step(ms: number) {
+        quiet = ms;
+        expect(frames.length).toBe(1);
+        frames.shift()!();
+      },
+    };
   }
 
-  test("observer defers renderer/refit work to scheduleRevealReconcile", () => {
-    const block = observerBlock();
-    expect(block).toContain("scheduleRevealReconcile(visible)");
-    // The expensive layout work must NOT happen inline in the observer anymore
-    // — that's what stormed during scroll (renderer switch + offsetWidth reflow
-    // per column-crossing). Painting buffered terminal bytes is cheap enough to
-    // stay immediate, because visible output must not wait for scroll-idle.
-    expect(block).not.toContain("attachWebgl()");
-    expect(block).not.toContain("detachWebgl()");
-    expect(block).toContain("paintBufferedTerminalOutput()");
-    expect(block).not.toContain("resizeCoalescer?.trigger()");
+  test("a new scroll postpones refits and only the latest visibility survives", () => {
+    const { queue, frames, changes, terminal, step } = fixture();
+    const render = terminal("A");
+    queue.set(render, true);
+    queue.set(render, false);
+    step(100);
+    queue.set(render, true);
+    step(0);
+    expect(changes).toEqual([]);
+    step(500);
+    expect(changes).toEqual(["A+"]);
+    expect(frames).toHaveLength(0);
   });
 
-  test("the reconcile owns renderer/refit work, gated on scroll-quiescence", () => {
-    const start = SOURCE.indexOf("function scheduleRevealReconcile");
-    expect(start, "scheduleRevealReconcile not found").toBeGreaterThan(-1);
-    const next = SOURCE.indexOf("\n  const writeBuffer", start + 1);
-    const body = SOURCE.slice(start, next > start ? next : start + 1800);
-    // WebGL switch + refit live here; output paint stays immediate in the
-    // observer so command terminals do not look frozen until they exit.
-    expect(body).toContain("attachWebgl()");
-    expect(body).toContain("detachWebgl()");
-    expect(body).not.toContain("flushBufferedTerminalOutput()");
-    expect(body).toContain("resizeCoalescer?.trigger()");
-    // Deferral is keyed off the shared scroll signal, not a blind timer.
-    expect(body).toContain("msSinceScroll()");
-    expect(body).toContain("SCROLL_QUIET_MS");
+  test("release slots before attaching, with at most one renderer switch per frame", () => {
+    const { queue, frames, changes, terminal, step } = fixture();
+    queue.set(terminal("A"), true);
+    queue.set(terminal("B"), false);
+    queue.set(terminal("C"), true);
+    step(400);
+    expect(changes).toEqual(["B-"]);
+    step(400);
+    expect(changes).toEqual(["B-", "A+"]);
+    step(400);
+    expect(changes).toEqual(["B-", "A+", "C+"]);
+    expect(frames).toHaveLength(0);
   });
 
-  test("onDestroy releases the WebGL slot", () => {
-    const start = SOURCE.indexOf("onDestroy(");
-    expect(start, "onDestroy not found").toBeGreaterThan(-1);
-    const end = SOURCE.indexOf("function focusTerminal", start);
-    expect(end, "focusTerminal after onDestroy not found").toBeGreaterThan(
-      start,
-    );
-    expect(SOURCE.slice(start, end)).toContain("detachWebgl()");
+  test("disposal cancels pending attachment even during active scrolling", () => {
+    const { queue, frames, changes, terminal, step } = fixture();
+    const render = terminal("A");
+    queue.set(render, true);
+    queue.delete(render);
+    step(0);
+    expect(changes).toEqual([]);
+    expect(frames).toHaveLength(0);
   });
 });
