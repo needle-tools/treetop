@@ -6298,33 +6298,37 @@ describe("SessionView browser lifecycle", { concurrency: false }, () => {
       try {
         currentPage = await openHarness();
         const messages = currentPage.locator(".messages");
-        for (let attempt = 0; attempt < 2; attempt += 1) {
-          await messages.evaluate((element) => {
-            element.dispatchEvent(
-              new WheelEvent("wheel", { bubbles: true, deltaY: -700 }),
+        const requestsBeforeScroll = historyRequestCount;
+        // A page is measured in turns. The render window grows in messages,
+        // including completion markers, so one page can take several reveals.
+        const scrollBackTo = async (text: string) => {
+          const row = messages.getByText(text, { exact: true });
+          for (let step = 0; step < 5 && !(await row.count()); step++) {
+            const previousHeight = await messages.evaluate(element => {
+              const height = element.scrollHeight;
+              element.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -700 }));
+              element.scrollTop = 0;
+              element.dispatchEvent(new Event("scroll", { bubbles: true }));
+              return height;
+            });
+            await waitForCondition(async () =>
+              (await row.count()) > 0 ||
+              (await messages.evaluate(element => element.scrollHeight)) > previousHeight,
+              `Scrolling back stopped making progress before ${text}`,
             );
-            element.scrollTop = 0;
-            element.dispatchEvent(new Event("scroll", { bubbles: true }));
-          });
-          await currentPage.waitForTimeout(150);
-        }
-
-        await currentPage
-          .getByText("Older paged request that must remain in scrollback")
-          .waitFor();
+          }
+          await row.waitFor({ timeout: 3000 });
+          await row.scrollIntoViewIfNeeded();
+          assert(await row.evaluate(element => {
+            const viewport = element.closest(".messages")!.getBoundingClientRect();
+            const rect = element.getBoundingClientRect();
+            return rect.bottom > viewport.top && rect.top < viewport.bottom;
+          }), `Could not scroll to ${text}`);
+        };
+        await scrollBackTo("Older paged request that must remain in scrollback");
         assert.equal(await messages.getByText("Loading earlier messages").count(), 0);
-        await messages.evaluate((element) => {
-          element.dispatchEvent(
-            new WheelEvent("wheel", { bubbles: true, deltaY: -700 }),
-          );
-          element.scrollTop = 0;
-          element.dispatchEvent(new Event("scroll", { bubbles: true }));
-        });
-        await currentPage
-          .getByText(
-            "Oldest loaded request must remain reachable without a cursor",
-          )
-          .waitFor();
+        await scrollBackTo("Oldest loaded request must remain reachable without a cursor");
+        assert.equal(historyRequestCount, requestsBeforeScroll + 1, "The exhausted cursor must not be fetched again");
       } finally {
         olderHistoryAvailable = false;
         historicalWorkGroupCount = 0;
