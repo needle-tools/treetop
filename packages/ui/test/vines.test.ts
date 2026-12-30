@@ -316,3 +316,12 @@ describe("mutationsAddOrRemoveVinesColumns", () => {
     ).toBe(false);
   });
 });
+
+test("the overlay's own SVG does not start a column transition on row reveal", () => {
+  const target = { matches: (selector: string) => selector === ".sessions-strip" };
+  const svg = { matches: (selector: string) => selector === ".vines-svg" };
+  const change = { type: "childList", target, addedNodes: [svg], removedNodes: [] } as const;
+  expect(mutationsAddOrRemoveVinesColumns([change])).toBe(false);
+  expect(mutationsAffectVinesLayout([change])).toBe(false);
+  expect(mutationsAddOrRemoveVinesColumns([{ ...change, removedNodes: [{}] }])).toBe(true);
+});

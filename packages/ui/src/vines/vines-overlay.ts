@@ -79,10 +79,13 @@ interface StripSnapshot {
   perStrip: { strip: HTMLElement; panels: Panel[] }[];
 }
 
-type MutationLike = Pick<
-  MutationRecord,
-  "target" | "addedNodes" | "removedNodes" | "type" | "attributeName"
->;
+interface MutationLike {
+  target: unknown;
+  addedNodes: ArrayLike<unknown>;
+  removedNodes: ArrayLike<unknown>;
+  type?: MutationRecord["type"];
+  attributeName?: string | null;
+}
 
 function nodeMatches(node: unknown, selector: string): boolean {
   const maybeElement = node as Element | null | undefined;
@@ -105,9 +108,24 @@ function nodeListContainsStrip(nodes: ArrayLike<unknown>): boolean {
   return false;
 }
 
+// Mounting our own absolutely positioned SVG does not move columns.
+// A mixed batch can still contain a real insertion or removal.
+function stripChildrenChanged(record: MutationLike): boolean {
+  if (record.type !== "childList") return true;
+  for (const nodes of [record.addedNodes, record.removedNodes]) {
+    for (let i = 0; i < nodes.length; i++) {
+      if (!nodeMatches(nodes[i], ".vines-svg")) return true;
+    }
+  }
+  return false;
+}
+
 export function mutationsAffectVinesLayout(records: MutationLike[]): boolean {
   for (const record of records) {
-    if (nodeMatches(record.target, STRIP_SELECTOR)) return true;
+    if (nodeMatches(record.target, STRIP_SELECTOR)) {
+      if (stripChildrenChanged(record)) return true;
+      continue;
+    }
     if (
       record.type === "attributes" &&
       record.attributeName === "class" &&
@@ -131,7 +149,10 @@ export function mutationsAddOrRemoveVinesColumns(
 ): boolean {
   for (const record of records) {
     if (record.type !== undefined && record.type !== "childList") continue;
-    if (nodeMatches(record.target, STRIP_SELECTOR)) return true;
+    if (nodeMatches(record.target, STRIP_SELECTOR)) {
+      if (stripChildrenChanged(record)) return true;
+      continue;
+    }
     if (nodeListContainsStrip(record.addedNodes)) return true;
     if (nodeListContainsStrip(record.removedNodes)) return true;
   }
@@ -282,7 +303,8 @@ export function createVinesOverlay(): { destroy: () => void } {
       const sources = sourcesForStrip(strip);
       sourceCache.set(strip, sources);
       for (const source of sources) presentSources.push(source);
-      if (!stripNearViewport(strip)) {
+      // Single columns accrue age too, but cannot form a pair.
+      if (sources.length < 2 || !stripNearViewport(strip)) {
         panelCache.delete(strip);
         continue;
       }
@@ -498,7 +520,8 @@ export function createVinesOverlay(): { destroy: () => void } {
     attributeFilter: ["class"],
   });
   window.addEventListener("resize", queueSync, { passive: true });
-  window.addEventListener("scroll", queueSync, { passive: true });
+  // Scrolling translates the strip and its SVG together. The observer
+  // above picks up row-offscreen changes when a strip enters or leaves.
   // Persist on every exit path so startup restores the exact last size
   // (vines snap to their saved size immediately — no grow-in animation).
   const onHide = () => save(store);
@@ -523,7 +546,6 @@ export function createVinesOverlay(): { destroy: () => void } {
       ro.disconnect();
       mo.disconnect();
       window.removeEventListener("resize", queueSync as EventListener);
-      window.removeEventListener("scroll", queueSync as EventListener);
       window.removeEventListener("pagehide", onHide);
       window.removeEventListener("beforeunload", onHide);
       document.removeEventListener("visibilitychange", onVisibility);
