@@ -3650,6 +3650,8 @@
               codexHasDeferredVisualEvents = true;
             }
           } else {
+            // Commit any remaining partial output before closing this turn.
+            if (event.method === "turn/completed") catchUpDeferredCodexVisualEvents();
             applyCodexEvent(event, true);
           }
           return;
@@ -4132,10 +4134,10 @@
     }
     if (event.method === "turn/completed") {
       flushCodexDeltaPatches();
+      if (skipLifecycle) return;
       if (codexEventRequiresHistoryReconciliation(event)) {
         invalidateCodexAppHistoryForReconciliation();
       }
-      if (skipLifecycle) return;
       codexActiveTurnId = null;
       sending = false;
       sessionStatsRefreshSeq += 1;

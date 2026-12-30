@@ -1009,7 +1009,8 @@ export type CodexOffscreenProjectionAction =
 /** Preserve canonical, bounded state while an app-server pane is offscreen.
  * Streaming deltas can wait for the shared replay buffer, but completed item
  * snapshots and usage checkpoints cannot: a busy turn can overflow that
- * buffer before the pane returns. */
+ * buffer before the pane returns. Project the completion marker before
+ * any snapshots from the next turn, even if the pane is still hidden. */
 export function codexOffscreenProjectionAction(
   event: Pick<CodexAppEvent, "kind" | "method"> & {
     params?: Record<string, unknown>;
@@ -1017,6 +1018,7 @@ export function codexOffscreenProjectionAction(
 ): CodexOffscreenProjectionAction {
   if (event.kind === "request") return "project";
   if (
+    event.method === "turn/completed" ||
     event.method === "item/completed" ||
     event.method === "item/started" ||
     event.method === "thread/tokenUsage/updated" ||

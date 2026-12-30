@@ -1198,6 +1198,14 @@ await tab.cua.scroll({scrollY: -120, scrollX: 0});`,
   });
 
   test("retains canonical item snapshots and usage while a pane is offscreen", () => {
+    // The following turn's snapshots are projected immediately. A deferred
+    // completion would appear after them when the pane becomes visible.
+    expect(
+      codexOffscreenProjectionAction({
+        kind: "notification",
+        method: "turn/completed",
+      }),
+    ).toBe("project");
     expect(
       codexOffscreenProjectionAction({
         kind: "notification",
