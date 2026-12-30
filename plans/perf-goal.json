@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-06-26",
+  "updatedAt": "2026-12-30",
   "artifactPurpose": "Append-only evidence log for broad Treetop performance goal runs.",
   "runRequirements": {
     "sameRunBeforeAfter": true,
@@ -81,5 +81,2314 @@
     "idle-visible",
     "typing-visible"
   ],
-  "runs": []
+  "runs": [
+    {
+      "date": "2026-12-30",
+      "baseRevision": "425a979e",
+      "candidate": "initial note, scan and vines changes through 426ccdea",
+      "scenarios": ["notes-heavy-scroll", "idle-visible", "dock-same-item-repeat", "dock-random-navigation", "cold-start"],
+      "files": [
+        "electrobun.config.ts",
+        "packages/daemon/src/agent-usage.ts",
+        "packages/daemon/src/agents.ts",
+        "packages/daemon/src/notes.ts",
+        "packages/daemon/src/server.ts",
+        "packages/ui/src/StickyNote.svelte",
+        "packages/ui/src/StickyNotesLayer.svelte",
+        "packages/ui/src/display-helpers.ts",
+        "packages/ui/src/notes-counts.ts",
+        "packages/ui/src/sticky-notes-dom.ts",
+        "packages/ui/src/vines/vines-overlay.ts"
+      ],
+      "hypothesis": "Avoid repeated Markdown parsing, command serialization, geometry updates and per-note window listeners. Bound concurrent note reads and stream large session logs.",
+      "environment": "macOS arm64, Electrobun 1.18.4-beta.3, Bun 1.4.4, native BrowserWindow, 1280x800 at 2x, Vite development UI. Same isolated workspace replay with 48 rows, 224 mounted notes and 13 columns. Synthetic short session bodies, no live terminals. Preference writes and background reconnect blocked.",
+      "dashboard": {
+        "method": "Two trials per engine and revision. Times in ms [p50, p95, max]. Idle for 2.2s, then two 3.6s cosine scrolls from 0 to 18000 px and back. Late counts are rAF gaps over 25 ms per phase. Six dock clicks, minimum 120 ms and four stable frames per click. Request counts cover the full trial including startup. Long task counts are for the first scroll, unavailable in WebKit.",
+        "webKit": {
+          "before": [
+            {"idle": [17, 18, 31], "scroll": [17, 46, 185], "repeat": [17, 25, 252], "late": [2, 39, 8], "dock": [135, 367, 367], "requests": 198, "peakInFlight": 21, "pendingAtEnd": 1, "scrollLongTasks": null},
+            {"idle": [17, 19, 19], "scroll": [17, 48, 192], "repeat": [17, 26, 191], "late": [0, 43, 11], "dock": [133, 347, 347], "requests": 190, "peakInFlight": 21, "pendingAtEnd": 0, "scrollLongTasks": null}
+          ],
+          "after": [
+            {"idle": [17, 18, 18], "scroll": [17, 49, 313], "repeat": [17, 30, 203], "late": [0, 42, 12], "dock": [134, 483, 483], "requests": 195, "peakInFlight": 21, "pendingAtEnd": 0, "scrollLongTasks": null},
+            {"idle": [17, 18, 21], "scroll": [17, 48, 209], "repeat": [17, 27, 216], "late": [0, 38, 12], "dock": [134, 333, 333], "requests": 190, "peakInFlight": 21, "pendingAtEnd": 0, "scrollLongTasks": null}
+          ]
+        },
+        "chromium147": {
+          "before": [
+            {"idle": [8.3, 9.3, 11.3], "scroll": [19, 34.8, 42.4], "repeat": [18.9, 28.6, 38.8], "late": [0, 54, 16], "dock": [211.6, 298.8, 298.8], "requests": 164, "peakInFlight": 22, "pendingAtEnd": 0, "scrollLongTasks": 0},
+            {"idle": [8.3, 8.8, 9.4], "scroll": [24.2, 42.8, 49.5], "repeat": [21.5, 33.6, 42.9], "late": [0, 77, 37], "dock": [282.2, 368, 368], "requests": 162, "peakInFlight": 22, "pendingAtEnd": 0, "scrollLongTasks": 0}
+          ],
+          "after": [
+            {"idle": [8.3, 9.1, 9.3], "scroll": [21.2, 37.2, 50.3], "repeat": [19.1, 27.1, 33.9], "late": [0, 58, 21], "dock": [282.8, 304.4, 304.4], "requests": 162, "peakInFlight": 22, "pendingAtEnd": 0, "scrollLongTasks": 0},
+            {"idle": [8.3, 9.2, 15.5], "scroll": [24.4, 44.6, 127.1], "repeat": [20.9, 34.7, 42.8], "late": [0, 75, 44], "dock": [274.4, 444.3, 444.3], "requests": 166, "peakInFlight": 22, "pendingAtEnd": 0, "scrollLongTasks": 1}
+          ]
+        },
+        "guardrails": "No note shifted over 2 px vertically after the repeat. Repeated dock targets settled at the same scroll position. No window errors or fetch rejections.",
+        "verdict": "Inconclusive for whole-page scrolling and navigation. Chromium shows shorter worst frame gaps on this workload. No consistent within-engine improvement."
+      },
+      "standaloneNotes": {
+        "method": "225 notes. Five warmups then 30 synchronous Svelte updates per case. Times in ms [p50, p95, max]. Rename one repo per frame or replace running command IDs.",
+        "webKit": {
+          "repoBefore": [23, 26, 27],
+          "repoAfter": [4, 4, 4],
+          "runningBefore": [8, 9, 10],
+          "runningAfter": [0, 1, 1]
+        },
+        "chromium147": {
+          "repoBefore": [42.1, 47, 48],
+          "repoAfter": [4.6, 5.7, 7.3],
+          "runningBefore": [11.2, 18.8, 22.3],
+          "runningAfter": [0.1, 0.2, 0.2]
+        },
+        "verdict": "Pass on both engines. Across 35 repo updates DOMPurify element visits fell from 40005 to 0. Idle per-note scroll listeners fell from 225 to 0."
+      },
+      "notesStore": {
+        "method": "Same workspace copy, alternating versions after warmup. 60 paired single lists and 30 paired groups of four simultaneous lists. Times in ms [p50, p95, max].",
+        "singleBefore": [28.54, 88.18, 213.03],
+        "singleAfter": [6.53, 21.57, 37.22],
+        "fourBefore": [40.49, 60.82, 63.54],
+        "fourAfter": [9.47, 14.07, 34.11],
+        "verdict": "Pass. Identical results and lower median and p95."
+      },
+      "usageScans": {
+        "method": "Synthetic 29.90 MiB JSONL. Medians of five fresh Bun 1.3.14 processes per version and path. Each array lists daily, token and background scans. Background includes a scheduled 50 ms delay.",
+        "peakRssMiBBefore": [137.97, 130.31, 143.36],
+        "peakRssMiBAfter": [75.33, 74.5, 77.05],
+        "maxHeartbeatGapMsBefore": [13.05, 9.98, 20.82],
+        "maxHeartbeatGapMsAfter": [2.91, 2.8, 3.71],
+        "elapsedMsBefore": [28.46, 23.14, 87.5],
+        "elapsedMsAfter": [46.62, 36.73, 101.02],
+        "verdict": "Pass for memory and responsiveness with higher total elapsed time. This isolates scan work and does not measure total daemon startup.",
+        "largeFile": {
+          "method": "Two isolated daily scans per version of the same roughly 500 MiB log in fresh processes. Identical results in all four scans.",
+          "beforePeakRssMiB": [1684, 1720],
+          "afterPeakRssMiB": [172, 150],
+          "beforeElapsedMs": [1481, 1347],
+          "afterElapsedMs": [2134, 3969],
+          "beforeMaxHeartbeatGapMs": [245, 226],
+          "afterMaxHeartbeatGapMs": [77, 141]
+        }
+      },
+      "chromiumTrace": {
+        "method": "Separate CDP samples through the first scroll, covering 7.95 s before and 9.77 s after. Tracing itself inflated frame gaps. Durations overlap and the windows differ, so use these as diagnostics only.",
+        "metrics": [
+          "runTaskMs",
+          "maxTaskMs",
+          "functionCallMs",
+          "updateLayoutTreeMs",
+          "layoutMs",
+          "prePaintMs",
+          "paintMs",
+          "paintImageMs",
+          "layerizeMs",
+          "updateLayerMs",
+          "peakLayers"
+        ],
+        "before": [2750, 124, 492, 275, 57, 214, 367, 6, 803, 5, 172],
+        "after": [3653, 86, 495, 335, 106, 298, 543, 9, 1106, 8, 175],
+        "finding": "Compositing layer work and paint remain expensive. Sampled stacks containing the vines layout snapshot fell from 49 of 15007 to 4 of 10482. Raw profiles omitted because they can contain workspace data."
+      }
+    },
+    {
+      "date": "2026-12-30",
+      "baseRevision": "425a979e",
+      "candidate": "Visual and terminal trials through 500f2664, later follow, visibility and note layout trials through b1e3e112",
+      "scenarios": [
+        "terminal-replay",
+        "visual-session-replay",
+        "notes-heavy-scroll",
+        "dock-random-navigation",
+        "typing-visible"
+      ],
+      "environment": "macOS arm64, Electrobun 1.18.4-beta.3, native WebKit and CEF 147, Vite development components in an isolated harness. Times in ms, triples are p50, p95 and maximum. Frame intervals come from requestAnimationFrame, not display presentation timestamps.",
+      "method": "Both 50-column trials use the same local inputs on each revision. Two recorded Codex app-server histories and notification streams are reused across distinct thread IDs. Claude uses 25 different file tails with 1700 appended records and the daemon batch parser. Only visible lanes request content. The first runs lacked the dashboard idle tracker so late Claude polls can be suppressed after ten seconds. These are component measurements, not end-to-end throughput or 50 independent model processes.",
+      "visual": {
+        "method": "25 Codex live lanes, 25 Claude transcript lanes, 100 notes, 31690 notifications, ten worktree jumps, note edit and return. Jump is time to second animation frame. Visits count populated visual targets.",
+        "before": {
+          "webKit": {
+            "frames": [23, 943, 2710],
+            "samples": 119,
+            "errors": 0,
+            "jump": [624, 2728, 2728],
+            "opened": 417,
+            "edit": 148,
+            "visits": 10,
+            "completed": true,
+            "reads": 9
+          },
+          "chromium": {
+            "frames": [13.7, 718.2, 1131.7],
+            "samples": 178,
+            "errors": 0,
+            "jump": [943.9, 1530.8, 1530.8],
+            "opened": 88,
+            "edit": 158,
+            "visits": 9,
+            "completed": true,
+            "reads": 9
+          }
+        },
+        "after": {
+          "webKit": {
+            "frames": [18, 54, 384],
+            "samples": 626,
+            "errors": 0,
+            "jump": [246, 384, 384],
+            "opened": 70,
+            "edit": 55,
+            "visits": 10,
+            "completed": true,
+            "reads": 23
+          },
+          "chromium": {
+            "frames": [12.4, 63.4, 218.1],
+            "samples": 724,
+            "errors": 0,
+            "jump": [67.5, 215.2, 215.2],
+            "opened": 24,
+            "edit": 42,
+            "visits": 10,
+            "completed": true,
+            "reads": 21
+          }
+        }
+      },
+      "terminals": {
+        "method": "25 visual and 25 real xterm renderers with both agent types in each group, 100 notes, 16660 Codex notifications, loopback terminal sockets, 500-line ANSI histories, 320 simulated updates per terminal, scrollback and forced reconnect. Ready counts interactive terminals across ten visits. Only ready terminals received echo probes. Comparing echo percentiles alone would favor trials that missed visits.",
+        "before": {
+          "webKit": {
+            "frames": [17, 454, 4768],
+            "samples": 197,
+            "errors": 0,
+            "jump": [787, 4858, 4858],
+            "opened": 146,
+            "edit": 100,
+            "visits": 8,
+            "completed": true,
+            "reads": 11,
+            "reveal": [678, 850, 850],
+            "ready": 5,
+            "echo": [16, 52, 52],
+            "painted": 16,
+            "attempts": 16,
+            "scrollback": 5,
+            "reconnect": 1035,
+            "recovered": true
+          },
+          "chromium": {
+            "frames": [12.9, 363.8, 1111.4],
+            "samples": 316,
+            "errors": 0,
+            "jump": [81.7, 1042.8, 1042.8],
+            "opened": 68,
+            "edit": 69,
+            "visits": 7,
+            "completed": true,
+            "reads": 11,
+            "reveal": [445.2, 698.8, 698.8],
+            "ready": 5,
+            "echo": [32.1, 670.3, 670.3],
+            "painted": 16,
+            "attempts": 16,
+            "scrollback": 5,
+            "reconnect": 1125,
+            "recovered": true
+          }
+        },
+        "after": {
+          "webKit": {
+            "frames": [18, 89, 446],
+            "samples": 558,
+            "errors": 0,
+            "jump": [286, 517, 517],
+            "opened": 113,
+            "edit": 51,
+            "visits": 8,
+            "completed": true,
+            "reads": 23,
+            "reveal": [534, 857, 857],
+            "ready": 10,
+            "echo": [39, 126, 298],
+            "painted": 31,
+            "attempts": 31,
+            "scrollback": 10,
+            "reconnect": 1027,
+            "recovered": true
+          },
+          "chromium": {
+            "frames": [19, 73.5, 245.6],
+            "samples": 586,
+            "errors": 0,
+            "jump": [43.2, 167.8, 167.8],
+            "opened": 58,
+            "edit": 50,
+            "visits": 7,
+            "completed": true,
+            "reads": 15,
+            "reveal": [447, 602.1, 602.1],
+            "ready": 10,
+            "echo": [87.7, 266.1, 323.4],
+            "painted": 31,
+            "attempts": 31,
+            "scrollback": 10,
+            "reconnect": 1087,
+            "recovered": true
+          }
+        }
+      },
+      "zen": {
+        "method": "64 s mixed run with 30 jumps, six Zen cycles, 1280 terminal updates per lane. Entry, switch and exit measure two animation frames. Alignment is a separate position check after exit. Initial scrollback check only recognized lines from the seed backlog.",
+        "beforeLayoutFix": {
+          "webKit": {
+            "frames": [17, 66, 518],
+            "samples": 2402,
+            "errors": 0,
+            "jump": [157, 379, 520],
+            "opened": 100,
+            "edit": 48,
+            "visits": 24,
+            "completed": true,
+            "reads": 34,
+            "reveal": [237, 669, 747],
+            "ready": 29,
+            "echo": [29, 137, 184],
+            "painted": 94,
+            "attempts": 94,
+            "scrollback": 26,
+            "reconnect": 1042,
+            "recovered": true,
+            "enter": [58, 82, 82],
+            "switch": [52, 127, 127],
+            "exit": [233, 290, 290],
+            "aligned": 0,
+            "zenEcho": 6,
+            "stable": 6
+          },
+          "chromium": {
+            "frames": [14.2, 43.8, 366.4],
+            "samples": 3357,
+            "errors": 0,
+            "jump": [24.8, 163.5, 258.4],
+            "opened": 26,
+            "edit": 16,
+            "visits": 24,
+            "completed": true,
+            "reads": 27,
+            "reveal": [201.6, 496.9, 520.7],
+            "ready": 29,
+            "echo": [37.7, 107.6, 203.1],
+            "painted": 94,
+            "attempts": 94,
+            "scrollback": 26,
+            "reconnect": 1073,
+            "recovered": true,
+            "enter": [34.3, 377.9, 377.9],
+            "switch": [41.5, 124.2, 124.2],
+            "exit": [97.5, 200.1, 200.1],
+            "aligned": 0,
+            "zenEcho": 6,
+            "stable": 5
+          }
+        },
+        "afterLayoutFix": {
+          "webKit": {
+            "frames": [33, 248, 904],
+            "samples": 1033,
+            "errors": 1,
+            "jump": [272, 614, 954],
+            "opened": 122,
+            "edit": 95,
+            "visits": 30,
+            "completed": true,
+            "reads": 211,
+            "reveal": [469, 948, 984],
+            "ready": 27,
+            "echo": [74, 287, 516],
+            "painted": 84,
+            "attempts": 86,
+            "scrollback": 27,
+            "reconnect": 1072,
+            "recovered": true,
+            "enter": [186, 344, 344],
+            "switch": [117, 293, 293],
+            "exit": [229, 473, 473],
+            "aligned": 6,
+            "zenEcho": 6,
+            "stable": 5
+          },
+          "chromium": {
+            "frames": [18.2, 73.2, 427.6],
+            "samples": 2336,
+            "errors": 0,
+            "jump": [40.7, 186.6, 187],
+            "opened": 35,
+            "edit": 24,
+            "visits": 29,
+            "completed": true,
+            "reads": 203,
+            "reveal": [388.9, 616.4, 896.4],
+            "ready": 29,
+            "echo": [98.8, 383.4, 458.4],
+            "painted": 94,
+            "attempts": 94,
+            "scrollback": 29,
+            "reconnect": 1143,
+            "recovered": true,
+            "enter": [73.4, 124.5, 124.5],
+            "switch": [46.7, 106.3, 106.3],
+            "exit": [129, 151.5, 151.5],
+            "aligned": 6,
+            "zenEcho": 6,
+            "stable": 6
+          }
+        },
+        "caveats": "After the layout change, the dashboard activity tracker was present, and scrollback validation accepted both new and preloaded output. High unrelated machine load. Do not compare timing directly. One WebKit ResizeObserver warning. All six exits restored the target row on each engine. Terminal readiness and echo latency still vary."
+      },
+      "follow": {
+        "method": "Two recorded live turns through the app-server adapter, with 1630 and 875 notifications respectively. Check all non-async responses, nested work distance from the bottom before completion and final transcript distance afterwards (px). Timing affected by unrelated machine load. No input during these samples. Browser suite separately drives wheel, keyboard and resume.",
+        "first": {
+          "webKit": {
+            "frames": [27, 363, 520],
+            "samples": 120,
+            "errors": 0,
+            "delivered": 1630,
+            "updates": 100,
+            "elapsed": 8172,
+            "matched": 9,
+            "expected": 9,
+            "liveBodyGap": 0,
+            "finalGap": 0
+          },
+          "chromium": {
+            "frames": [17.4, 40.6, 585.4],
+            "samples": 392,
+            "errors": 0,
+            "delivered": 1630,
+            "updates": 267,
+            "elapsed": 8212,
+            "matched": 9,
+            "expected": 9,
+            "liveBodyGap": 0,
+            "finalGap": 0
+          }
+        },
+        "second": {
+          "webKit": {
+            "frames": [21, 253, 339],
+            "samples": 72,
+            "errors": 0,
+            "delivered": 875,
+            "updates": 59,
+            "elapsed": 4367,
+            "matched": 6,
+            "expected": 6,
+            "liveBodyGap": 0,
+            "finalGap": 0
+          },
+          "chromium": {
+            "frames": [9.7, 23.9, 50.4],
+            "samples": 352,
+            "errors": 0,
+            "delivered": 875,
+            "updates": 186,
+            "elapsed": 4367,
+            "matched": 6,
+            "expected": 6,
+            "liveBodyGap": 0.5,
+            "finalGap": 0
+          }
+        }
+      },
+      "richNotes": {
+        "method": "25 mixed pairs of visual and terminal lanes. An isolated snapshot of 225 notes including images, text attachments, links and stickers was remapped to synthetic rows. Added 25 checklist notes with 6500 total task controls. The browser loaded local images on demand at original resolution. Real component layout, document and nested scroll offsets driven by animation frames, synthetic dock hover and leave. Page activity tracker installed. This is a stress test under substantial concurrent system load. Results are illustrative, not paired timing guarantees.",
+        "metrics": "Times in ms. Labels and hides measure dock transition samples. Panels include intentional hover delay. Motions are [frames with motion, pixels travelled, p50, p95, max, milliseconds to a populated visible row after stop]. First two rows are nested transcript movement. Subsequent pairs are down and up across the document. A negative wait denotes a missing target. Last indicates completion marker on return.",
+        "control": {
+          "webKit": {
+            "frames": [781, 2167, 3238],
+            "labels": [2136, 1085, 1809, 3355, 4369],
+            "hides": [1310, 803, 1312, 716, 1085],
+            "panels": [2137, 1086, 1810, 3356, 4369],
+            "motions": [
+              [2, 839, 434, 643, 643, 0],
+              [2, 854, 271, 1838, 1838, 0],
+              [5, 29380, 992, 1880, 1880, 1028],
+              [6, 29380, 769, 2167, 2167, 2148],
+              [2, 6696, 1286, 1377, 1377, 1228],
+              [2, 6696, 1483, 1622, 1622, 1521]
+            ],
+            "notes": 250,
+            "errors": 0,
+            "last": true,
+            "loadedImages": 12,
+            "cappedBodies": 0,
+            "terminalConnections": 25,
+            "claudeReads": 44
+          },
+          "chromium": {
+            "frames": [58.9, 200.4, 1300.4],
+            "labels": [61.4, 47.5, 276.5, 196.7, 160.6],
+            "hides": [169.1, 206.8, 244.7, 234.4, 532],
+            "panels": [548, 560.1, 603.9, 556.2, 599.2],
+            "motions": [
+              [16, 812, 47, 77.8, 77.8, 0],
+              [7, 832, 78.9, 238, 238, 0],
+              [26, 29380, 152.1, 319, 1300.4, 171],
+              [37, 29380, 107.5, 219.4, 561, 1],
+              [16, 6696, 131, 193.9, 193.9, 1],
+              [23, 6696, 57.3, 176.6, 340.2, 1]
+            ],
+            "notes": 250,
+            "errors": 0,
+            "last": true,
+            "loadedImages": 26,
+            "cappedBodies": 0,
+            "terminalConnections": 25,
+            "claudeReads": 28
+          }
+        },
+        "candidate": {
+          "chromium": {
+            "frames": [25.5, 98.1, 2508.6],
+            "labels": [21.4, 26.5, 261.3, 138.1, 110.3],
+            "hides": [120.5, 144.8, 187.6, 261.3, 388.8],
+            "panels": [521.8, 524.4, 554.2, 514.7, 601],
+            "motions": [
+              [45, 812, 13.2, 32.9, 33.7, 0],
+              [32, 1608, 15.4, 53.2, 54.4, 0],
+              [93, 29380, 17.8, 94, 2508.6, 140],
+              [81, 29380, 35.1, 195.8, 241.6, 1],
+              [45, 6696, 34.7, 85.4, 98.1, 86],
+              [56, 6696, 32, 63.1, 119.4, 1]
+            ],
+            "notes": 250,
+            "errors": 0,
+            "last": true,
+            "loadedImages": 26,
+            "cappedBodies": 31,
+            "terminalConnections": 25,
+            "claudeReads": 28
+          }
+        },
+        "repeat": {
+          "webKit": {
+            "frames": [40, 524, 950],
+            "labels": [906, 331, 281, 656, 1294],
+            "hides": [179, 220, 175, 198, 563],
+            "panels": [907, 509, 619, 657, 1295],
+            "motions": [
+              [14, 830, 55, 91, 91, 0],
+              [13, 848, 37, 55, 73, 0],
+              [19, 29380, 43, 950, 950, 1],
+              [13, 29380, 406, 760, 760, 1],
+              [16, 6696, 76, 658, 658, 441],
+              [40, 6696, 38, 114, 137, 1]
+            ],
+            "notes": 250,
+            "errors": 0,
+            "last": true,
+            "loadedImages": 14,
+            "cappedBodies": 31,
+            "terminalConnections": 25,
+            "claudeReads": 40
+          },
+          "chromium": {
+            "frames": [41.9, 146.9, 333.5],
+            "labels": [26.8, 41.6, 248.2, 185.8, 113],
+            "hides": [161.5, 155.2, 185.8, 333.7, 256.5],
+            "panels": [529.6, 528.2, 774.4, 614.2, 606.4],
+            "motions": [
+              [23, 812, 34.3, 56.8, 58.7, 0],
+              [11, 1608, 62.7, 91.9, 91.9, 0],
+              [51, 29380, 64.9, 199.3, 325.6, 1],
+              [46, 29380, 81.5, 227.6, 333.5, 1],
+              [34, 6696, 49.5, 97.6, 132.6, 1],
+              [45, 6696, 39.6, 66.1, 142.9, 1]
+            ],
+            "notes": 250,
+            "errors": 0,
+            "last": true,
+            "loadedImages": 26,
+            "cappedBodies": 31,
+            "terminalConnections": 25,
+            "claudeReads": 32
+          }
+        },
+        "caveats": "Control used eager reveals and full note layout. Candidate uses delayed cold reveals during fast scrolling and skips layout for offscreen, full-height notes at the top. First candidate WebKit launch mounted but did not report final metrics within 115 s. Concurrent system load varied considerably. Image counts include only decoded images. Missing results are not zero."
+      },
+      "usageVerification": {
+        "method": "Same 500 MiB recording in isolated processes, one daily and one token scan. Result digests matched, including on a second, larger recording. Memory includes process overhead. Elapsed time varies and can increase.",
+        "metrics": [
+          "elapsedMs",
+          "maxHeartbeatGapMs",
+          "peakRssMiB"
+        ],
+        "before": {
+          "daily": [2283, 457, 1545],
+          "token": [1342, 359, 1563]
+        },
+        "after": {
+          "daily": [1734, 8, 201],
+          "token": [1367, 14, 175]
+        }
+      }
+    },
+    {
+      "date": "2026-12-30",
+      "baseRevision": "b5c89a50",
+      "scenarios": [
+        "notes-heavy-scroll",
+        "terminal-replay",
+        "visual-session-replay",
+        "dock-random-navigation",
+        "typing-visible"
+      ],
+      "method": "macOS arm64, Electrobun 1.18.4-beta.3, native WebKit and CEF 147, 1280x800. Same Vite development components with 25 worktrees, one terminal and one visual session per row, alternating Claude and Codex. The same 225-note snapshot and 25 generated checklists with 6500 task controls in every trial. Lazy image loading at original size. Two Codex histories across 13 visual threads, 16660 recorded notifications, 25 distinct Claude tails with 1963 append operations, loopback ANSI output every 50 ms for 22 seconds. No real PTYs or model calls.",
+      "motion": "Five synthetic dock hovers, nested transcript scroll in both directions, then 29380 and 6696 pixel document round trips driven by animation frames. Time to a usable destination requires a visible row with both messages and xterm. Negative readiness means a missing destination after 1500 ms. Frame intervals in ms are animation callbacks, not display timestamps. Geometry reads were instrumented only on later runs.",
+      "measures": [
+        "p50",
+        "p95",
+        "max",
+        "frames",
+        "over50ms",
+        "terminalsOpened",
+        "terminalsConnected",
+        "claudeReads",
+        "finalMarker",
+        "errors",
+        "maxDockOpenMs",
+        "maxDockHideMs",
+        "minReadyMs",
+        "maxReadyMs",
+        "noteRectReads",
+        "maxScrollCallOver12ms"
+      ],
+      "before": {
+        "webKit": [40, 426, 1039, 267, 91, 17, 25, 42, true, 0, 1228, 224, 1, 641, null, 24],
+        "chromium": [37.4, 223.9, 444.1, 356, 139, 23, 25, 24, true, 0, 216, 316, 1, 1, null, null]
+      },
+      "intermediate": [
+        {
+          "webKit": [36, 96, 772, 463, 116, 4, 25, 25, true, 0, 655, 258, 1, 3, null, 24],
+          "chromium": [29.8, 120.4, 33691.7, 336, 65, 4, 25, 18, true, 0, 2487, 4432, -1, 763, null, null]
+        },
+        {
+          "webKit": [33, 130, 610, 475, 113, 4, 25, 28, true, 0, 590, 426, 1, 303, null, 19],
+          "chromium": [39.4, 130.3, 939.6, 426, 137, 4, 25, 27, true, 0, 333, 431, 1, 196, null, 698]
+        },
+        {
+          "webKit": [25, 76, 448, 654, 75, 4, 25, 26, true, 0, 603, 245, 1, 388, 9250, 20],
+          "chromium": [42, 132.7, 723, 427, 160, 4, 25, 24, true, 0, 337, 378, 1, 438, 6250, 685]
+        },
+        {
+          "chromium": [50.6, 196.1, 631.7, 322, 163, 4, 25, 26, true, 0, 424, 857, 1, 218, 8000, 14]
+        }
+      ],
+      "notes": "The intermediate trials still used the page scroll listener and an early displacement check. The first Chromium attempt paused twice for more than 30 seconds with one missing destination. Cause undetermined. The last Chromium diagnostic included CPU sampling. Timing varies considerably under concurrent system load. Compare renderer counts and correctness as well as time.",
+      "revealAndAnchors": {
+        "webKit": [40, 211, 1529, 345, 126, 4, 25, 23, true, 0, 1715, 315, 1, 1, 9000, 29],
+        "chromium": [32.7, 97.2, 2358.5, 490, 116, 6, 25, 20, true, 0, 245, 381, 1, 736, 8500, 2321]
+      },
+      "rendererQueue": {
+        "webKit": [39, 169, 833, 389, 131, 4, 25, 31, true, 0, 1110, 247, 1, 2, 5250, 29],
+        "chromium": [27.1, 103.3, 1479.3, 579, 121, 4, 25, 28, true, 0, 247, 370, 1, 1, 7000, 1449]
+      },
+      "tracedChromium": [
+        {
+          "chromium": [44.9, 143.3, 899.4, 413, 168, 4, 25, 24, true, 0, 446, 503, 1, 1, 7000, 787]
+        },
+        {
+          "chromium": [40.5, 100.8, 531.1, 461, 163, 4, 25, 24, true, 0, 401, 354, 1, 209, 8000, null]
+        }
+      ],
+      "stickerPrototype": {
+        "webKit": [34, 138, 488, 468, 112, 4, 25, 25, true, 0, 544, 514, 1, 2, 6750, 94],
+        "chromium": [42.5, 98.5, 478.1, 483, 184, 4, 25, 25, true, 0, 325, 282, 1, 2, 6750, 18]
+      },
+      "asyncStickers": {
+        "webKit": [34, 93, 576, 503, 114, 4, 25, 27, true, 0, 641, 377, 1, 1, 7000, 23],
+        "chromium": [41.9, 117.6, 216.9, 453, 176, 4, 25, 25, true, 0, 355, 372, 1, 1, 6750, 25]
+      },
+      "rejectedRevealBudget": {
+        "webKit": [31, 119, 750, 504, 103, 4, 25, 24, true, 0, 928, 201, 1, 347, 5750, 22],
+        "chromium": [30.5, 109.2, 289.2, 567, 130, 4, 25, 32, true, 0, 191, 360, 1, 113, 8250, 14]
+      },
+      "diagnosis": "An instrumented Chromium run showed a 439 ms image decode on a worker overlapping 359 ms of LayerTreeHost::WaitForCommitCompletion on the main thread. Several untraced runs stopped near 14000 px. Replacing CSS backgrounds on 38 stickers with asynchronously decoded grid crops in the test window removed the repeated pause there. The landed change applies to notes and their sticker attachments. No sprite resampling. A 4 ms shared reveal budget delayed populated rows up to 347 ms on WebKit and was discarded.",
+      "changes": [
+        {
+          "commit": "86e5b00a",
+          "files": [
+            "packages/ui/src/SessionView.svelte",
+            "packages/ui/src/scroll-activity.ts",
+            "packages/ui/test/browser/MixedScrollHarness.svelte",
+            "packages/ui/test/browser/session-view-lifecycle-main.ts",
+            "packages/ui/test/col-visibility.test.ts",
+            "packages/ui/test/session-view-lifecycle.browser.test.ts"
+          ],
+          "hypothesis": "Compare displacement between observer and frame rather than resetting an idle timer on every scroll.",
+          "verdict": "Pass for avoiding intermediate renderer mounts and retaining all sockets. The final scroll and anchor changes were measured together."
+        },
+        {
+          "commit": "993fe4e2",
+          "files": [
+            "packages/ui/src/sticky-notes-dom.ts",
+            "packages/ui/test/sticky-notes-dom.test.ts"
+          ],
+          "hypothesis": "Class updates below a size-contained transcript cannot move the worktree.",
+          "verdict": "Pass for avoiding unnecessary invalidations in a targeted DOM test. Total note rect reads still vary with other activity. No isolated claim about frame time."
+        },
+        {
+          "commit": "35a10046",
+          "files": [
+            "packages/ui/src/TerminalView.svelte",
+            "packages/ui/src/terminal-webgl.ts",
+            "packages/ui/test/terminal-webgl.test.ts"
+          ],
+          "hypothesis": "Renderer switches compete for slots and force measurements. Release hidden slots first and switch one per quiet frame.",
+          "verdict": "Pass for sequencing. Both worst intervals fell in the next run. Chromium p95 varied and the mid-scroll stall remained."
+        },
+        {
+          "commit": "23718a54",
+          "files": [
+            "packages/ui/src/StickyNote.svelte",
+            "packages/ui/src/styles/notes.css",
+            "packages/ui/test/session-view-lifecycle.browser.test.ts"
+          ],
+          "hypothesis": "Asynchronous image decoding should let the compositor paint other layers before a large sticker sheet is ready.",
+          "verdict": "Pass for the repeated mid-scroll blockage and crop correctness. Chromium maximum scroll call fell from 1449 to 25 ms. Overall p95 was still 117.6 ms vs 103.3 immediately before this change and 223.9 at baseline. The worst frame fell on both engines. Hover still needs work."
+        },
+        {
+          "commit": "d740c6a1",
+          "files": [
+            "packages/ui/src/StickyNote.svelte",
+            "packages/ui/src/styles/notes.css",
+            "packages/ui/test/command-row.browser.test.ts"
+          ],
+          "hypothesis": "The JS autosizer overrides field-sizing and forces layout every time the draft changes. Use it only as a fallback.",
+          "verdict": "Pass for dispatch latency and editor growth. Same heights before and after, 40 fewer forced measurements per engine. Animation callback latency stayed high. WebKit had a 3443 ms frame after leaving the editor in the control run, with only 599 ms maximum timer drift. No proof that the autosizer caused the whole pause."
+        },
+        {
+          "commit": "90ee7e9f",
+          "files": [
+            "packages/ui/src/StickyNote.svelte",
+            "packages/ui/src/styles/notes.css",
+            "packages/ui/test/command-row.browser.test.ts",
+            "packages/ui/test/session-view-lifecycle.browser.test.ts"
+          ],
+          "hypothesis": "A very tall draft pushes rows through the viewport while the browser is trying to reveal the caret. Match the reading height and scroll the draft internally.",
+          "verdict": "Pass for geometry. The 9943 px editor stayed at 400 px and the last character was visible when editing started. Only two initial terminals were open during all four edit samples. Chromium next-frame p95 fell from 255 to 80 and 76 ms. WebKit p95 rose from 118 to 209 and 172 ms, so this is not a uniform frame-time improvement."
+        }
+      ],
+      "syntheticBrowserCheck": {
+        "method": "Separate generated mixed test. 25 Codex visuals, 25 terminals with ANSI updates, 250 notes including checklists and 38 stickers, 64 frame steps each way. Times in ms, no hard timing threshold on a shared machine.",
+        "chromium": {
+          "opened": [0, 1, 22],
+          "p95": 16.8,
+          "max": 33.4
+        },
+        "webKit": {
+          "opened": [0, 1, 22],
+          "p95": 314,
+          "max": 966
+        },
+        "note": "A later WebKit trial timed out waiting for row 22 under contention. Require note margins before sampling the destination and check landing independently of the unchanged readiness deadline. The original cause was not established.",
+        "withEditorAndLandingCheck": {
+          "webKit": {
+            "opened": [0, 1, 22],
+            "p95": 195,
+            "max": 348
+          },
+          "chromium": {
+            "opened": [0, 1, 21, 22],
+            "p95": 49.9,
+            "max": 50.1
+          }
+        }
+      },
+      "editing": {
+        "method": "Same native harness. Before navigating, open a generated long checklist, insert 40 characters including five newlines via setRangeText and input events, one per animation frame, then Escape. Input and wait are p50, p95 and max time in ms for synchronous edit dispatch and to the next animation callback. Good counts frames with focus and caret at end. Reads count application scrollHeight getter calls. First and last are editor heights in pixels. This measures a scheduled browser edit, not physical key latency.",
+        "before": {
+          "webKit": {
+            "open": 376,
+            "first": 9943,
+            "last": 10044,
+            "overflow": 0,
+            "reads": 40,
+            "good": 40,
+            "native": true,
+            "input": [4, 5, 5],
+            "wait": [29, 114, 209],
+            "closed": true
+          },
+          "chromium": {
+            "open": 187.1,
+            "first": 9943,
+            "last": 10044,
+            "overflow": 0,
+            "reads": 40,
+            "good": 40,
+            "native": true,
+            "input": [6.5, 12.2, 13.4],
+            "wait": [128.6, 238, 591.5],
+            "closed": true
+          }
+        },
+        "after": {
+          "webKit": {
+            "open": 88,
+            "first": 9943,
+            "last": 10044,
+            "overflow": 0,
+            "reads": 0,
+            "good": 40,
+            "native": true,
+            "input": [0, 1, 1],
+            "wait": [33, 118, 244],
+            "closed": true
+          },
+          "chromium": {
+            "open": 146.4,
+            "first": 9943,
+            "last": 10044,
+            "overflow": 0,
+            "reads": 0,
+            "good": 40,
+            "native": true,
+            "input": [0.5, 0.7, 0.9],
+            "wait": [108.9, 255.2, 258.9],
+            "closed": true
+          }
+        },
+        "wholeRunBefore": {
+          "webKit": [29, 340, 3443, 456, 79, 4, 25, 23, true, 0, 1416, 893, 2, 1010, 9750, 30],
+          "chromium": [44.1, 168.1, 591.8, 477, 204, 7, 25, 32, true, 0, 371, 424, 1, 1, 11500, 39]
+        },
+        "wholeRunAfter": {
+          "webKit": [38, 140, 701, 478, 119, 4, 25, 28, true, 0, 991, 191, 1, 177, 10750, 26],
+          "chromium": [35.6, 125.3, 476.5, 578, 178, 9, 25, 33, true, 0, 149, 337, 1, 1, 14000, null]
+        },
+        "bounded": {
+          "webKit": {
+            "opened": 2,
+            "pageStart": 915,
+            "pageEnd": 916,
+            "initialBottom": 0,
+            "open": 188,
+            "first": 400,
+            "last": 400,
+            "overflow": 9644,
+            "reads": 0,
+            "good": 40,
+            "native": true,
+            "input": [0, 1, 1],
+            "wait": [35, 209, 615],
+            "closed": true
+          },
+          "chromium": {
+            "opened": 2,
+            "pageStart": 948,
+            "pageEnd": 949,
+            "initialBottom": 0,
+            "open": 112.8,
+            "first": 400,
+            "last": 400,
+            "overflow": 9644,
+            "reads": 0,
+            "good": 40,
+            "native": true,
+            "input": [0.6, 1, 1.1],
+            "wait": [29.6, 80.3, 384.1],
+            "closed": true
+          }
+        },
+        "wholeRunBounded": {
+          "webKit": [40, 221, 902, 410, 157, 5, 25, 29, true, 0, 682, 374, 1, 126, 9250, 32],
+          "chromium": [43.7, 127.1, 413.6, 460, 191, 4, 25, 29, true, 0, 336, 413, 1, 385, 7750, null]
+        },
+        "geometry": "The capped editor retains the full draft. Overflow now measures the available internal scrolling distance. InitialBottom measures pixels remaining below the initial caret. PageStart and pageEnd are document Y during input. Opened is the total number of terminals mounted by the last character.",
+        "repeat": {
+          "webKit": {
+            "opened": 2,
+            "pageStart": 915,
+            "pageEnd": 916,
+            "initialBottom": 0,
+            "open": 222,
+            "first": 400,
+            "last": 400,
+            "overflow": 9644,
+            "reads": 0,
+            "good": 40,
+            "native": true,
+            "input": [0, 1, 1],
+            "wait": [27, 172, 325],
+            "closed": true
+          },
+          "chromium": {
+            "opened": 2,
+            "pageStart": 948,
+            "pageEnd": 948,
+            "initialBottom": 0,
+            "open": 84.5,
+            "first": 400,
+            "last": 400,
+            "overflow": 9644,
+            "reads": 0,
+            "good": 40,
+            "native": true,
+            "input": [0.9, 1.5, 2.4],
+            "wait": [42.5, 76, 91.9],
+            "closed": true
+          }
+        },
+        "wholeRunRepeat": {
+          "webKit": [32, 132, 692, 532, 111, 4, 25, 26, true, 0, 550, 330, 1, 7, 10250, 31],
+          "chromium": [39.4, 124.3, 743.1, 494, 189, 4, 25, 19, true, 0, 348, 361, -1, 1, 7000, 13]
+        }
+      },
+      "repeatConditions": {
+        "probe": "12 logical CPUs. One-minute host load at start and end, followed by p95 and max delay beyond a separate process sleeping for 50 ms. This cannot identify the cause of an individual UI stall.",
+        "results": {
+          "wa17": [58.6, 37.1, 10.0, 41.8],
+          "ca17": [37.1, 35.1, 10.0, 14.3],
+          "wa18": [35.1, 32.0, 10.0, 27.9]
+        },
+        "order": [
+          "wa17 failed to mount within 31.5 seconds before replay, zero columns",
+          "ca17 Chromium",
+          "wa18 WebKit retry"
+        ]
+      },
+      "verdict": "Partial. The repeatable multi-second scroll call at the first large sticker sheet did not recur. Frame and dock latencies remain high and variable. No capped run lost the final message or a terminal subscription. One Chromium stop in the repeat failed the populated-row check at 1500 ms. One WebKit repeat did not start. All measurements used development components on a shared machine. Earlier traces and private payloads are not retained."
+    },
+    {
+      "date": "2026-12-30",
+      "baseRevision": "49fdefb4",
+      "scenarios": [
+        "open-column",
+        "notes-heavy-scroll",
+        "visual-session-replay",
+        "terminal-replay",
+        "dock-random-navigation"
+      ],
+      "method": "Component isolation on macOS. Same development UI and fixture per comparison. Playwright Chromium and WebKit, plus Bun for synthetic delivery probes. Times in ms. No native launcher or model calls.",
+      "changes": [
+        {
+          "commit": "cfff01f8",
+          "files": [
+            "packages/ui/src/session-poll.ts",
+            "packages/ui/test/session-poll.test.ts"
+          ],
+          "hypothesis": "A blocked peer batch or send indicator should not prevent the next visible local transcript from updating.",
+          "verdict": "Pass for local dispatch with an artificial 250 ms delay. Coalesced concurrent requests still refresh using current registration and cursor state."
+        },
+        {
+          "commit": "dca96abf",
+          "files": [
+            "packages/ui/src/SessionView.svelte",
+            "packages/ui/src/session-poll.ts",
+            "packages/ui/test/browser/MixedScrollHarness.svelte",
+            "packages/ui/test/session-poll.test.ts",
+            "packages/ui/test/session-view-lifecycle.browser.test.ts"
+          ],
+          "hypothesis": "Use the settled visibility decision before polling transcripts. Refresh only the daemon that owns a newly visible column.",
+          "verdict": "Pass for request counts and destination content. No improvement in Chromium frame intervals measured."
+        },
+        {
+          "commit": "c8caba96",
+          "files": [
+            "packages/ui/src/codex-event-stream.ts",
+            "packages/ui/test/codex-event-stream.test.ts"
+          ],
+          "hypothesis": "Index thread subscribers and combine adjacent text within independent conversations while retaining wire order for daemon-wide observers.",
+          "verdict": "Pass for 50 interleaved streams. Single-thread timing varied with a small increase in the measured median."
+        },
+        {
+          "commit": "fb1e67d0",
+          "files": [
+            "packages/ui/src/SessionDock.svelte",
+            "packages/ui/src/dock-split.ts",
+            "packages/ui/test/browser/SessionViewLifecycleHarness.svelte",
+            "packages/ui/test/browser/session-view-lifecycle-main.ts",
+            "packages/ui/test/dock-split.test.ts",
+            "packages/ui/test/session-view-lifecycle.browser.test.ts"
+          ],
+          "hypothesis": "Use the scrollport for the backdrop and suppress label transitions on clipped rows while preserving visible motion.",
+          "verdict": "Pass for bounded measurements and transitions, label hit testing, collapse and scrolling. Hover latency remains unproven under replay load."
+        }
+      ],
+      "poll": {
+        "method": "Five trials, 50 registrations across two daemons. Change visible source during a pending request, then measure from a second poll until the newly visible local body arrives in the callback. In-memory responses, excludes rendering.",
+        "blockedPeer": {
+          "before": [259.21, 254.27, 257.03, 253.35, 259.96],
+          "after": [0.3, 0.27, 0.11, 0.11, 0.09]
+        },
+        "blockedIndicator": {
+          "before": [253.1, 256.77, 251.66, 259.59, 255.9],
+          "after": [0.12, 0.14, 0.13, 0.13, 0.29]
+        }
+      },
+      "scroll": {
+        "method": "50 sessions, 25 terminal sockets, 13 Codex and 12 Claude visual rows and 250 notes. Force a shared poll every eighth frame during a 64-step trip and return. Counts taken before jumping to a separate Claude row and checking its rendered message. Chromium control includes per-daemon queue separation.",
+        "fields": [
+          "batchRequests",
+          "distinctRowsRequested",
+          "passingRowsRequested",
+          "terminalsOpened",
+          "frameP95",
+          "frameMax"
+        ],
+        "chromiumBefore": [22, 15, 13, 3, 33.4, 66.7],
+        "chromiumAfter": [4, 3, 0, 4, 33.4, 66.7],
+        "webKitAfter": [5, 2, 0, 3, 121, 231]
+      },
+      "events": {
+        "method": "Alternate baseline and candidate order in one process. Nine trials after a warmup pair. Deliver 50 synchronous payloads of 500 deltas followed by a lifecycle flush. Check 75000 characters in each trial. Excludes view rendering. Counts are text callbacks.",
+        "fields": [
+          "callbacksBefore",
+          "callbacksAfter",
+          "medianBefore",
+          "medianAfter"
+        ],
+        "single": [2, 2, 32.63, 34.13],
+        "interleaved50": [25000, 50, 78.68, 38.23]
+      },
+      "limitations": "High and variable host load. One cold Chromium setup exceeded the test hook deadline before the passing rerun. WebKit is a functional cross-check here. These probes cannot establish native frame latency or resolve earlier missed readiness deadlines.",
+      "dock": {
+        "method": "Isolated 60 sessions and 60 repo arrows in a 900 by 440 viewport after a cold full-harness timeout. Count dock row geometry reads during pointer entry. Track transition starts on label elements, visible and clipped. Time includes automation and polling until the first label is opaque. Single samples. The WebKit control already used the CSS backdrop.",
+        "fields": [
+          "rowReads",
+          "backdropHeightPx",
+          "visibleTransitions",
+          "clippedTransitions",
+          "elapsedMs"
+        ],
+        "chromiumBefore": [121, 3426.8, null, null, 228],
+        "chromiumBackdropOnly": [1, 443.2, null, null, 267],
+        "chromiumFinal": [1, 443.2, 32, 0, 221],
+        "webKitBackdropOnly": [1, 443.2, 32, 208, 280],
+        "webKitFinal": [1, 443.2, 32, 0, 270]
+      },
+      "verification": "2873 UI unit tests passed. Both browsers passed mixed scrolling, terminal retention, follow and dock checks. Chromium also passed terminal visibility and startup. Full-app freshness during continuous typing hit the 60 s browser test limit. A traced retry timed out loading the development page before any typing, and preloading did not resolve it. One-minute host load exceeded 250 on 12 logical CPUs. No test deadline changed.",
+      "verdict": "Less redundant work during concurrent streaming, scrolling and dock expansion. No claim of a native frame-time gain. The earlier native mixed-session deadlines and long frames still need verification."
+    },
+    {
+      "date": "2026-12-30",
+      "baseRevision": "c8e64bd6",
+      "scenarios": [
+        "open-column",
+        "notes-heavy-scroll",
+        "visual-session-replay",
+        "terminal-replay"
+      ],
+      "method": "Paired before and after reads on disposable copies of local histories in Bun. Alternated order by file for cold application caches. The OS file cache was uncontrolled. Mixed browser runs used the development UI at 1280 × 800 under heavy host contention. Times in ms.",
+      "changes": [
+        {
+          "commit": "2cf8eebc",
+          "files": [
+            "packages/daemon/src/server.ts",
+            "packages/daemon/src/sessions.ts",
+            "packages/daemon/test/sessions.test.ts"
+          ],
+          "hypothesis": "Resuming only complete records and serializing work per file should preserve every appended message.",
+          "verdict": "Both agents recovered a split UTF-8 prompt. Twelve overlapping polls applied a line once. Replacements did not inherit stale messages."
+        },
+        {
+          "commit": "77ac583a",
+          "files": [
+            "packages/daemon/src/sessions.ts",
+            "packages/daemon/test/sessions.test.ts"
+          ],
+          "hypothesis": "Reuse retained message hashes and skip full-body serialization for patches.",
+          "verdict": "One new message per patch across 64 generated appends. Full responses and hash sequences agreed with the original reader."
+        },
+        {
+          "commit": "6fa5f758",
+          "files": [
+            "packages/daemon/src/sessions.ts",
+            "packages/daemon/test/sessions.test.ts"
+          ],
+          "hypothesis": "Stop parsing abandoned windows once the normalizer sees an orphan and yield between records.",
+          "verdict": "All 22 full responses and hash lists matched byte for byte. The largest cold timer gaps decreased on both large samples."
+        },
+        {
+          "commit": "be4db0d2",
+          "files": [
+            "packages/daemon/src/server.ts",
+            "packages/daemon/src/sessions.ts",
+            "packages/daemon/test/server-characterization.test.ts",
+            "packages/daemon/test/sessions.test.ts"
+          ],
+          "hypothesis": "Conditional reads should avoid both title lookup and parsing when the session body was evicted.",
+          "verdict": "Real files returned 304 without title lookup. Growth returned a 200 with the new message and title."
+        },
+        {
+          "commit": "c08c3e26",
+          "files": [
+            "packages/daemon/src/sessions.ts",
+            "packages/daemon/test/sessions.test.ts"
+          ],
+          "hypothesis": "Bound work when re-opening an active session after a long absence.",
+          "verdict": "All four pairs produced equal bodies and hash lists. The largest timer gap fell from 3450 to 56. One Codex catch-up took longer overall."
+        },
+        {
+          "commit": "d66ec62e",
+          "files": [
+            "packages/ui/src/App.svelte",
+            "packages/ui/src/SessionView.svelte",
+            "packages/ui/src/last-user-message.ts",
+            "packages/ui/src/scroll-activity.ts",
+            "packages/ui/test/browser/MixedScrollHarness.svelte",
+            "packages/ui/test/col-visibility.test.ts",
+            "packages/ui/test/last-user-message.test.ts",
+            "packages/ui/test/session-view-lifecycle.browser.test.ts"
+          ],
+          "hypothesis": "Show indexed or retained text during a fling and load full transcripts during continued slower motion.",
+          "verdict": "Chromium went from 0 to 45 readable samples out of 45. Both engines showed a full Claude message before motion stopped."
+        },
+        {
+          "commit": "2e530224",
+          "files": [
+            "packages/ui/src/StickyNotesLayer.svelte",
+            "packages/ui/src/sticky-notes-dom.ts",
+            "packages/ui/test/sticky-notes-dom.test.ts"
+          ],
+          "hypothesis": "Share one anchor pass per frame during resizes and row slides and update positions after a missed transition.",
+          "verdict": "A simulated 600 ms frame still ran the final positioning pass. Two overlapping slides and repeated invalidations produced one pass per frame."
+        },
+        {
+          "commit": "bb4b8efb",
+          "files": [
+            "packages/daemon/src/concurrency.ts",
+            "packages/daemon/src/sessions.ts",
+            "packages/daemon/test/concurrency.test.ts"
+          ],
+          "hypothesis": "One shared time budget should prevent 50 simultaneous readers from each consuming a full slice before other requests can run.",
+          "verdict": "For three pairs of generated dashboards the median worst timer gap on cold open fell from 701 to 67 ms. One 597 ms gap remained."
+        },
+        {
+          "commit": "df83fef6",
+          "files": [
+            "packages/daemon/src/sessions.ts",
+            "packages/daemon/test/sessions.test.ts"
+          ],
+          "hypothesis": "Limit cold tail allocations to four per batch. Do not queue already cached transcripts or other windows behind them.",
+          "verdict": "A mixed batch started at most four cold reads before one completed. The cached source started immediately. Fewer overlapping tails reduced peak memory in the paired trials."
+        }
+      ],
+      "cold": {
+        "revision": "6fa5f758",
+        "equalResponses": 22,
+        "bytes": 606390302,
+        "returnedMessages": 5000,
+        "order": "Sorted separately for each distribution. Cold means a new parsed-session cache.",
+        "claude": {
+          "files": 10,
+          "bytes": 311023205,
+          "messages": 1797,
+          "before": [189, 217, 236, 264, 670, 780, 1156, 1462, 1596, 2376],
+          "after": [116, 149, 154, 176, 263, 612, 666, 1114, 1168, 1219]
+        },
+        "codex": {
+          "files": 12,
+          "bytes": 295367097,
+          "messages": 3203,
+          "before": [438, 759, 764, 808, 945, 1221, 1675, 1944, 2663, 4645, 6059, 7452],
+          "after": [105, 351, 500, 729, 819, 862, 1497, 1543, 1606, 2306, 2612, 4468]
+        }
+      },
+      "singleMessagePatches": {
+        "revision": "77ac583a",
+        "method": "32 generated assistant appends per agent on top of existing histories. Each array gives upper median, p95 and max time for a batch request.",
+        "claude": {
+          "bytes": 49789561,
+          "before": [2.89, 9.61, 17.56],
+          "after": [0.8, 7.91, 8.06]
+        },
+        "codex": {
+          "bytes": 54330797,
+          "before": [4.45, 17.12, 29.16],
+          "after": [1, 5.43, 11.7]
+        }
+      },
+      "coldTimerProbe": {
+        "revision": "6fa5f758",
+        "method": "One paired run on the same two snapshots. Arrays give elapsed time and largest observed gap between 5 ms timer callbacks, including the final response.",
+        "claude": {
+          "before": [1202, 405],
+          "after": [545, 20]
+        },
+        "codex": {
+          "before": [5352, 2098],
+          "after": [2820, 117]
+        }
+      },
+      "catchUp": {
+        "base": "be4db0d2",
+        "revision": "c08c3e26",
+        "method": "Open roughly the first MB then append the rest of each complete recording. Repeat in reverse order. Arrays give elapsed time and largest 5 ms timer gap. The timer measures daemon responsiveness, not browser frame time.",
+        "claude": {
+          "appendedBytes": 48739837,
+          "before": [
+            [436, 419],
+            [772, 744]
+          ],
+          "after": [
+            [348, 18],
+            [481, 21]
+          ]
+        },
+        "codex": {
+          "appendedBytes": 52815560,
+          "before": [
+            [3461, 3450],
+            [1158, 1125]
+          ],
+          "after": [
+            [3321, 56],
+            [2240, 38]
+          ]
+        }
+      },
+      "scroll": {
+        "method": "25 visual and 25 terminal columns, 250 synthetic notes including 38 stickers. Codex deltas, Claude file responses and terminal output were simulated. Scroll down then reverse over 128 frames. Check both cells near the viewport center. Count a preview only with the expected prompt and a nonzero body height. Check full message content separately at reading speed.",
+        "chromiumBefore": {
+          "readable": 0,
+          "samples": 45,
+          "batches": 7,
+          "requestedRows": [0, 1, 22],
+          "frameP95": 50.1,
+          "frameMax": 133.3
+        },
+        "chromiumAfter": {
+          "readable": 45,
+          "samples": 45,
+          "batches": 11,
+          "requestedRows": [0, 1, 22],
+          "frameP95": 50,
+          "frameMax": 83.2,
+          "fullMessageBeforeStopPx": 590
+        },
+        "webKitAfter": {
+          "readable": 45,
+          "samples": 45,
+          "batches": 10,
+          "requestedRows": [0, 1, 22],
+          "frameP95": 791,
+          "frameMax": 1864,
+          "fullMessageBeforeStopPx": 590
+        },
+        "webKitPreviewTrial": {
+          "readable": 45,
+          "samples": 45,
+          "batches": 14,
+          "requestedRows": [0, 22],
+          "frameP95": 698,
+          "frameMax": 1160,
+          "fullMessageBeforeStopPx": 590
+        }
+      },
+      "limitations": "Development module imports were warmed before the follow-up browser measurements. Cold startup and Chromium teardown sometimes timed out. The first WebKit preview trial used an incorrect send-indicator fixture, now fixed. One Chromium attempt landed 2824 px beyond the target and a traced repeat landed correctly. Timing comparisons between browser runs are inconclusive under fluctuating load. A cold row without cached or indexed text has no preview.",
+      "verification": "178 session, concurrency and route tests and 2878 UI unit tests passed. The Chromium mixed scroll rerun passed with page errors checked before the final anchor scheduler change. The final WebKit run passed mixed scrolling, the follow handle and live-work re-entry with the corrected fixture.",
+      "verdict": "Fewer blank rows, identical transcript data on the measured histories and smaller daemon stalls. Long cold reads, an intermittent scroll landing and native frame times remain open.",
+      "concurrentReads": {
+        "method": "50 generated files, half per agent, in one daemon batch. Each starts at 2,000 prompts, grows by 400, then by one per refresh for ten refreshes. Rebuilt each 100-message window using full responses or patches and checked all 60,000 returned texts per run. Separate Bun processes with the same generated input. Three pairs in alternating order.",
+        "revision": "df83fef6",
+        "columns": [
+          "coldMs",
+          "coldMaxTimerGapMs",
+          "catchUpMs",
+          "catchUpMaxTimerGapMs",
+          "singleAppendBatchMedianMs",
+          "singleAppendMaxTimerGapMs",
+          "peakProcessMiB"
+        ],
+        "before": [
+          [256, 256, 108, 108, 23.0, 28, 359.3],
+          [186, 186, 56, 56, 15.5, 21, 353.3],
+          [809, 809, 173, 165, 54.5, 121, 347.7]
+        ],
+        "after": [
+          [436, 24, 73, 14, 3.5, 6, 235.0],
+          [275, 17, 119, 42, 4.0, 28, 230.4],
+          [519, 59, 58, 15, 2.5, 5, 231.4]
+        ],
+        "verdict": "The median maximum timer gap fell from 256 to 24 ms during open and from 108 to 15 ms during catch-up. The median cold batch took longer overall, 436 vs 256 ms. The median of the single-append batch medians fell from 23 to 3.5 ms. The median peak process size fell from 353 to 231 MiB. These are daemon measurements, independent of browser timings."
+      }
+    },
+    {
+      "date": "2026-12-30",
+      "baseRevision": "d51b0ab9",
+      "scenarios": [
+        "open-column",
+        "notes-heavy-scroll",
+        "visual-session-replay",
+        "terminal-replay",
+        "typing-visible"
+      ],
+      "method": "Separate trials for native scrolling, headless component behavior and file reads. Timings in milliseconds. Alternate styles in one window and alternate reader order across fresh processes. Host contention varied and free disk space was low.",
+      "changes": [
+        {
+          "commit": "b97e05c1",
+          "files": [
+            "packages/ui/src/StickyNotesLayer.svelte",
+            "packages/ui/test/session-view-lifecycle.browser.test.ts"
+          ],
+          "hypothesis": "Measure the final note footprint independently of sticker animation and the previous row's position.",
+          "verdict": "A controlled overshoot displaced the next row by 5031 px before the change and less than 1 px afterwards. All measured native landings were on target."
+        },
+        {
+          "commit": "eecfe893",
+          "files": [
+            "packages/daemon/src/sessions.ts",
+            "packages/daemon/test/sessions.test.ts"
+          ],
+          "hypothesis": "Check overlapping cursor samples and avoid retaining a mutable Codex marker hash.",
+          "verdict": "A late usage snapshot now updates the displayed compaction even with a newer unchanged message."
+        },
+        {
+          "commit": "315389ff",
+          "files": [
+            "packages/ui/src/styles/notes.css",
+            "packages/ui/test/session-view-lifecycle.browser.test.ts"
+          ],
+          "hypothesis": "Tile the ruled line on rotated notes to reduce painting during scroll.",
+          "verdict": "Headless WebKit improved on repeated trips. Native results were mixed. Checklist scroll position survived the round trip."
+        },
+        {
+          "commit": "733d1b73",
+          "files": [
+            "packages/daemon/src/sessions.ts",
+            "packages/daemon/test/sessions.test.ts"
+          ],
+          "hypothesis": "Reuse a record buffer while choosing and parsing cold history windows.",
+          "verdict": "Average peak RSS fell about 35% across two measured pairs. Overall time was similar and timer gaps increased."
+        },
+        {
+          "commit": "61677a8e",
+          "files": [
+            "packages/daemon/src/server.ts",
+            "packages/daemon/src/sessions.ts",
+            "packages/daemon/test/sessions.test.ts",
+            "packages/ui/src/SessionView.svelte",
+            "packages/ui/test/browser/MixedScrollHarness.svelte",
+            "packages/ui/test/session-view-lifecycle.browser.test.ts"
+          ],
+          "hypothesis": "Cover unindexed file sessions without waiting for the full transcript.",
+          "verdict": "A blocked full response left the row without text. One bounded read supplied prompt and reply, and the full transcript then replaced them. Indexed rows and live RPC sessions did not use this route."
+        },
+        {
+          "commit": "b88bc0ea",
+          "files": [
+            "packages/daemon/src/sessions.ts",
+            "packages/ui/src/session-poll.ts",
+            "packages/ui/test/session-poll.test.ts"
+          ],
+          "hypothesis": "Keep a pending compaction and its predecessor in the cursor across patch and remount.",
+          "verdict": "Previously the marker remained stale after 20 intervening messages. One full response and two patches now match a fresh parse."
+        }
+      ],
+      "coldHistories": {
+        "revision": "733d1b73",
+        "codex": 25,
+        "claude": 25,
+        "sourceBytes": 12644634015,
+        "returnedMessages": 15835,
+        "method": "Independent local copies. Cold application caches, uncontrolled OS file cache, bounded tail reads. Digests of every serialized body and message hash array matched the baseline. Bundled Bun 1.4.4. Sample timer interval 5 ms. Only the last two pairs have validated RSS units.",
+        "columns": [
+          "batchMs",
+          "maxTimerGapMs",
+          "p95TimerGapMs",
+          "peakMiBWhenRecorded"
+        ],
+        "before": [
+          [3581, 37, 13],
+          [3832, 38, 13],
+          [3822, 42, 13, 1075],
+          [4324, 35, 12, 883]
+        ],
+        "after": [
+          [3560, 36, 16],
+          [3650, 42, 15],
+          [3973, 65, 16, 592],
+          [3974, 46, 16, 689]
+        ]
+      },
+      "nativeMixed": {
+        "revision": "733d1b73",
+        "method": "Electrobun prebuilt runtime with the development component harness, 1280 × 800 at 2x. Synthetic Codex events, Claude batch responses and 25 ANSI streams on loopback sockets. 250 notes including 38 stickers, 25 long checklists. Each trip is 64 frames down and 64 back. All 25 sockets remained attached. Every sampled pair showed text or a populated renderer. Landing error was zero. Stop times start at the last scroll frame.",
+        "styles": [
+          "tiledWarmup",
+          "original",
+          "tiled",
+          "tiled",
+          "original",
+          "tiled"
+        ],
+        "columns": [
+          "frameP50",
+          "frameP95",
+          "frameMax",
+          "framesOver33_4ms",
+          "downReady",
+          "upReady"
+        ],
+        "webkit": {
+          "readyMs": 5708,
+          "readableRowPairs": 275,
+          "rounds": [
+            [33, 91, 194, 64, 115, 32],
+            [20, 92, 173, 34, 30, 27],
+            [26, 80, 151, 46, 28, 33],
+            [25, 80, 207, 42, 31, 31],
+            [21, 104, 249, 39, 53, 95],
+            [33, 102, 239, 64, 36, 39]
+          ]
+        },
+        "cef147": {
+          "readyMs": 9738,
+          "readableRowPairs": 275,
+          "rounds": [
+            [16, 25, 3066, 4, 53, 31],
+            [18, 34, 50, 7, 74, 50],
+            [17, 27, 41, 2, 66, 74],
+            [17, 26, 33, 0, 48, 56],
+            [17, 24, 25, 0, 33, 56],
+            [17, 26, 35, 1, 63, 44]
+          ]
+        }
+      },
+      "headless": {
+        "webkitPairedFrameP95": {
+          "original": [87, 85, 81, 84, 83, 86],
+          "tiled": [46, 58, 37, 46, 57, 54]
+        },
+        "singleTripWebKitP95": "Separate initial passes went from 38 to 61. The paired improvement does not generalize to every run.",
+        "delayedResponse": "One Claude file with no index entry. Time from jump until visible preview in a development browser with the full batch withheld. Both engines showed actual transcript text while moving through an indexed row with 590 px left to scroll.",
+        "columns": [
+          "readablePairs",
+          "sampledPairs",
+          "frameP95",
+          "frameMax",
+          "coldPreviewVisible"
+        ],
+        "webkit": [45, 45, 94, 223, 378],
+        "chromium": [45, 45, 16.7, 16.8, 158]
+      },
+      "previewMicrobenchmark": {
+        "method": "Generated short turns, 24000 per file. Alternate order, clear app cache. Preview reads at most 128 KiB and returns text excerpts only. Full reads still run separately. No network or rendering.",
+        "columns": [
+          "previewMs",
+          "fullMs"
+        ],
+        "codexBytes": 20592000,
+        "claudeBytes": 21960000,
+        "codex": [
+          [7.63, 51.84],
+          [2.41, 45.27],
+          [4.79, 41.43],
+          [0.69, 38.42],
+          [0.81, 33.74],
+          [1.21, 33.72]
+        ],
+        "claude": [
+          [3.12, 23.4],
+          [0.45, 28.63],
+          [0.77, 26.31],
+          [0.76, 23.94],
+          [0.47, 25.11],
+          [0.48, 26.2]
+        ]
+      },
+      "verification": "2879 UI unit tests and 184 targeted daemon tests passed. Both engines passed mixed scroll, follow and live lane browser tests. Chromium passed continuous typing and refresh on one repository. The native harness measured the earlier indexed path. The delayed unindexed fallback was exercised separately in browser and file tests.",
+      "limitations": "CEF reported an unavailable persistent profile in the isolated test. The warm CEF numbers exclude a 3066 ms gap in the first trip, included above. Native WebKit still dropped frames. Simulated streams and component runs are separate from the 50 cold file reads. A preview cannot show text when the bounded tail contains no complete usable text record.",
+      "verdict": "Retain the correctness and memory fixes. CEF was smoother after the first trip. Cold starts, WebKit scroll and input latency remain open."
+    },
+    {
+      "date": "2026-12-30",
+      "baseRevision": "f7f23688",
+      "scenarios": [
+        "open-column",
+        "notes-heavy-scroll",
+        "typing-visible",
+        "visual-session-replay",
+        "terminal-replay"
+      ],
+      "method": "Visible macOS windows on prebuilt Electrobun, 1280 × 800 at 2x. Same development component fixture on WebKit and CEF 147. 25 agent views alternating Codex RPC and Claude transcripts, 25 streaming ANSI sockets, 250 notes, 38 stickers, 6500 checklist controls. Synthetic deltas and ANSI output every 60 ms. 64 frames down to row 22 and 64 back. Times in ms. Quieter host than the previous trial.",
+      "changes": [
+        {
+          "commit": "4ee6be7b",
+          "files": [
+            "packages/ui/src/StickyNote.svelte",
+            "packages/ui/test/session-view-lifecycle.browser.test.ts"
+          ],
+          "hypothesis": "Reapply the exact position when an unchanged checklist returns after editing.",
+          "verdict": "Escape previously reset a 2867 px inner scroll to zero. Both engines now restored 2867 px after editing."
+        },
+        {
+          "commit": "3c07e641",
+          "files": [
+            "packages/ui/src/styles/notes.css",
+            "packages/ui/test/session-view-lifecycle.browser.test.ts"
+          ],
+          "hypothesis": "Give the compositor a boundary around the existing stack of notes.",
+          "verdict": "Median warm trip p95 fell from 42 to 21 ms on WebKit and 21.5 to 17 ms on CEF. Median CEF layerization time per round trip fell from 1337 to 502 ms. No structural changes or loss of animation."
+        },
+        {
+          "commit": "f11ef7ee",
+          "files": [
+            "packages/daemon/src/sessions.ts",
+            "packages/daemon/test/sessions.test.ts"
+          ],
+          "hypothesis": "Look behind tool-only tails on the unindexed preview path.",
+          "verdict": "38 of 50 real tails yielded readable previews before, 50 after. All previous excerpts matched. All 12 added excerpts agreed with the respective fields from a 2 MiB reference window."
+        },
+        {
+          "commit": "24403900",
+          "files": [
+            "packages/ui/src/SessionView.svelte",
+            "packages/ui/src/col-visibility.ts",
+            "packages/ui/test/session-view-lifecycle.browser.test.ts"
+          ],
+          "hypothesis": "Give unindexed file previews a head start independent of the full reveal margin.",
+          "verdict": "Across two native trips CEF showed content in 38 of 91 row pairs before and 91 after. WebKit held at 91. Reentering requested fresh text."
+        },
+        {
+          "commit": "77a0b7f0",
+          "files": [
+            "packages/ui/src/SessionView.svelte",
+            "packages/ui/src/codex-event-stream.ts",
+            "packages/ui/test/browser/MixedScrollHarness.svelte",
+            "packages/ui/test/codex-event-stream.test.ts",
+            "packages/ui/test/session-view-lifecycle.browser.test.ts"
+          ],
+          "hypothesis": "Use already buffered live assistant text when neither a retained exchange nor an indexed prompt is available.",
+          "verdict": "Removing indexed Codex prompts dropped CEF to 44 readable pairs out of 91. Sampling the last assistant text run restored 91, without consuming the buffer or opening transcript files for live panes."
+        },
+        {
+          "commit": "857de855",
+          "files": [
+            "packages/daemon/src/sessions.ts",
+            "packages/daemon/test/sessions.test.ts"
+          ],
+          "hypothesis": "Narrow preview results and type fixture messages.",
+          "verdict": "The preview implementation and tests add no TypeScript errors."
+        },
+        {
+          "commit": "d071d50b",
+          "files": [
+            "packages/ui/src/SessionView.svelte",
+            "packages/ui/test/session-view-lifecycle.browser.test.ts"
+          ],
+          "hypothesis": "Keep the most recent bounded excerpt for the same source while refreshing it.",
+          "verdict": "A delayed return request used to leave the body empty. The old reply now remains visible until the refresh replaces it, then full history replaces the preview."
+        },
+        {
+          "commit": "bca5ab68",
+          "files": [
+            "bun.lock",
+            "package.json",
+            "patches/svelte@5.55.5.patch"
+          ],
+          "hypothesis": "Clear the set used by Svelte 5.55.5 development diagnostics on flush.",
+          "verdict": "A heap snapshot showed the set retaining old component state. Clearing it released composers but a second retention path remained for message lists."
+        },
+        {
+          "commit": "27b88041",
+          "files": [
+            "packages/ui/src/ActivityRecap.svelte",
+            "packages/ui/src/App.svelte",
+            "packages/ui/src/StickyNote.svelte",
+            "packages/ui/src/SummarizeDialog.svelte",
+            "packages/ui/src/VisualTranscript.svelte",
+            "packages/ui/src/markdown-code.ts",
+            "packages/ui/test/markdown-code.test.ts",
+            "packages/ui/test/session-view-lifecycle.browser.test.ts"
+          ],
+          "hypothesis": "Configure one app Markdown parser outside component instances.",
+          "verdict": "Previously each transcript mount appended renderer callbacks to a global chain that captured the view. A browser collection check failed with just the Svelte patch and passed with the parser fix."
+        },
+        {
+          "commit": "47693f20",
+          "files": [
+            "packages/daemon/src/sessions.ts",
+            "packages/daemon/test/sessions.test.ts"
+          ],
+          "hypothesis": "Revalidate bounded excerpts on return without reparsing unchanged files.",
+          "verdict": "All 250 warm reads matched on the 50 real tails. Median sequential pass over 50 files fell from 364 to 6.1 ms. Tests cover append, same-size replacement and removal."
+        },
+        {
+          "commit": "d8c1bb05",
+          "files": [
+            "packages/ui/src/SessionView.svelte",
+            "packages/ui/src/col-visibility.ts",
+            "packages/ui/test/session-view-lifecycle.browser.test.ts"
+          ],
+          "hypothesis": "Allow about 20 frames of lead for unindexed text only. Lower its network priority.",
+          "verdict": "The wider range made 45 of 45 cold samples readable in both CEF comparisons. The narrower range scored 28 and 25. More reads completed before the first scroll, fewer were needed over three trips."
+        }
+      ],
+      "compositing": {
+        "order": [
+          "coldAfter",
+          "before",
+          "after",
+          "after",
+          "before",
+          "after"
+        ],
+        "columns": [
+          "frameP50",
+          "frameP95",
+          "max",
+          "gapsOver33_4",
+          "downReady",
+          "upReady",
+          "typingNextFrameP95"
+        ],
+        "method": "Alternated the one CSS rule in the same window. All 275 sampled pairs per engine showed text, all sockets stayed connected and landings and inner scroll positions were exact. 40 scripted text insertions per style with editor focus and selection checks. Native insertText did not scroll the caret automatically. Browser keyboard tests separately checked wrapped lines and the final caret.",
+        "webkit": [
+          [17, 22, 72, 1, 112, 24, 19],
+          [22, 39, 91, 22, 44, 25, 19],
+          [17, 21, 23, 0, 22, 21, 19],
+          [17, 19, 21, 0, 23, 23, 18],
+          [20, 45, 62, 23, 24, 24, 19],
+          [16, 21, 23, 0, 26, 22, 19]
+        ],
+        "cef147": [
+          [8, 17, 26, 0, 63, 24, 10.9],
+          [17, 24, 33, 0, 52, 48, 18.4],
+          [8, 17, 18, 0, 40, 30, 10.8],
+          [8, 17, 23, 0, 43, 33, 12.4],
+          [17, 19, 34, 1, 56, 45, 19.2],
+          [8, 17, 18, 0, 40, 32, 10.6]
+        ],
+        "cefTrace": {
+          "method": "Sum of timeline slices at least 0.3 ms between scroll marks. The main thread task column includes tasks of at least 0.05 ms.",
+          "columns": [
+            "Layerize",
+            "Paint",
+            "Layout",
+            "UpdateLayoutTree",
+            "ImageDecodeTask",
+            "FireAnimationFrame",
+            "rendererTasks",
+            "maxRendererTask"
+          ],
+          "trips": [
+            [423, 147, 93, 117, 213, 170, 1191, 47],
+            [1339, 164, 92, 103, 50, 162, 2159, 38],
+            [498, 155, 89, 93, 50, 139, 1197, 30],
+            [506, 155, 97, 100, 50, 160, 1280, 34],
+            [1335, 161, 93, 101, 50, 155, 2116, 37],
+            [502, 156, 88, 94, 51, 141, 1203, 31]
+          ]
+        }
+      },
+      "previews": {
+        "method": "Disposable tails up to 2 MiB from 25 large local logs of each agent. Alternated reader order. File tests compared actual excerpt text. Native file reads used the same tail pool and masked returned text before display. Full transcript stops, Codex notifications and terminal bytes were synthetic. Rows sampled near the center during motion must have text or populated renderers in both columns.",
+        "claudeMedianOfFourPerFileMediansMsBeforeAfter": [0.355, 0.55],
+        "codexMedianOfFourPerFileMediansMsBeforeAfter": [0.72, 0.745],
+        "pairs": [
+          "readable",
+          "sampled"
+        ],
+        "unindexedFiles": {
+          "cefBefore": [
+            [23, 45],
+            [15, 46]
+          ],
+          "cefAfter": [
+            [45, 45],
+            [46, 46]
+          ],
+          "webkitBefore": [
+            [45, 45],
+            [46, 46]
+          ],
+          "webkitAfter": [
+            [45, 45],
+            [46, 46]
+          ]
+        },
+        "alsoUnindexedLiveCodex": {
+          "cefBefore": [
+            [22, 45],
+            [22, 46]
+          ],
+          "cefAfter": [
+            [45, 45],
+            [46, 46]
+          ]
+        },
+        "revalidation": {
+          "method": "Sequential Bun reads of the 50 file tails. Cleared the application cache before each pair and compared every returned message. OS cache state uncontrolled. Only unchanged files benefit.",
+          "columns": [
+            "pair",
+            "warm",
+            "hits",
+            "totalMs",
+            "medianMs",
+            "p95Ms",
+            "maxMs"
+          ],
+          "passes": [
+            [
+              0,
+              false,
+              0,
+              1875.71,
+              29.35,
+              121.368,
+              136.119
+            ],
+            [
+              0,
+              true,
+              50,
+              79.338,
+              0.373,
+              8.645,
+              12.088
+            ],
+            [
+              1,
+              false,
+              0,
+              792.448,
+              7.449,
+              38.519,
+              122.588
+            ],
+            [
+              1,
+              true,
+              50,
+              18.481,
+              0.082,
+              1.069,
+              6.366
+            ],
+            [
+              2,
+              false,
+              0,
+              363.875,
+              4.244,
+              27.861,
+              42.784
+            ],
+            [
+              2,
+              true,
+              50,
+              5.685,
+              0.094,
+              0.226,
+              0.289
+            ],
+            [
+              3,
+              false,
+              0,
+              190.397,
+              2.942,
+              12.804,
+              18.783
+            ],
+            [
+              3,
+              true,
+              50,
+              6.11,
+              0.097,
+              0.279,
+              0.352
+            ],
+            [
+              4,
+              false,
+              0,
+              200.324,
+              1.711,
+              20.895,
+              30.329
+            ],
+            [
+              4,
+              true,
+              50,
+              3.909,
+              0.073,
+              0.128,
+              0.145
+            ]
+          ]
+        }
+      },
+      "unindexedStreaming": {
+        "webkit": {
+          "trips": 23,
+          "frames": 2944,
+          "elapsedFromScriptStartMs": 62282,
+          "firstTripP95Ms": 24,
+          "medianOfTripP95Ms": 20,
+          "maxMs": 94,
+          "gapsOver33_4ms": 3,
+          "readable": 1057,
+          "samples": 1057,
+          "maxReadyMs": 120,
+          "domNodeRange": [18169, 18233],
+          "geometryVisibilityAndSockets": true,
+          "previewReads": 1383,
+          "medianPreviewReadMs": 1,
+          "p95PreviewReadMs": 3,
+          "maxPreviewReadMs": 10
+        },
+        "cef147": {
+          "trips": 44,
+          "frames": 5632,
+          "elapsedFromScriptStartMs": 78040,
+          "firstTripP95Ms": 17,
+          "medianOfTripP95Ms": 17.0,
+          "maxMs": 26,
+          "gapsOver33_4ms": 0,
+          "readable": 2022,
+          "samples": 2023,
+          "maxReadyMs": 52,
+          "domNodeRange": [18181, 18264],
+          "geometryVisibilityAndSockets": true,
+          "reportedJSHeapMiBRange": [67, 122],
+          "previewReads": 2563,
+          "medianPreviewReadMs": 1,
+          "p95PreviewReadMs": 3,
+          "maxPreviewReadMs": 38
+        }
+      },
+      "limitations": "The earlier multi-second CEF gap did not recur in the controlled pairs. One initial untraced CEF trip reached 192 ms, while a traced repeat had a 164 ms worker image decode and a 42 ms maximum frame. The cause of the earlier gap remains unconfirmed. CEF reported an unavailable persistent test profile. The soak uses synthetic deltas and file tails, not 50 independent live agent processes. No full-dashboard Zen or broker timings in this pass.",
+      "verification": "Behavioral tests cover long note editing and cancellation, unindexed previews and refresh, live assistant sample isolation, unchanged replay, terminal connections and follow. 2,881 UI tests and 186 targeted daemon tests passed. Static checks remain non-green with 158 daemon errors and 52 UI errors. No new UI diagnostics. Eight browser lifecycle scenarios passed on both Chromium and WebKit in a rerun before the margin change. Under heavier load the first two link tests had exceeded their 30 second deadlines on each engine. Four Markdown scenarios also passed separately after preloading the shared development modules. After the change, rolling through mixed sessions, the dock, follow and live-work reentry passed on both engines. The new assertion for text prefetch six rows ahead failed before the change.",
+      "verdict": "Retain grouped compositing, note position restoration and earlier bounded reads. Keep investigating worst-case delays and startup under contention.",
+      "retention": {
+        "method": "Separate CEF diagnostics. Heap snapshots traced detached DOM back to Svelte development diagnostics and Marked renderer closures. Collection was forced between trips in the final run. Exclude these probes from the controlled timing comparison. The host was busier during this rerun.",
+        "before": {
+          "detachedLists": [20, 31],
+          "detachedComposers": [20, 31]
+        },
+        "sveltePatchOnly": {
+          "detachedLists": [13, 24],
+          "detachedComposers": [0, 0]
+        },
+        "incompleteRuns": [
+          {
+            "trips": 13,
+            "reason": "The test proxy lost its connection to the loopback file service. 13 complete trips showed 597 readable pairs and a maximum 100 ms frame. The first collection after 4 trips found one detached list."
+          },
+          {
+            "trips": 0,
+            "reason": "A contended development startup missed the 45 second deadline with 22 of 25 sockets. A concurrent browser WebKit run also missed the 30 second fixture startup deadline."
+          }
+        ],
+        "cef147AfterBothChanges": {
+          "method": "Development fixture during host contention. The proxy reported a connection error on shutdown after the completion report. This trial preceded the daemon preview cache.",
+          "run": {
+            "trips": 22,
+            "frames": 2816,
+            "elapsedFromScriptStartMs": 76670,
+            "firstTripP95Ms": 18,
+            "medianOfTripP95Ms": 25.0,
+            "maxMs": 91,
+            "gapsOver33_4ms": 50,
+            "readable": 999,
+            "samples": 1011,
+            "maxReadyMs": 99,
+            "domNodeRange": [18221, 18306],
+            "geometryVisibilityAndSockets": true,
+            "reportedJSHeapMiBRange": [59, 102],
+            "previewReads": 1257,
+            "medianPreviewReadMs": 20,
+            "p95PreviewReadMs": 547,
+            "maxPreviewReadMs": 2075
+          },
+          "firstTripReadable": 33,
+          "firstTripSampled": 45,
+          "completedTrips": [4, 12, 20],
+          "detachedLists": [0, 0, 0],
+          "detachedComposers": [0, 0, 0],
+          "listeners": [4719, 4777, 4777],
+          "usedJsHeapBytes": [44454824, 45051360, 45242968]
+        },
+        "browserWebKit": {
+          "method": "Alternated two rows for ten mounts in the mixed fixture and inspected weak references after five collection requests.",
+          "mounted": 10,
+          "initialListStillReachable": true,
+          "interveningListsReleased": 8,
+          "connected": 1
+        },
+        "cef147WithRevalidation": {
+          "method": "Additional contended trial with the preview cache enabled. Host load differed. Times include scheduling delays. In both tests all misses were from the first trip.",
+          "run": {
+            "trips": 12,
+            "frames": 1536,
+            "elapsedFromScriptStartMs": 76718,
+            "firstTripP95Ms": 36,
+            "medianOfTripP95Ms": 35.5,
+            "maxMs": 143,
+            "gapsOver33_4ms": 196,
+            "readable": 533,
+            "samples": 551,
+            "maxReadyMs": 168,
+            "domNodeRange": [18224, 18225],
+            "geometryVisibilityAndSockets": true,
+            "reportedJSHeapMiBRange": [59, 99],
+            "previewReads": 712,
+            "medianPreviewReadMs": 3.0,
+            "p95PreviewReadMs": 185,
+            "maxPreviewReadMs": 453
+          },
+          "firstTripReadable": 27,
+          "firstTripSampled": 45,
+          "completedTrips": [4, 10],
+          "detachedLists": [0, 0],
+          "detachedComposers": [0, 0],
+          "listeners": [4719, 4719],
+          "usedJsHeapBytes": [44529588, 44667668]
+        }
+      },
+      "beforeRangeChange": {
+        "method": "Same 50-session component fixture before the range change. Sequential WebKit and CEF windows. Eight trips apiece, no forced collection. WebKit startup overlapped with the end of browser validation. Host load varied over time.",
+        "webkit": {
+          "initialReadyMs": 13059,
+          "readableByTrip": [45, 46, 46, 46, 46, 46, 46, 46],
+          "samplesByTrip": [45, 46, 46, 46, 46, 46, 46, 46],
+          "trips": 8,
+          "frames": 1024,
+          "elapsedFromScriptStartMs": 35267,
+          "firstTripP95Ms": 29,
+          "medianOfTripP95Ms": 28.5,
+          "maxMs": 141,
+          "gapsOver33_4ms": 26,
+          "readable": 367,
+          "samples": 367,
+          "maxReadyMs": 160,
+          "domNodeRange": [18211, 18212],
+          "geometryVisibilityAndSockets": true,
+          "previewReads": 483,
+          "medianPreviewReadMs": 1,
+          "p95PreviewReadMs": 10,
+          "maxPreviewReadMs": 981
+        },
+        "cef147": {
+          "initialReadyMs": 14440,
+          "readableByTrip": [14, 45, 46, 46, 46, 46, 46, 46],
+          "samplesByTrip": [45, 46, 46, 46, 46, 46, 46, 46],
+          "trips": 8,
+          "frames": 1024,
+          "elapsedFromScriptStartMs": 32885,
+          "firstTripP95Ms": 18,
+          "medianOfTripP95Ms": 24.5,
+          "maxMs": 58,
+          "gapsOver33_4ms": 12,
+          "readable": 335,
+          "samples": 367,
+          "maxReadyMs": 83,
+          "domNodeRange": [18166, 18225],
+          "geometryVisibilityAndSockets": true,
+          "reportedJSHeapMiBRange": [58, 102],
+          "previewReads": 477,
+          "medianPreviewReadMs": 0,
+          "p95PreviewReadMs": 32,
+          "maxPreviewReadMs": 422
+        }
+      },
+      "rangeTrials": {
+        "method": "Fresh CEF windows in opposite orders, three trips each. Only varied the vertical preview margin. The count before scrolling uses completed preview resource entries. Timings are subject to host load.",
+        "columns": [
+          "marginPx",
+          "initialReadyMs",
+          "previewsCompletedBeforeScroll",
+          "firstReadable",
+          "firstSampled",
+          "totalReads"
+        ],
+        "trials": [
+          [9600, 8671, 20, 45, 45, 144],
+          [2400, 8530, 5, 28, 45, 181],
+          [2400, 31089, 5, 25, 45, 181],
+          [9600, 8872, 20, 45, 45, 143]
+        ]
+      },
+      "finalNative": {
+        "method": "Sequential runs on the same 50-session development fixture with low-priority previews. No forced collections. Host load varied over time.",
+        "webkit": {
+          "initialReadyMs": 3473,
+          "previewsCompletedBeforeScroll": 11,
+          "readableByTrip": [45, 46, 46, 46, 46, 46, 46, 46],
+          "samplesByTrip": [45, 46, 46, 46, 46, 46, 46, 46],
+          "trips": 8,
+          "frames": 1024,
+          "elapsedFromScriptStartMs": 25057,
+          "firstTripP95Ms": 48,
+          "medianOfTripP95Ms": 20.0,
+          "maxMs": 128,
+          "gapsOver33_4ms": 22,
+          "readable": 367,
+          "samples": 367,
+          "maxReadyMs": 111,
+          "domNodeRange": [18212, 18276],
+          "geometryVisibilityAndSockets": true,
+          "previewReads": 348,
+          "medianPreviewReadMs": 0.0,
+          "p95PreviewReadMs": 15,
+          "maxPreviewReadMs": 131
+        },
+        "cef147": {
+          "initialReadyMs": 7800,
+          "previewsCompletedBeforeScroll": 20,
+          "readableByTrip": [45, 46, 46, 46, 46, 46, 46, 46],
+          "samplesByTrip": [45, 46, 46, 46, 46, 46, 46, 46],
+          "trips": 8,
+          "frames": 1024,
+          "elapsedFromScriptStartMs": 21102,
+          "firstTripP95Ms": 17,
+          "medianOfTripP95Ms": 17.0,
+          "maxMs": 25,
+          "gapsOver33_4ms": 0,
+          "readable": 367,
+          "samples": 367,
+          "maxReadyMs": 51,
+          "domNodeRange": [18212, 18294],
+          "geometryVisibilityAndSockets": true,
+          "reportedJSHeapMiBRange": [58, 80],
+          "previewReads": 351,
+          "medianPreviewReadMs": 0,
+          "p95PreviewReadMs": 4,
+          "maxPreviewReadMs": 15
+        }
+      }
+    },
+    {
+      "date": "2026-12-30",
+      "baseRevision": "f441fcf5",
+      "scenarios": [
+        "open-column",
+        "notes-heavy-scroll",
+        "typing-visible",
+        "visual-session-replay",
+        "terminal-replay"
+      ],
+      "method": "Compare the same 25 Claude and 25 Codex files in separate Bun processes in both orders. Hash complete response bodies and message hash arrays. Separately run the 1280 × 800 browser harness with 250 notes, 25 simulated terminals, parallel Codex output and Claude transcript responses. The typing probe uses the dashboard with a simulated transport.",
+      "changes": [
+        {
+          "commit": "a85b3de4",
+          "files": [
+            "bun.lock",
+            "package-lock.json",
+            "package.json",
+            "packages/daemon/package.json",
+            "packages/site/package.json",
+            "packages/ui/package.json",
+            "patches/svelte@5.55.5.patch"
+          ],
+          "hypothesis": "Use upstream Svelte cleanup and remove the version-specific runtime patch.",
+          "verdict": "The mixed remount collection check passed on Chromium and WebKit."
+        },
+        {
+          "commit": "ee81d606",
+          "files": [
+            "packages/daemon/src/sessions.ts",
+            "packages/daemon/test/sessions.test.ts"
+          ],
+          "hypothesis": "Discard an unrecoverable leading fragment without allocating a contiguous record.",
+          "verdict": "A 4 MiB fragment fits a 1 MiB read buffer. Peak memory fell in both pairs. Elapsed times and timer gaps varied."
+        },
+        {
+          "commit": "ba9e08d3",
+          "files": [
+            "packages/ui/src/codex-event-stream.ts",
+            "packages/ui/test/codex-event-stream.test.ts",
+            "packages/ui/test/session-view-lifecycle.browser.test.ts"
+          ],
+          "hypothesis": "Preserve the current reply through interleaved command output in the same thread and turn.",
+          "verdict": "Chromium coverage rose from 34 to 45 of 45 pairs. WebKit showed 45 of 45."
+        },
+        {
+          "commit": "9a7f0b76",
+          "files": [
+            "packages/daemon/src/sessions.ts",
+            "packages/daemon/test/sessions.test.ts"
+          ],
+          "hypothesis": "Widen only an empty text preview behind a large tool result or unfinished write.",
+          "verdict": "Both file formats recovered the preceding conversation. The preview stayed empty when the unfinished record exceeded the new cap."
+        },
+        {
+          "commit": "e6b5362d",
+          "files": [
+            "packages/ui/test/session-window-focus.browser.test.ts"
+          ],
+          "hypothesis": "Verify that typing permits refresh for every registered source.",
+          "verdict": "Both engines preserved keystrokes and delivered all 50 sources on return, explicit refresh and the periodic tick."
+        },
+        {
+          "commit": "05349dd7",
+          "files": [
+            "packages/ui/src/SessionView.svelte",
+            "packages/ui/test/session-view-lifecycle.browser.test.ts"
+          ],
+          "hypothesis": "Display activity in a tool-only live pane without leaking command text.",
+          "verdict": "Both browsers followed active and idle transitions with no transcript or assistant delta."
+        },
+        {
+          "commit": "061f8acc",
+          "files": [
+            "packages/ui/src/StickyNote.svelte",
+            "packages/ui/test/command-row.browser.test.ts"
+          ],
+          "hypothesis": "Delegate common interactions across note controls.",
+          "verdict": "Three notes installed 27 direct mouse handlers before migration and zero after. Both engines passed modal, editing, Zen, reading position and undo checks."
+        }
+      ],
+      "coldBatch": {
+        "sources": 50,
+        "matchedMessages": 9393,
+        "matchedBodies": 50,
+        "timerIntervalMs": 5,
+        "order": [
+          "before",
+          "after",
+          "after",
+          "before"
+        ],
+        "elapsedMs": [
+          9841,
+          7443,
+          6806,
+          4376
+        ],
+        "peakRssMiB": [
+          1082,
+          900,
+          863,
+          965
+        ],
+        "timerP95Ms": [
+          17,
+          20,
+          16,
+          16
+        ],
+        "timerMaxMs": [
+          74,
+          129,
+          36,
+          51
+        ]
+      },
+      "mixedBrowser": {
+        "order": [
+          "beforeNoteDelegation",
+          "afterNoteDelegation"
+        ],
+        "samplesPerRun": 45,
+        "readablePerRun": 45,
+        "sockets": 25,
+        "fullTranscriptLeadPx": 590,
+        "chromium": {
+          "frameP95Ms": [
+            16.7,
+            16.7
+          ],
+          "frameMaxMs": [
+            16.8,
+            16.8
+          ],
+          "returnPreviewMs": [
+            47,
+            36
+          ]
+        },
+        "webkit": {
+          "frameP95Ms": [
+            28,
+            27
+          ],
+          "frameMaxMs": [
+            31,
+            33
+          ],
+          "returnPreviewMs": [
+            440,
+            491
+          ]
+        }
+      },
+      "limitations": "Browser trials use synthetic streams. File parity is a separate daemon measurement. Host load varied. Another WebKit run reached a 161 ms frame and a 785 ms preview wait. These measurements do not establish native bundle performance or a general latency improvement.",
+      "verification": "The combined Bun suite passed with 4933 passes, 49 skips and one todo. All 2882 UI tests passed again after note migration. Svelte check reported zero UI errors. Browser checks covered mixed scroll, collection, follow, keyboard input, recovery, dock, note dialogs and Zen.",
+      "verdict": "Keep the upstream runtime, lower listener count, bounded fragment discard and preview fixes. Further work remains on WebKit under contention and complete giant records."
+    },
+    {
+      "date": "2026-12-30",
+      "baseRevision": "6e4373f8",
+      "scenarios": [
+        "open-column",
+        "notes-heavy-scroll",
+        "visual-session-replay",
+        "terminal-replay"
+      ],
+      "method": "Replay the same recorded history in WebKit with a stalled first batch and an HTTP 503 after the dashboard goes idle. Exercise the packaged UI separately in both browsers with synthetic data. Compare incremental daily counts on a copied log against the previous reader.",
+      "changes": "Warm bounded answer excerpts even when an indexed prompt exists. Cancel obsolete batches, keep visible initial reads eligible through idle, share overlapping usage scans and reuse validated daily counts. Bound startup shell discovery.",
+      "idleRead": {
+        "firstFailureAfterMs": 11500,
+        "before": {
+          "observedMs": 18329,
+          "attempts": 1,
+          "renderedGroups": 0
+        },
+        "after": {
+          "observedMs": 12649,
+          "attempts": 2,
+          "renderedGroups": 4,
+          "bottomGapPx": 0
+        },
+        "copiedHistories": {
+          "recentMessages": [
+            171,
+            133,
+            412
+          ],
+          "renderedGroups": [
+            15,
+            9,
+            4
+          ],
+          "bottomGapPx": [
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "dailyCounts": {
+        "sizeMB": 46,
+        "beforeAppendMs": [
+          253,
+          361,
+          430,
+          339
+        ],
+        "afterAppendMs": [
+          3,
+          1,
+          1,
+          1
+        ],
+        "equalCounts": true
+      },
+      "limitations": "The stalled response is injected. Real history snapshots and simulated concurrent streams exercise different paths. DOM samples do not establish presentation timing. The development server timed out during WebKit startup under host contention. Empty page and mixed dashboard frame samples are separate runs with changing system load.",
+      "verification": "856 focused tests passed. The packaged restoration regression passed in WebKit and Chromium without synthetic input. The native API, UI and Git worker passed the normal startup check.",
+      "verdict": "The stalled first read recovered without user input. Track populated previews, visible answers and hydrated transcripts separately. Startup and scrolling under high contention still need measurement.",
+      "mixedBrowser": {
+        "workload": "50 sessions and 250 notes during severe host contention",
+        "webkit": {
+          "modulesMs": 88726,
+          "mountToNotesMs": 7568,
+          "populatedPairs": 45,
+          "sampledPairs": 45,
+          "visibleReplies": 21,
+          "transcriptSamples": 22,
+          "frameP95Ms": 391,
+          "frameMaxMs": 1094,
+          "status": "Timed out after scrolling before the editor and return checks completed."
+        },
+        "emptyPageFrameGapsMs": {
+          "webkit": {
+            "p95": 198,
+            "max": 316
+          },
+          "chromium": {
+            "p95": 16.8,
+            "max": 16.8
+          }
+        },
+        "chromium": {
+          "modulesMs": 133763,
+          "mountToNotesMs": 5409,
+          "populatedPairs": 45,
+          "sampledPairs": 45,
+          "visibleReplies": 20,
+          "transcriptSamples": 22,
+          "frameP95Ms": 33.4,
+          "frameMaxMs": 100,
+          "status": "Passed, including the complete answer during motion and the delayed cold landing.",
+          "firstFrameMs": 9.9
+        }
+      }
+    },
+    {
+      "date": "2026-12-30",
+      "baseRevision": "f974b072",
+      "scenarios": [
+        "open-column",
+        "notes-heavy-scroll",
+        "visual-session-replay"
+      ],
+      "method": "Measure near-empty central pixels in a dark native dashboard recording with the toolbar and narrow margins excluded. Separately hold a live history request across viewport exit and return. Check the loading status by hit testing and verify a long checklist before landing, while reading and after a round trip.",
+      "recordingBaseline": {
+        "nearEmptyIntervalsMs": [
+          165,
+          164,
+          297,
+          593,
+          396,
+          728
+        ],
+        "minimumIntervalMs": 100,
+        "totalMs": 2343
+      },
+      "changes": "Cancel abandoned live reads, prioritize initial history over metadata, show the indexed prompt above the composer while pending and avoid false empty counts. Combine scroll saves during a slow write and omit unused preference responses. Start long paper layout within 1800 vertical pixels.",
+      "verification": "The stalled pane previously hid loading feedback and the approaching note still allowed deferred layout. Both checks passed on WebKit and Chromium after the changes. A real daemon returned an empty acknowledgement and persisted preferences. The video check flagged a synthetic blank body beneath a toolbar and passed a populated control.",
+      "limitations": "Browser setup needed extra time under contention. The pixel threshold detects nearly empty dark frames and misses partial blanks. The recording predates these fixes. A native before and after performance comparison is outstanding.",
+      "verdict": "Keep the functional regressions covered. Whole-window scrolling remains unverified."
+    },
+    {
+      "date": "2026-12-30",
+      "baseRevision": "f9baa328",
+      "revision": "e2e94585",
+      "scenarios": [
+        "dock-same-item-repeat"
+      ],
+      "method": "Move the pointer from the dashboard onto a session dot and back. Use the same 1512 by 887 browser viewport with 160 sessions and 54 repository rows. Run two groups of six openings per version, alternating which version goes first between engines. Time from pointer entry to the first animation frame with a hit-testable title, at least 450 pixels of label width and at least 65 percent opacity. Separately time full opacity and completion of the scroller reveal.",
+      "changes": "Lay out the dock at a stable width, clip its hit area at rest and reveal the trailing columns once. Measure a row only when opening a preview.",
+      "results": {
+        "webkit": {
+          "old": {
+            "medianTitleMs": 153.5,
+            "maxTitleMs": 311,
+            "medianSettledMs": 224.5,
+            "maxSettledMs": 664
+          },
+          "updated": {
+            "medianTitleMs": 78.5,
+            "maxTitleMs": 90,
+            "medianSettledMs": 159.0,
+            "maxSettledMs": 188
+          }
+        },
+        "chromium": {
+          "old": {
+            "medianTitleMs": 86.0,
+            "maxTitleMs": 99,
+            "medianSettledMs": 152.0,
+            "maxSettledMs": 171
+          },
+          "updated": {
+            "medianTitleMs": 21.5,
+            "maxTitleMs": 29,
+            "medianSettledMs": 123.5,
+            "maxSettledMs": 148
+          }
+        }
+      },
+      "limitations": "Isolated browser component under variable host load. These frame samples exclude event queue delay before pointer entry and cannot verify presented native pixels. No simultaneous session replay.",
+      "verdict": "Both engines showed readable titles sooner. The median time to finish the reveal remains above 100 ms. Keep tracking native hover under mixed load."
+    }
+  ]
 }
