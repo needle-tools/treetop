@@ -12,9 +12,13 @@
  * this from becoming arbitrary command execution.
  */
 
+import { execFile, spawn } from "node:child_process";
 import { access, readdir, stat } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, win32 } from "node:path";
 import { homedir } from "node:os";
+import { promisify } from "node:util";
+
+const exec = promisify(execFile);
 
 /** Absolute path to cmd.exe. Bare `"cmd"` fails under Bun.spawn when the
  *  cwd is a repo directory — Bun resolves it relative to cwd first. */
@@ -395,7 +399,7 @@ export async function detectEditors(): Promise<EditorDescriptor[]> {
  *
  * macOS  → `open <path>`
  * Linux  → `xdg-open <path>`
- * Win32  → `cmd /c start "" <path>` for the common case, EXCEPT a real
+ * Win32  → `Start-Process -FilePath <path>` for the common case, EXCEPT a real
  *          local file whose extension has no registered handler, which
  *          goes to `notepad` instead. Many Windows installs have NO
  *          association for `.json`, so `start` would silently no-op and
@@ -426,16 +430,11 @@ export async function openDefault(path: string, position?: FilePosition): Promis
     }
   }
   if (process.platform === "darwin") {
-    const proc = Bun.spawn(["open", path], { windowsHide: true, stdout: "pipe", stderr: "pipe" });
-    const exit = await proc.exited;
-    if (exit !== 0) throw new Error(`open exited ${exit}`);
+    await exec("open", [path]);
     return { via: "default app" };
   }
   if (process.platform === "linux") {
-    if (!(await which("xdg-open"))) {
-      throw new Error("xdg-open not available — cannot open default app");
-    }
-    Bun.spawn(["xdg-open", path], { windowsHide: true, stdout: "ignore", stderr: "ignore" });
+    await launchDefaultApp("xdg-open", [path]);
     return { via: "xdg-open" };
   }
   if (process.platform === "win32") {
@@ -456,13 +455,27 @@ export async function openDefault(path: string, position?: FilePosition): Promis
       hasAssociation,
       isRegularFile,
     });
-    const cmd = windowsOpenCommand(path, useNotepad);
-    Bun.spawn(cmd, { windowsHide: true, stdout: "ignore", stderr: "ignore", stdin: "ignore" });
+    const [command, ...args] = windowsOpenCommand(path, useNotepad);
+    if (useNotepad) await launchDefaultApp(command, args);
+    else await exec(command, args, { windowsHide: true });
     return { via: useNotepad ? "notepad" : "default app" };
   }
   throw new Error(
     `default-app open not implemented for platform ${process.platform}`,
   );
+}
+
+async function launchDefaultApp(command: string, args: string[]) {
+  const child = spawn(command, args, {
+    detached: true,
+    windowsHide: true,
+    stdio: "ignore",
+  });
+  await new Promise<void>((resolve, reject) => {
+    child.once("spawn", resolve);
+    child.once("error", reject);
+  });
+  child.unref();
 }
 
 /** Does `path` carry a URL scheme (`http://`, `https://`, `file://`, …)?
@@ -473,12 +486,12 @@ export function isUrlLike(path: string): boolean {
 }
 
 /**
- * Whether a Windows open should fall back to notepad rather than the
- * default-app `start`. Pure policy so every combination is unit-testable.
+ * Whether a Windows open should fall back to Notepad. Pure policy so every
+ * combination is unit-testable.
  *
  * Notepad ONLY for a real local file with an extension that has no
  * registered handler. Everything else — URLs, directories, extensionless
- * paths, anything associated — goes through `start`.
+ * paths, anything associated — goes through the default-app launcher.
  */
 export function windowsOpensWithNotepad(opts: {
   isUrl: boolean;
@@ -511,40 +524,45 @@ export function windowsOpensWithNotepad(opts: {
  * `ext` includes the dot, e.g. ".json".
  */
 async function hasFileAssociation(ext: string): Promise<boolean> {
-  const assocProc = Bun.spawn([CMD_EXE, "/c", "assoc", ext], {
-    windowsHide: true,
-    stdout: "ignore",
-    stderr: "ignore",
-  });
-  if ((await assocProc.exited) === 0) return true;
+  if (/^\.[\w.-]+$/.test(ext)) {
+    const associated = await exec(CMD_EXE, ["/c", "assoc", ext], {
+      windowsHide: true,
+    }).then(
+      () => true,
+      () => false,
+    );
+    if (associated) return true;
+  }
   const userChoiceKey = `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\${ext}\\UserChoice`;
-  const regProc = Bun.spawn(["reg", "query", userChoiceKey, "/v", "ProgId"], {
+  return exec("reg", ["query", userChoiceKey, "/v", "ProgId"], {
     windowsHide: true,
-    stdout: "ignore",
-    stderr: "ignore",
-  });
-  return (await regProc.exited) === 0;
+  }).then(
+    () => true,
+    () => false,
+  );
 }
 
 /**
- * Build the argv for opening a path on Windows. The default route is
- * PowerShell Start-Process for literal URLs; local paths use
- * `cmd /c start` (the empty "" is the window title `start` swallows, so a
- * path with spaces still opens); `useNotepad` switches to `notepad` for
- * the narrow unassociated-local-file case. Pure so it's unit-testable.
+ * Pass file names and URLs as literals to the Windows default handler.
+ * Use Notepad for an unassociated local file.
  */
 export function windowsOpenCommand(
   path: string,
   useNotepad: boolean,
 ): string[] {
   if (useNotepad) return ["notepad", path];
-  if (isUrlLike(path)) {
-    // cmd/start reinterprets URL ampersands as command separators. A PowerShell
-    // literal preserves the entire URL, including quotes and percent escapes.
-    const script = "Start-Process -FilePath '" + path.replaceAll("'", "''") + "'";
-    return ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script,"utf16le").toString("base64")];
-  }
-  return [CMD_EXE, "/c", "start", "", path];
+  const encodedPath = Buffer.from(path, "utf16le").toString("base64");
+  const script =
+    "$ErrorActionPreference = 'Stop'; " +
+    "Start-Process -FilePath ([Text.Encoding]::Unicode.GetString(" +
+    `[Convert]::FromBase64String('${encodedPath}')))`;
+  return [
+    "powershell.exe",
+    "-NoProfile",
+    "-NonInteractive",
+    "-EncodedCommand",
+    Buffer.from(script, "utf16le").toString("base64"),
+  ];
 }
 
 export function windowsFileManagerLaunch(path: string, selectFile = false) {

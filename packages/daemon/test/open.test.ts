@@ -239,11 +239,15 @@ describe("windowsOpensWithNotepad", () => {
 });
 
 describe("windowsOpenCommand", () => {
-  const COMSPEC = process.env.COMSPEC ?? "cmd.exe";
-
-  test("default route is `start` (with the empty title arg)", () => {
-    const cmd = windowsOpenCommand("C:\\Users\\me\\photo.png", false);
-    expect(cmd).toEqual([COMSPEC, "/c", "start", "", "C:\\Users\\me\\photo.png"]);
+  test("opens a local file through its registered handler", () => {
+    const path = "C:\\Users\\me\\photo.png";
+    const cmd = windowsOpenCommand(path, false);
+    expect(cmd.slice(0, 4)).toEqual([
+      "powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand",
+    ]);
+    const script = Buffer.from(cmd[4], "base64").toString("utf16le");
+    expect(script).toContain("Start-Process -FilePath");
+    expect(script).toContain(Buffer.from(path, "utf16le").toString("base64"));
   });
 
   test("notepad route when useNotepad is set", () => {
@@ -253,12 +257,12 @@ describe("windowsOpenCommand", () => {
     expect(cmd).toEqual(["notepad", "C:\\Users\\me\\.claude.json"]);
   });
 
-  test("the empty title arg is preserved so spaced paths still open", () => {
-    const cmd = windowsOpenCommand("C:\\Program Files\\app\\config.json", false);
-    // The "" sits between `start` and the path; without it `start` would
-    // treat a quoted spaced path as a window title and open a blank shell.
-    expect(cmd[3]).toBe("");
-    expect(cmd[4]).toBe("C:\\Program Files\\app\\config.json");
+  test("passes spaces, apostrophes, and ampersands in local file names literally", () => {
+    const path = "C:\\Program Files\\O’Brien's notes & files.txt";
+    const cmd = windowsOpenCommand(path, false);
+    const script = Buffer.from(cmd[4], "base64").toString("utf16le");
+    expect(script).toContain(Buffer.from(path, "utf16le").toString("base64"));
+    expect(script).not.toContain(path);
   });
 });
 
@@ -355,7 +359,8 @@ test("Windows URL opening passes query separators and apostrophes literally", as
   expect(cmd).not.toContain("/c");
   const encoded=cmd[cmd.indexOf("-EncodedCommand")+1];
   const script=Buffer.from(encoded,"base64").toString("utf16le");
-  expect(script).toBe("Start-Process -FilePath '"+url.replaceAll("'","''")+"'");
+  expect(script).toContain("Start-Process -FilePath");
+  expect(script).toContain(Buffer.from(url, "utf16le").toString("base64"));
   if(process.platform === "win32") {
     // Intercept only the OS launch; execute the real generated PowerShell command.
     const harness="function Start-Process { param([string]$FilePath) ConvertTo-Json -Compress -InputObject $FilePath }; "+script;
