@@ -824,9 +824,11 @@ test("concurrent owners attach once and releasing one window cannot stop another
       second.spawn(options),
     ]);
     expect(a.id).toBe(b.id);
-    await first.renew("first-window", 1);
+    // Start the UI lease with both viewers present. An earlier renewal
+    // can trigger the unused-terminal timer before either viewer attaches.
     await first.request("viewers", { id: a.id, count: 1 });
     await second.request("viewers", { id: a.id, count: 1 });
+    await first.renew("first-window", 1);
     await first.releaseTerminal(a.id);
     await first.request("viewers", { id: a.id, count: 0 });
     await Bun.sleep(200);

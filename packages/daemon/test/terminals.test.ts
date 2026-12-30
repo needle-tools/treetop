@@ -1023,16 +1023,30 @@ describe.skipIf(isWin)("NodePtyBackend integration", () => {
 // integration suite is skipped on Windows); the Windows ConPTY-close path
 // is exercised by hand.
 describe.skipIf(isWin)("NodePtyBackend.gracefulShutdown", () => {
-  test("soft-kills a SIGTERM-respecting PTY and resolves once it exits", async () => {
-    const backend = new NodePtyBackend();
-    // Exits cleanly on SIGTERM — the cooperative case we want the common
-    // path to be. Long sleep so it would obviously still be alive if the
-    // soft signal never reached it.
+  async function spawnReady(backend: NodePtyBackend, trap: "exit 0" | "") {
+    // Bash defers trapped signals while waiting on a foreground process.
+    // Wait inside the shell and signal only once its trap is installed.
     const handle = await backend.spawn({
-      cmd: ["bash", "-c", 'trap "exit 0" TERM; sleep 60'],
+      cmd: ["bash", "-c", `trap "${trap}" TERM; echo READY; read -r line`],
       cwd: "/tmp",
       size: { cols: 80, rows: 24 },
     });
+    let output = "";
+    await new Promise<void>((resolve, reject) => {
+      handle.subscribe({
+        onData(chunk) {
+          output += new TextDecoder().decode(chunk);
+          if (output.includes("READY")) resolve();
+        },
+        onExit() { reject(new Error("PTY exited before installing its trap")); },
+      });
+    });
+    return handle;
+  }
+
+  test("soft-kills a SIGTERM-respecting PTY and resolves once it exits", async () => {
+    const backend = new NodePtyBackend();
+    const handle = await spawnReady(backend, "exit 0");
     const pid = handle.pid;
     expect(pid).toBeGreaterThan(0);
 
@@ -1054,11 +1068,7 @@ describe.skipIf(isWin)("NodePtyBackend.gracefulShutdown", () => {
     const backend = new NodePtyBackend();
     // Ignores SIGTERM entirely → only SIGKILL can stop it. gracefulShutdown
     // must wait out the (short) grace, then escalate to SIGKILL.
-    const handle = await backend.spawn({
-      cmd: ["bash", "-c", 'trap "" TERM; while :; do sleep 1; done'],
-      cwd: "/tmp",
-      size: { cols: 80, rows: 24 },
-    });
+    const handle = await spawnReady(backend, "");
     const pid = handle.pid;
     expect(pid).toBeGreaterThan(0);
 
