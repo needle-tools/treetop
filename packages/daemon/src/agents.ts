@@ -7,6 +7,7 @@
  * The daemon does not start agents; this is observation only.
  */
 
+import type { Stats } from "node:fs";
 import { readdir, stat, readFile, open } from "node:fs/promises";
 import { Database } from "bun:sqlite";
 import { homedir } from "node:os";
@@ -325,10 +326,12 @@ async function readTail(path: string, bytes = 64 * 1024): Promise<string> {
 export async function readClaudeSessionMeta(
   path: string,
   mtimeMs?: number,
+  snapshot?: Stats,
 ): Promise<{ cwd?: string; title?: string; lastUserMessage?: string }> {
   if (mtimeMs !== undefined) {
     const cached = claudeMetaCache.get(path);
-    if (cached && cached.mtimeMs === mtimeMs) {
+    if (cached && cached.mtimeMs === mtimeMs &&
+        (!snapshot || sameClaudeSnapshot(cached.snapshot, snapshot))) {
       claudeMetaCache.delete(path);
       claudeMetaCache.set(path, cached);
       return cached.result;
@@ -404,7 +407,7 @@ export async function readClaudeSessionMeta(
   }
   const result = { cwd, title, lastUserMessage };
   if (mtimeMs !== undefined) {
-    claudeMetaCache.set(path, { mtimeMs, result });
+    claudeMetaCache.set(path, { mtimeMs, snapshot, result });
     if (claudeMetaCache.size > MAX_CLAUDE_META_CACHE) {
       const oldest = claudeMetaCache.keys().next().value;
       if (oldest !== undefined) claudeMetaCache.delete(oldest);
@@ -505,6 +508,7 @@ const claudeMetaCache = new Map<
   string,
   {
     mtimeMs: number;
+    snapshot?: Stats;
     result: { cwd?: string; title?: string; lastUserMessage?: string };
   }
 >();
@@ -514,15 +518,19 @@ export function clearClaudeMetaCache(): void {
   claudeMetaCache.clear();
 }
 
+export function sameClaudeSnapshot(a: Stats | undefined, b: Stats): boolean {
+  return !!a && a.size === b.size && a.mtimeMs === b.mtimeMs &&
+    a.ctimeMs === b.ctimeMs && a.dev === b.dev && a.ino === b.ino;
+}
+
 interface UserScanCacheEntry {
-  mtimeMs: number;
-  /** Byte offset we've parsed up to — lets us read only new bytes on
-   *  the next call instead of re-reading the whole file. */
-  offset: number;
+  snapshot: Stats;
   result: ClaudeUserScanResult;
-  /** Whether the background full-scan has completed. When false, the
-   *  counts are approximate (from a tail-only read). */
   fullScanDone: boolean;
+  daily?: Map<string, number>;
+  pending?: { start: number; before: ClaudeUserScanResult; daily: Map<string, number> };
+  suffix?: Buffer;
+  backfill?: Promise<void>;
 }
 
 const claudeUserScanCache = new Map<string, UserScanCacheEntry>();
@@ -538,13 +546,67 @@ export function clearClaudeUserScanCache(): void {
  *  indicator granularity. */
 const RECENT_WINDOW_MS = 4 * 60 * 60 * 1000;
 
+/** A live file can grow faster than we read. Stop at the opening size,
+ * decode only whole records, and keep the final unterminated line separate
+ * so the next append can replay it (including a split UTF-8 character).
+ * Memory is proportional to the read buffer plus the longest record. */
+export async function scanClaudeJsonl(
+  path: string,
+  visit: (batch: string, unterminatedAt?: number) => void,
+  range?: { start: number; end: number; snapshot?: Stats; onBytes?: (chunk: Buffer) => void },
+): Promise<number | null> {
+  const file = await open(path, "r").catch(() => null);
+  if (!file) return null;
+  try {
+    let offset = range?.start ?? 0;
+    const opened = await file.stat().catch(() => null);
+    if (!opened) return null;
+    const end = range?.end ?? opened.size;
+    if (offset > end || end > opened.size) return null;
+    if (range?.snapshot && !sameClaudeSnapshot(range.snapshot, opened) &&
+        !isClaudeGrowth(range.snapshot, opened)) return null;
+    const buffer = Buffer.allocUnsafe(Math.min(256 * 1024, end - offset));
+    let fragments: Buffer[] = [];
+    let lineStart = offset;
+    while (offset < end) {
+      const read = await file
+        .read(buffer, 0, Math.min(buffer.length, end - offset), offset)
+        .catch(() => null);
+      if (!read?.bytesRead) return null; // truncated or unreadable
+      const chunk = buffer.subarray(0, read.bytesRead);
+      range?.onBytes?.(chunk);
+      const lf = chunk.lastIndexOf(10);
+      if (lf >= 0) {
+        const batch = fragments.length
+          ? Buffer.concat([...fragments, chunk.subarray(0, lf)])
+          : chunk.subarray(0, lf);
+        visit(batch.toString("utf8"));
+        fragments = [];
+        lineStart = offset + lf + 1;
+      }
+      if (lf + 1 < chunk.length) fragments.push(Buffer.from(chunk.subarray(lf + 1)));
+      offset += read.bytesRead;
+    }
+    if (fragments.length) visit(Buffer.concat(fragments).toString("utf8"), lineStart);
+    return offset;
+  } finally {
+    await file.close();
+  }
+}
+
 /** Parse JSONL lines and update a running ClaudeUserScanResult in
  *  place. Shared by the full-scan, tail-scan, and incremental paths. */
 function ingestUserScanLines(
   lines: string,
   result: ClaudeUserScanResult,
-  countLines: boolean,
+  daily?: Map<string, number>,
 ): void {
+  const countLines = !!daily;
+  function countDay(timestamp: unknown) {
+    if (!daily || typeof timestamp !== "string" || timestamp.length < 10) return;
+    const date = timestamp.slice(0, 10);
+    daily.set(date, (daily.get(date) ?? 0) + 1);
+  }
   const recentCutoff = Date.now() - RECENT_WINDOW_MS;
   for (const line of lines.split("\n")) {
     if (!line) continue;
@@ -571,7 +633,6 @@ function ingestUserScanLines(
       typeof obj.timestamp === "string" &&
       Date.parse(obj.timestamp) >= recentCutoff;
     if (obj.type === "user") {
-      if (obj.isMeta === true) continue;
       const msg = obj.message as { content?: unknown } | undefined;
       const content = msg?.content;
       const isToolResultOnly = (() => {
@@ -585,6 +646,10 @@ function ingestUserScanLines(
         );
       })();
       if (isToolResultOnly) continue;
+      // Preserve the usage report's historical definition. It includes
+      // metadata turns, whereas the transcript index excludes them.
+      countDay(obj.timestamp);
+      if (obj.isMeta === true) continue;
       if (countLines) result.totalMessageCount++;
       if (isRecent) result.recentMessageCount++;
       if (typeof obj.timestamp === "string") {
@@ -602,6 +667,7 @@ function ingestUserScanLines(
       if (result.lastUserMessages.length > 3) result.lastUserMessages.shift();
       if (countLines) result.userMessageCount++;
     } else if (obj.type === "assistant") {
+      countDay(obj.timestamp);
       if (countLines) result.totalMessageCount++;
       if (isRecent) result.recentMessageCount++;
       if (typeof obj.timestamp === "string") {
@@ -665,134 +731,140 @@ function ingestUserScanLines(
   }
 }
 
-/** Background full-scan queue. After the fast tail-only scan returns
- *  immediate results, these are processed in small batches so the
- *  daemon stays responsive while backfilling accurate counts. */
-const backgroundScanQueue: { path: string; mtimeMs: number }[] = [];
-let backgroundScanRunning = false;
-const BG_SCAN_BATCH = 5;
+function emptyUserScan(): ClaudeUserScanResult {
+  return { lastUserMessages: [], userMessageCount: 0, totalMessageCount: 0, recentMessageCount: 0 };
+}
 
-function queueBackgroundScan(path: string, mtimeMs: number): void {
-  if (backgroundScanQueue.some((e) => e.path === path)) return;
-  backgroundScanQueue.push({ path, mtimeMs });
-  if (!backgroundScanRunning) {
-    backgroundScanRunning = true;
-    setTimeout(processBackgroundScans, 50);
+function cacheUserScan(path: string, entry: UserScanCacheEntry): void {
+  claudeUserScanCache.delete(path);
+  claudeUserScanCache.set(path, entry);
+  if (claudeUserScanCache.size > MAX_CLAUDE_USER_SCAN_CACHE) {
+    const oldest = claudeUserScanCache.keys().next().value;
+    if (oldest !== undefined) claudeUserScanCache.delete(oldest);
   }
 }
 
-async function processBackgroundScans(): Promise<void> {
-  while (backgroundScanQueue.length > 0) {
-    const batch = backgroundScanQueue.splice(0, BG_SCAN_BATCH);
-    await Promise.all(
-      batch.map(async ({ path, mtimeMs }) => {
-        let content: string;
-        try {
-          content = await readFile(path, "utf-8");
-        } catch {
-          return;
-        }
-        const result: ClaudeUserScanResult = {
-          lastUserMessages: [],
-          userMessageCount: 0,
-          totalMessageCount: 0,
-          recentMessageCount: 0,
-        };
-        ingestUserScanLines(content, result, true);
-        if (result.pricingUsage) result.pricingUsageExact = true;
-        const entry: UserScanCacheEntry = {
-          mtimeMs,
-          offset: Buffer.byteLength(content, "utf-8"),
-          result,
-          fullScanDone: true,
-        };
-        claudeUserScanCache.delete(path);
-        claudeUserScanCache.set(path, entry);
-      }),
-    );
-    // Yield between batches so other requests aren't starved.
-    await new Promise((r) => setTimeout(r, 10));
-  }
-  backgroundScanRunning = false;
+// Never mutate objects already handed to a session list. A concurrent reader
+// starts from the same immutable prefix, so it cannot count an append twice.
+async function fullUserScan(
+  path: string,
+  snapshot: Stats,
+  prefix?: UserScanCacheEntry,
+): Promise<UserScanCacheEntry | null> {
+  const result = prefix
+    ? structuredClone(prefix.pending?.before ?? prefix.result)
+    : emptyUserScan();
+  const daily = new Map(prefix?.pending?.daily ?? prefix?.daily);
+  const start = prefix?.pending?.start ?? prefix?.snapshot.size ?? 0;
+  let pending: UserScanCacheEntry["pending"];
+  // Verify raw bytes across the append boundary, including the preceding
+  // record when the unfinished line is short. UTF-8 can split at any byte.
+  const oldSuffix = prefix?.suffix;
+  let suffix: Buffer = oldSuffix
+    ? oldSuffix.subarray(0, Math.max(0, oldSuffix.length - (prefix!.snapshot.size - start)))
+    : Buffer.alloc(0);
+  const offset = await scanClaudeJsonl(path, (lines, unterminatedAt) => {
+    if (unterminatedAt !== undefined) {
+      pending = { start: unterminatedAt, before: structuredClone(result), daily: new Map(daily) };
+    }
+    ingestUserScanLines(lines, result, daily);
+  }, {
+    start, end: snapshot.size, snapshot,
+    onBytes(chunk) {
+      suffix = chunk.length >= 256
+        ? Buffer.from(chunk.subarray(-256))
+        : Buffer.concat([suffix.subarray(chunk.length - 256), chunk]);
+    },
+  });
+  if (offset === null) return null;
+  if (result.pricingUsage) result.pricingUsageExact = true;
+  return { snapshot, result, fullScanDone: true, pending, suffix, daily };
+}
+
+const backfill = createLimiter(5);
+async function queueBackgroundScan(path: string, owner: UserScanCacheEntry): Promise<void> {
+  // Keep the job across tail refreshes, but revoke it on replacement,
+  // truncation, invalidation or eviction. A completed prefix can catch up
+  // incrementally even if another append arrived during the full scan.
+  const ownsJob = () => claudeUserScanCache.get(path)?.backfill === owner.backfill;
+  await Bun.sleep(50);
+  await backfill(async () => {
+    if (!ownsJob()) return;
+    const full = await fullUserScan(path, owner.snapshot);
+    if (!ownsJob()) return;
+    if (full) cacheUserScan(path, full);
+    else claudeUserScanCache.delete(path);
+  });
+}
+
+function isClaudeGrowth(old: Stats, next: Stats): boolean {
+  return next.size > old.size && old.ino === next.ino && old.dev === next.dev &&
+    old.birthtimeMs === next.birthtimeMs;
+}
+
+async function canResumeUserScan(
+  path: string, previous: UserScanCacheEntry, next: Stats,
+): Promise<boolean> {
+  const { snapshot, suffix } = previous;
+  if (!previous.fullScanDone || !isClaudeGrowth(snapshot, next)) return false;
+  if (!suffix?.length) return !snapshot.size;
+  const start = snapshot.size - suffix.length;
+  const current = await Bun.file(path).slice(start, snapshot.size).bytes().catch(() => null);
+  return !!current && suffix.equals(current);
 }
 
 export async function scanClaudeUserMessages(
   path: string,
   mtimeMs?: number,
+  snapshot?: Stats,
 ): Promise<ClaudeUserScanResult> {
-  if (mtimeMs !== undefined) {
-    const cached = claudeUserScanCache.get(path);
-    if (cached && cached.mtimeMs === mtimeMs) {
-      // mtime matched, but on coarse-resolution filesystems (Windows, some
-      // network mounts) two rapid appends can share an mtime. Only trust the
-      // cache when the byte size also matches; otherwise fall through to the
-      // incremental read below so appended lines aren't dropped.
-      const st = await stat(path).catch(() => null);
-      if (!st || !cached.fullScanDone || st.size === cached.offset) {
-        // LRU touch.
-        claudeUserScanCache.delete(path);
-        claudeUserScanCache.set(path, cached);
-        return cached.result;
-      }
-    }
-    // File grew since last scan — read only the new bytes.
-    if (cached && cached.fullScanDone) {
-      const st = await stat(path).catch(() => null);
-      if (st && st.size > cached.offset) {
-        const fh = await open(path, "r").catch(() => null);
-        if (fh) {
-          try {
-            const length = st.size - cached.offset;
-            const buf = Buffer.alloc(length);
-            await fh.read(buf, 0, length, cached.offset);
-            ingestUserScanLines(buf.toString("utf-8"), cached.result, true);
-            cached.offset = st.size;
-            cached.mtimeMs = mtimeMs;
-            claudeUserScanCache.delete(path);
-            claudeUserScanCache.set(path, cached);
-            return cached.result;
-          } finally {
-            await fh.close();
-          }
-        }
-      }
-      // File shrank (truncation/compact) — fall through to fresh scan.
-    }
+  const cached = mtimeMs === undefined ? undefined : claudeUserScanCache.get(path);
+  const current = snapshot ?? await stat(path).catch(() => null);
+  if (!current) return emptyUserScan();
+  if (cached && sameClaudeSnapshot(cached.snapshot, current)) {
+    if (claudeUserScanCache.get(path) === cached) cacheUserScan(path, cached);
+    return cached.result;
   }
-  const TAIL_BYTES = 64 * 1024;
-  const st = await stat(path).catch(() => null);
-  const fileSize = st?.size ?? 0;
-  // Small file (fits in one tail read): parse the whole thing with
-  // counts — no background scan needed. Large file: tail-only for
-  // immediate results (lastUserMessages, model, contextTokens), then
-  // queue a background full scan to backfill accurate counts.
-  const isSmall = fileSize <= TAIL_BYTES;
-  const tailText = await readTail(path, TAIL_BYTES);
-  const result: ClaudeUserScanResult = {
-    lastUserMessages: [],
-    userMessageCount: 0,
-    totalMessageCount: 0,
-    recentMessageCount: 0,
-  };
-  if (tailText) {
-    ingestUserScanLines(tailText, result, isSmall);
+  const prefix = cached && await canResumeUserScan(path, cached, current) ? cached : undefined;
+  const tailBytes = 64 * 1024;
+  let entry: UserScanCacheEntry;
+  if (prefix || current.size <= tailBytes) {
+    const full = await fullUserScan(path, current, prefix);
+    if (!full) return cached?.result ?? emptyUserScan();
+    entry = full;
+  } else {
+    const result = emptyUserScan();
+    const tail = await readTail(path, tailBytes);
+    ingestUserScanLines(tail, result);
+    const running = cached && isClaudeGrowth(cached.snapshot, current) ? cached.backfill : undefined;
+    entry = { snapshot: current, result, fullScanDone: false, backfill: running };
   }
-  if (isSmall && result.pricingUsage) result.pricingUsageExact = true;
-  if (mtimeMs !== undefined) {
-    const entry: UserScanCacheEntry = {
-      mtimeMs,
-      offset: fileSize,
-      result,
-      fullScanDone: isSmall,
-    };
-    claudeUserScanCache.set(path, entry);
-    if (claudeUserScanCache.size > MAX_CLAUDE_USER_SCAN_CACHE) {
-      const oldest = claudeUserScanCache.keys().next().value;
-      if (oldest !== undefined) claudeUserScanCache.delete(oldest);
-    }
-    if (!isSmall) queueBackgroundScan(path, mtimeMs);
+  if (mtimeMs !== undefined && claudeUserScanCache.get(path) === cached) {
+    cacheUserScan(path, entry);
+    if (!entry.fullScanDone && !entry.backfill) entry.backfill = queueBackgroundScan(path, entry);
   }
-  return result;
+  return entry.result;
+}
+
+/** Join the indexer's cold scan. A busy session can grow while that job
+ * runs, so catch up to the requested snapshot from its verified prefix.
+ * Never publish the tail-only estimate as a daily total. */
+export async function claudeDailyMessageCounts(
+  path: string, snapshot: Stats, cache: boolean,
+): Promise<ReadonlyMap<string, number> | undefined> {
+  const initial = cache ? claudeUserScanCache.get(path) : undefined;
+  if (initial?.backfill && (sameClaudeSnapshot(initial.snapshot, snapshot) ||
+      isClaudeGrowth(initial.snapshot, snapshot))) {
+    await initial.backfill;
+  }
+  const current = cache ? claudeUserScanCache.get(path) : undefined;
+  if (current?.daily && sameClaudeSnapshot(current.snapshot, snapshot)) return current.daily;
+  const prefix = current && await canResumeUserScan(path, current, snapshot) ? current : undefined;
+  const full = await fullUserScan(path, snapshot, prefix);
+  if (full && cache && (!current || prefix) && claudeUserScanCache.get(path) === current) {
+    cacheUserScan(path, full);
+  }
+  return full?.daily;
 }
 
 // ---------------------------------------------------------------------------
@@ -1457,12 +1529,7 @@ const UUID_RE =
  *  path + mtime. Returns null if nothing usable is found. */
 async function bestSubagentFile(
   sessionDir: string,
-): Promise<{
-  path: string;
-  mtimeMs: number;
-  mtime: Date;
-  size: number;
-} | null> {
+): Promise<{ path: string; stats: Stats } | null> {
   const subDir = join(sessionDir, "subagents");
   let entries: string[];
   try {
@@ -1470,25 +1537,13 @@ async function bestSubagentFile(
   } catch {
     return null;
   }
-  let best: {
-    path: string;
-    mtimeMs: number;
-    mtime: Date;
-    size: number;
-  } | null = null;
+  let best: { path: string; stats: Stats } | null = null;
   for (const e of entries) {
     if (!e.endsWith(".jsonl")) continue;
     const full = join(subDir, e);
     try {
       const st = await stat(full);
-      if (!best || st.mtimeMs > best.mtimeMs) {
-        best = {
-          path: full,
-          mtimeMs: st.mtimeMs,
-          mtime: st.mtime,
-          size: st.size,
-        };
-      }
+      if (!best || st.mtimeMs > best.stats.mtimeMs) best = { path: full, stats: st };
     } catch {
       // skip unreadable
     }
@@ -1501,11 +1556,11 @@ async function bestSubagentFile(
 async function claudeSessionFromFile(
   sessionPath: string,
   sessionId: string,
-  fileStat: { mtimeMs: number; mtime: Date; size: number },
+  fileStat: Stats,
 ): Promise<AgentSession | null> {
-  const meta = await readClaudeSessionMeta(sessionPath, fileStat.mtimeMs);
+  const meta = await readClaudeSessionMeta(sessionPath, fileStat.mtimeMs, fileStat);
   if (!meta.cwd) return null;
-  const userStats = await scanClaudeUserMessages(sessionPath, fileStat.mtimeMs);
+  const userStats = await scanClaudeUserMessages(sessionPath, fileStat.mtimeMs, fileStat);
   return {
     agent: "claude",
     cwd: resolve(meta.cwd),
@@ -1595,7 +1650,7 @@ export async function scanClaude(
           try {
             const best = await bestSubagentFile(sessionDir);
             if (!best) return null;
-            return await claudeSessionFromFile(best.path, entry.name, best);
+            return await claudeSessionFromFile(best.path, entry.name, best.stats);
           } catch {
             return null;
           }

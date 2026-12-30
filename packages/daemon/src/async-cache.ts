@@ -94,7 +94,8 @@ export interface StaleWhileRevalidateOptions<T> {
 }
 
 export interface StaleWhileRevalidateCache<T> {
-  get(): Promise<T>;
+  /** Fresh readers join an expired refresh instead of receiving the previous value. */
+  get(options?: { waitForRefresh?: boolean }): Promise<T>;
   clear(): void;
 }
 
@@ -123,12 +124,12 @@ export function createStaleWhileRevalidateCache<T>({
   };
 
   return {
-    async get(): Promise<T> {
+    async get({ waitForRefresh = false } = {}) {
       const now = clock();
       if (cache && now - cache.at < ttlMs) {
         return cache.value;
       }
-      if (cache) {
+      if (cache && !waitForRefresh) {
         if (!inflight) void refresh().catch((err) => onRefreshError?.(err));
         return cache.value;
       }

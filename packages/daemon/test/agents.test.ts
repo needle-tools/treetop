@@ -5,8 +5,9 @@
  */
 
 import { test, expect, describe } from "bun:test";
+import { appendFileSync } from "node:fs";
 import { Database } from "bun:sqlite";
-import { mkdtemp, mkdir, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -16,6 +17,7 @@ import {
   readJsonlField,
   readClaudeSessionMeta,
   clearClaudeMetaCache,
+  scanClaudeJsonl,
   scanClaudeUserMessages,
   clearClaudeUserScanCache,
   scanCodexMessageCount,
@@ -312,6 +314,24 @@ describe("readClaudeSessionMeta", () => {
     expect(second.title).toBe("hello");
   });
 
+  test("session list and tooltip agree after a same-mtime append", async () => {
+    const root = await tempDir();
+    const dir = join(root, "project");
+    await mkdir(dir);
+    const file = join(dir, "demo.jsonl");
+    const line = (content: string) => JSON.stringify({
+      type: "user", cwd: "/example", message: { content },
+    }) + "\n";
+    await writeFile(file, line("first"));
+    await utimes(file, 1000, 1000);
+    expect((await scanClaude(root))[0]?.lastUserMessage).toBe("first");
+    await writeFile(file, line("second"), { flag: "a" });
+    await utimes(file, 1000, 1000);
+    expect((await scanClaude(root))[0]).toMatchObject({
+      lastUserMessage: "second", lastUserMessages: ["first", "second"], messageCount: 2,
+    });
+  });
+
   test("invalidates cache when mtimeMs changes", async () => {
     clearClaudeMetaCache();
     const dir = await tempDir();
@@ -350,6 +370,154 @@ describe("readClaudeSessionMeta", () => {
 });
 
 describe("scanClaudeUserMessages", () => {
+  test("racing readers publish one append and keep previous UI snapshots immutable", async () => {
+    const file = join(await tempDir(), "live.jsonl");
+    const assistant = (tokens: number) => JSON.stringify({
+      type: "assistant", message: { model: "test", usage: { input_tokens: tokens } },
+    }) + "\n";
+    await writeFile(file, assistant(11));
+    const first = await scanClaudeUserMessages(file, 1);
+    await writeFile(file, assistant(13), { flag: "a" });
+    const results = await Promise.all(Array.from({ length: 6 }, () =>
+      scanClaudeUserMessages(file, 2)));
+    for (const result of results) {
+      expect(result.totalMessageCount).toBe(2);
+      expect(result.pricingUsage?.[0]?.usage.input).toBe(24);
+      expect(result.lastContextTokens).toBe(13);
+    }
+    expect(first.totalMessageCount).toBe(1);
+    expect(first.pricingUsage?.[0]?.usage.input).toBe(11);
+  });
+
+  test("a split UTF-8 prompt and first usage survive incremental reads, even with one mtime", async () => {
+    const file = join(await tempDir(), "split.jsonl");
+    const user = Buffer.from('{"type":"user","message":{"content":"hi 🌲"}}\r\n');
+    const split = user.indexOf("🌲") + 2;
+    const assistant = '{"type":"assistant","message":{"usage":{"input_tokens":42}}}';
+    await writeFile(file, user.subarray(0, split));
+    expect((await scanClaudeUserMessages(file, 1)).totalMessageCount).toBe(0);
+    await writeFile(file, Buffer.concat([user.subarray(split), Buffer.from(assistant.slice(0, -2))]), { flag: "a" });
+    const partial = await scanClaudeUserMessages(file, 1);
+    expect(partial.lastUserMessages).toEqual(["hi 🌲"]);
+    expect(partial.totalMessageCount).toBe(1);
+    await writeFile(file, "}}", { flag: "a" });
+    const complete = await scanClaudeUserMessages(file, 1);
+    expect(complete.totalMessageCount).toBe(2);
+    expect(complete.lastContextTokens).toBe(42);
+    expect(complete.pricingUsageExact).toBe(true);
+    await writeFile(file, "\n", { flag: "a" });
+    expect(await scanClaudeUserMessages(file, 1)).toEqual(complete);
+  });
+
+  test("a longer replacement log discards old messages and pricing", async () => {
+    const file = join(await tempDir(), "rewritten.jsonl");
+    await writeFile(file, '{"type":"assistant","message":{"usage":{"input_tokens":10}}}\n');
+    await scanClaudeUserMessages(file, 1);
+    await writeFile(file, '{"type":"user","message":{"content":"new conversation after a rewrite"}}\n');
+    const result = await scanClaudeUserMessages(file, 2);
+    expect(result.firstUserMessage).toBe("new conversation after a rewrite");
+    expect(result.lastContextTokens).toBeUndefined();
+    expect(result.pricingUsage).toBeUndefined();
+    expect(result.totalMessageCount).toBe(1);
+  });
+
+  test("full scans stop at their opening size even while more records arrive", async () => {
+    const file = join(await tempDir(), "active.jsonl");
+    const text = "a".repeat(300_000) + "\n";
+    await writeFile(file, text);
+    const batches: string[] = [];
+    const size = await scanClaudeJsonl(file, (batch) => {
+      if (!batches.length) appendFileSync(file, "next\n");
+      batches.push(batch);
+    });
+    expect(size).toBe(text.length);
+    expect(batches).toEqual([text.trimEnd()]);
+  });
+
+  test("backfill cannot replace a newer truncated session with old counts", async () => {
+    const file = join(await tempDir(), "compact.jsonl");
+    await writeFile(file, '{"type":"user","message":{"content":"old"}}\n'.repeat(5000));
+    expect((await scanClaudeUserMessages(file, 1)).totalMessageCount).toBe(0);
+    await writeFile(file, '{"type":"user","message":{"content":"new"}}\n');
+    const fresh = await scanClaudeUserMessages(file, 2);
+    expect(fresh.firstUserMessage).toBe("new");
+    await Bun.sleep(125);
+    expect(await scanClaudeUserMessages(file, 2)).toBe(fresh);
+  });
+
+  test("full scans deliver batches of whole lines with exact byte offsets", async () => {
+    const file = join(await tempDir(), "large.jsonl");
+    const prefix = '{"type":"user","message":{"content":"';
+    const lines = [
+      prefix + "x".repeat(256 * 1024 - prefix.length - 1) + '🌲"}}',
+      JSON.stringify({ type: "assistant", content: "a".repeat(300_000) }),
+      JSON.stringify({ type: "user", message: { content: "last" } }),
+    ];
+    const body = lines.join("\n");
+    await writeFile(file, body);
+    const batches: string[] = [];
+    const offset = await scanClaudeJsonl(file, (batch) => batches.push(batch));
+    expect(batches.length).toBeGreaterThan(1);
+    expect(batches.flatMap((batch) => batch.split("\n"))).toEqual(lines);
+    expect(offset).toBe(Buffer.byteLength(body));
+  });
+
+  test("backfill finishes while fresh tail polls keep appending messages", async () => {
+    const file = join(await tempDir(), "growing.jsonl");
+    const line = (n: number) => JSON.stringify({ type: "user", message: { content: String(n) } }) + "\n";
+    await writeFile(file, line(0).repeat(3000));
+    expect((await scanClaudeUserMessages(file, 1)).totalMessageCount).toBe(0);
+    for (let i = 1; i <= 80; i++) {
+      await Bun.sleep(10);
+      await writeFile(file, line(i), { flag: "a" });
+      const result = await scanClaudeUserMessages(file, i + 1);
+      expect(result.lastUserMessages.at(-1)).toBe(String(i));
+      if (result.totalMessageCount > 0) {
+        expect(result.totalMessageCount).toBe(3000 + i);
+        expect(result.firstUserMessage).toBe("0");
+        return;
+      }
+    }
+    throw new Error("Every append restarted backfill");
+  });
+
+  test("a short unterminated line cannot hide a rewritten preceding record", async () => {
+    const file = join(await tempDir(), "replaced.jsonl");
+    const line = (value: string) => JSON.stringify({ type: "user", message: { content: value } }) + "\n";
+    await writeFile(file, line("old") + "{");
+    await scanClaudeUserMessages(file, 1);
+    await writeFile(file, line("new") + line("last"));
+    const next = await scanClaudeUserMessages(file, 2);
+    expect(next.lastUserMessages).toEqual(["new", "last"]);
+  });
+
+  test("background scans count long records and resume at the next byte", async () => {
+    const file = join(await tempDir(), "large.jsonl");
+    const lines = [
+      JSON.stringify({ type: "user", message: { content: "🌲 begin" } }),
+      JSON.stringify({
+        type: "assistant",
+        message: { content: "a".repeat(270_000), usage: { input_tokens: 123 } },
+      }),
+      JSON.stringify({ type: "user", message: { content: "second" } }),
+    ];
+    await writeFile(file, lines.join("\n"));
+    let result = await scanClaudeUserMessages(file, 1);
+    expect(result.totalMessageCount).toBe(0);
+    for (let i = 0; i < 100 && !result.pricingUsageExact; i++) {
+      await Bun.sleep(10);
+      result = await scanClaudeUserMessages(file, 1);
+    }
+    expect(result.totalMessageCount).toBe(3);
+    expect(result.lastUserMessages).toEqual(["🌲 begin", "second"]);
+    expect(result.lastContextTokens).toBe(123);
+    expect(result.pricingUsageExact).toBe(true);
+    await writeFile(file, "\n" + lines[2], { flag: "a" });
+    const next = await scanClaudeUserMessages(file, 2);
+    expect(next.totalMessageCount).toBe(4);
+    expect(next.lastUserMessages).toEqual(["🌲 begin", "second", "second"]);
+  });
+
   test("returns empty stats when the file is missing", async () => {
     expect(await scanClaudeUserMessages("/no/such/file")).toEqual({
       lastUserMessages: [],
@@ -769,12 +937,7 @@ describe("scanClaudeUserMessages", () => {
       message: { content: [{ type: "text", text: "reply" }] },
     });
     await writeFile(file, line1 + "\n" + line2 + "\n");
-    const st1 = (await import("node:fs/promises")).statSync
-      ? undefined
-      : undefined;
-    // First scan with mtimeMs to populate cache + trigger background scan.
-    const { stat: fsStat } = await import("node:fs/promises");
-    const s1 = await fsStat(file);
+    const s1 = await stat(file);
     const first = await scanClaudeUserMessages(file, s1.mtimeMs);
     // Small file → full scan inline, counts are accurate immediately.
     expect(first.userMessageCount).toBe(1);
@@ -788,7 +951,7 @@ describe("scanClaudeUserMessages", () => {
       message: { content: "second prompt" },
     });
     await appendFile(file, line3 + "\n");
-    const s2 = await fsStat(file);
+    const s2 = await stat(file);
     const second = await scanClaudeUserMessages(file, s2.mtimeMs);
     // Incremental: only the appended bytes were parsed.
     expect(second.userMessageCount).toBe(2);

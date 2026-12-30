@@ -1684,20 +1684,26 @@ let repsCacheGen = 0;
 // minute freshness is overkill, and detectAgents() walks the whole
 // ~/.claude + ~/.codex tree which is the bulk of the cost.
 const AGENT_USAGE_CACHE_MS = 60_000;
-let agentUsageCache: {
-  at: number;
-  value: Awaited<ReturnType<typeof computeAgentUsage>> | null;
-} = { at: 0, value: null };
+const agentUsageCache = createStaleWhileRevalidateCache({
+  ttlMs: AGENT_USAGE_CACHE_MS,
+  load: async () => computeAgentUsage(await sharedDetectAgents(), Date.now(), {
+    skipClaudeTopSessions: true,
+  }),
+});
 
-// /api/agent-usage/claude-top-sessions has its own cache because it's
-// served from a different route now — top-sessions is the slowest
-// part of the report (full JSONL scan over every Claude session
-// active in the past week) so the tooltip fetches it lazily after
-// the main payload lands. Same 60s TTL.
-let claudeTopSessionsCache: {
-  at: number;
-  value: Awaited<ReturnType<typeof topClaudeSessionsByTokens>> | null;
-} = { at: 0, value: null };
+// Keep the expensive per-token ranking lazy and independent of the chip.
+// Concurrent readers share one scan even when it lasts several poll periods.
+const claudeTopSessionsCache = createStaleWhileRevalidateCache({
+  ttlMs: AGENT_USAGE_CACHE_MS,
+  load: async () => {
+    const [agents, titles] = await Promise.all([
+      sharedDetectAgents(),
+      workspace.listSessionTitles(),
+    ]);
+    const enriched = agents.map((s) => withSessionTitles(s, titles));
+    return topClaudeSessionsByTokens(enriched, Date.now(), 5);
+  },
+});
 
 // detectAgents() walks ~/.claude + ~/.codex + workspaceStorage and is often
 // the slowest part of /api/repos in a long-lived dashboard. The first scan
@@ -4221,19 +4227,7 @@ const server = Bun.serve<TermWsData, never>({
       // renders a spinner in the tooltip slot until it arrives. Keeps
       // the bars + live numbers visible quickly.
       if (url.pathname === "/api/agent-usage" && req.method === "GET") {
-        const now = Date.now();
-        if (
-          agentUsageCache.value &&
-          now - agentUsageCache.at < AGENT_USAGE_CACHE_MS
-        ) {
-          return json(agentUsageCache.value);
-        }
-        const agents = await sharedDetectAgents();
-        const report = await computeAgentUsage(agents, now, {
-          skipClaudeTopSessions: true,
-        });
-        agentUsageCache = { at: now, value: report };
-        return json(report);
+        return json(await agentUsageCache.get({ waitForRefresh: true }));
       }
 
       // GET /api/agent-usage/claude-top-sessions — slow companion to
@@ -4246,24 +4240,7 @@ const server = Bun.serve<TermWsData, never>({
         url.pathname === "/api/agent-usage/claude-top-sessions" &&
         req.method === "GET"
       ) {
-        const now = Date.now();
-        if (
-          claudeTopSessionsCache.value &&
-          now - claudeTopSessionsCache.at < AGENT_USAGE_CACHE_MS
-        ) {
-          return json({ claudeTopSessions: claudeTopSessionsCache.value });
-        }
-        // Merge the workspace's manual session titles into the agents
-        // list before computing — same pattern as /api/agents — so the
-        // Top-Sessions list shows whatever the user renamed sessions to
-        // rather than the auto-derived first-prompt title.
-        const [agents, titles] = await Promise.all([
-          sharedDetectAgents(),
-          workspace.listSessionTitles(),
-        ]);
-        const enriched = agents.map((s) => withSessionTitles(s, titles));
-        const top = await topClaudeSessionsByTokens(enriched, now, 5);
-        claudeTopSessionsCache = { at: now, value: top };
+        const top = await claudeTopSessionsCache.get({ waitForRefresh: true });
         return json({ claudeTopSessions: top });
       }
 

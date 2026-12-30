@@ -7,7 +7,7 @@ import {
   clearClaudeTokenScanCache,
   floorToHourMs,
 } from "../src/agent-usage";
-import type { AgentSession } from "../src/agents";
+import { scanClaudeUserMessages, type AgentSession } from "../src/agents";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -150,6 +150,78 @@ describe("computeAgentUsage — Claude (per-date buckets)", () => {
 });
 
 describe("scanClaudeDailyBuckets", () => {
+  test("daily counts and the index share a complete snapshot and repair the same unfinished record", async () => {
+    const file = join(await mkdtemp(join(tmpdir(), "usage-index-")), "shared.jsonl");
+    const row = (day: number, content: unknown, isMeta = false) => JSON.stringify({
+      type: "user", timestamp: `2026-03-0${day}T12:00:00Z`, isMeta, message: { content },
+    });
+    const tail = row(2, "Later");
+    await writeFile(file, [
+      row(1, "First"), row(1, "System context", true),
+      row(1, [{ type: "tool_result", content: "x".repeat(300_000) }]),
+      tail.slice(0, -2),
+    ].join("\n"));
+    const daily = () => scanClaudeDailyBuckets(file, 1);
+    const index = () => scanClaudeUserMessages(file, 1);
+    const first = await daily();
+    expect([...first]).toEqual([["2026-03-01", { messages: 2 }]]);
+    // An independent cold index only has a tail and reports no exact count.
+    // Once daily usage is ready the full index should already be available.
+    expect((await index()).totalMessageCount).toBe(1);
+    await writeFile(file, tail.slice(-2), { flag: "a" });
+    const [updated, indexed] = await Promise.all([daily(), index()]);
+    expect(updated.get("2026-03-02")?.messages).toBe(1);
+    expect(indexed.totalMessageCount).toBe(2);
+    expect(first.has("2026-03-02")).toBe(false);
+    await writeFile(file, "\n" + row(2, "Last"), { flag: "a" });
+    expect((await daily()).get("2026-03-02")?.messages).toBe(2);
+    expect((await index()).totalMessageCount).toBe(3);
+  });
+
+  test("growing logs refresh daily and token totals with unchanged mtime and partial writes", async () => {
+    const file = join(await mkdtemp(join(tmpdir(), "usage-live-")), "active.jsonl");
+    const line = JSON.stringify({
+      type: "assistant", timestamp: "2026-01-02T00:00:00Z",
+      message: { usage: { input_tokens: 3, cache_read_input_tokens: 4 } },
+    });
+    await writeFile(file, line + "\n" + line.slice(0, -2));
+    const daily = () => scanClaudeDailyBuckets(file, 1);
+    const tokens = () => scanClaudeSessionTokenTotals(file, 1, 0);
+    const first = await daily();
+    expect(first.get("2026-01-02")?.messages).toBe(1);
+    expect((await tokens()).totalTokens).toBe(3);
+    await writeFile(file, "}}", { flag: "a" });
+    expect((await daily()).get("2026-01-02")?.messages).toBe(2);
+    expect((await tokens()).totalTokens).toBe(7);
+    expect(first.get("2026-01-02")?.messages).toBe(1);
+    await writeFile(file, line + "\n");
+    expect((await daily()).get("2026-01-02")?.messages).toBe(1);
+    expect((await tokens()).totalTokens).toBe(3);
+  });
+
+  test("both aggregations scan across chunks and refresh after an append", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "supergit-agent-usage-"));
+    const file = join(dir, "large.jsonl");
+    const assistant = JSON.stringify({
+      type: "assistant",
+      timestamp: "2026-05-22T00:00:00Z",
+      message: { usage: { input_tokens: 5, output_tokens: 2 } },
+    });
+    const tool = JSON.stringify({
+      type: "user",
+      timestamp: "2026-05-22T00:00:01Z",
+      message: { content: [{ type: "tool_result", content: "🌲".repeat(75_000) }] },
+    });
+    await writeFile(file, [assistant, tool, "{", assistant].join("\r\n"));
+    const daily = (mtime: number) => scanClaudeDailyBuckets(file, mtime);
+    const tokens = (mtime: number) => scanClaudeSessionTokenTotals(file, mtime, 0);
+    expect((await daily(1)).get("2026-05-22")?.messages).toBe(2);
+    expect((await tokens(1)).totalTokens).toBe(14);
+    await writeFile(file, "\n" + assistant, { flag: "a" });
+    expect((await daily(2)).get("2026-05-22")?.messages).toBe(3);
+    expect((await tokens(2)).totalTokens).toBe(21);
+  });
+
   test("buckets user + assistant turns by UTC date from each line's timestamp", async () => {
     clearClaudeDailyCache();
     const dir = await mkdtemp(join(tmpdir(), "supergit-agent-usage-"));

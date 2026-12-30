@@ -95,6 +95,28 @@ test("background refresh returns immediately and joins the real work until compl
 });
 
 describe("createStaleWhileRevalidateCache", () => {
+  test("fresh readers join a slow refresh and get a full TTL after it finishes", async () => {
+    let now = 0;
+    let calls = 0;
+    const pending = Promise.withResolvers<number>();
+    const cache = createStaleWhileRevalidateCache({
+      ttlMs: 100, clock: () => now,
+      load: async () => ++calls === 1 ? 1 : pending.promise,
+    });
+    const read = () => cache.get({ waitForRefresh: true });
+    expect(await read()).toBe(1);
+    now = 100;
+    const first = read();
+    now = 350;
+    const second = read();
+    expect(await cache.get()).toBe(1);
+    pending.resolve(2);
+    expect(await Promise.all([first, second])).toEqual([2, 2]);
+    now = 449;
+    expect(await read()).toBe(2);
+    expect(calls).toBe(2);
+  });
+
   test("seeded telemetry returns immediately and shares a slow first scan", async () => {
     let calls = 0,
       release!: (value: number[]) => void;

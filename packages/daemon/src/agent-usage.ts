@@ -13,8 +13,9 @@
  * engaged-time, top-repo, etc.).
  */
 
+import type { Stats } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
-import type { AgentKind, AgentSession } from "./agents";
+import { claudeDailyMessageCounts, sameClaudeSnapshot, scanClaudeJsonl, type AgentKind, type AgentSession } from "./agents";
 import { createLimiter } from "./concurrency";
 
 /** Set `SUPERGIT_USAGE_INSTRUMENT=1` to log every scan timing
@@ -51,13 +52,12 @@ interface AggregateStats {
   sessionsScanned: number;
   cacheHits: number;
   totalScanMs: number;
-  walkMs: number;
 }
 
 function logAggregate(label: string, ms: number, s: AggregateStats): void {
   if (VERBOSE_INSTRUMENT || ms >= SLOW_SCAN_MS) {
     console.log(
-      `[usage] ${label} total=${ms.toFixed(1)}ms  walk=${s.walkMs.toFixed(1)}ms  considered=${s.sessionsConsidered} scanned=${s.sessionsScanned} hits=${s.cacheHits} scan-sum=${s.totalScanMs.toFixed(1)}ms`,
+      `[usage] ${label} total=${ms.toFixed(1)}ms  considered=${s.sessionsConsidered} scanned=${s.sessionsScanned} hits=${s.cacheHits} scan-sum=${s.totalScanMs.toFixed(1)}ms`,
     );
   }
 }
@@ -185,7 +185,7 @@ interface DailyBucket {
  *  staleness without re-reading content. */
 const claudeDailyCache = new Map<
   string,
-  { mtimeMs: number; result: Map<string, DailyBucket> }
+  { snapshot: Stats; result: Map<string, DailyBucket> }
 >();
 const MAX_CLAUDE_DAILY_CACHE = 5000;
 
@@ -193,15 +193,45 @@ export function clearClaudeDailyCache(): void {
   claudeDailyCache.clear();
 }
 
+// The shared reader yields to the event loop between bounded reads, even
+// when a session has thousands of skipped tool rows or very large records.
+async function scanClaudeTurns(
+  path: string,
+  stats: ScanStats,
+  snapshot: Stats,
+  visit: (turn: Record<string, unknown>) => void,
+): Promise<boolean> {
+  const offset = await scanClaudeJsonl(path, (batch) => {
+    for (const line of batch.split("\n")) {
+      if (!line) continue;
+      stats.linesScanned++;
+      if (!line.includes('"type":"assistant"')) continue;
+      let obj: Record<string, unknown>;
+      try {
+        obj = JSON.parse(line);
+      } catch {
+        continue; // Malformed or partially written turn.
+      }
+      stats.linesParsed++;
+      if (obj.type === "assistant") visit(obj);
+    }
+  }, { start: 0, end: snapshot.size, snapshot });
+  if (offset === null) return false;
+  stats.bytesRead = offset;
+  return true;
+}
+
 export async function scanClaudeDailyBuckets(
   path: string,
-  mtimeMs?: number,
+  version?: number | Stats,
 ): Promise<Map<string, DailyBucket>> {
   const startMs = performance.now();
   const stats: ScanStats = { bytesRead: 0, linesScanned: 0, linesParsed: 0, cacheHit: false };
-  if (mtimeMs !== undefined) {
+  const snapshot = typeof version === "object" ? version : await stat(path).catch(() => null);
+  if (!snapshot) return new Map();
+  if (version !== undefined) {
     const cached = claudeDailyCache.get(path);
-    if (cached && cached.mtimeMs === mtimeMs) {
+    if (cached && sameClaudeSnapshot(cached.snapshot, snapshot)) {
       // LRU touch.
       claudeDailyCache.delete(path);
       claudeDailyCache.set(path, cached);
@@ -210,88 +240,17 @@ export async function scanClaudeDailyBuckets(
       return cached.result;
     }
   }
-  let content: string;
-  try {
-    content = await readFile(path, "utf-8");
-  } catch {
-    logScan("scanDaily", path, performance.now() - startMs, stats);
-    return new Map();
-  }
-  stats.bytesRead = content.length;
+  const counts = await claudeDailyMessageCounts(path, snapshot, version !== undefined);
   const buckets = new Map<string, DailyBucket>();
-  // Yield to the event loop every N parsed objects. 233 sessions running
-  // this loop in parallel (Promise.all in buildClaudeDailyTotals) used to
-  // freeze the daemon for 90+ seconds on cold start — each callback body
-  // ran a synchronous JSON.parse loop over a 20K-line file, queuing every
-  // HTTP request behind it. The SPA's initial fetches timed out, the
-  // window opened but never mounted, and Edge/WebView2 showed "Not
-  // responding." Awaiting setImmediate (Bun.sleep(0) is also fine) lets
-  // queued requests interleave between batches. 500 picked so the per-
-  // yield overhead stays << one batch's work (~1ms parse).
-  const YIELD_EVERY = 500;
-  let sinceYield = 0;
-  const lines = content.split("\n");
-  for (const line of lines) {
-    if (!line) continue;
-    stats.linesScanned++;
-    // Cheap prefilter — most lines are tool-call deltas and content
-    // chunks that we don't bucket. The JSON.parse path is hot.
-    if (
-      !line.includes('"type":"user"') &&
-      !line.includes('"type":"assistant"')
-    ) {
-      continue;
-    }
-    let obj: Record<string, unknown>;
-    try {
-      obj = JSON.parse(line) as Record<string, unknown>;
-      stats.linesParsed++;
-    } catch {
-      continue;
-    }
-    if (++sinceYield >= YIELD_EVERY) {
-      sinceYield = 0;
-      await new Promise<void>((r) => setImmediate(r));
-    }
-    const type = obj.type;
-    if (type !== "user" && type !== "assistant") continue;
-    const ts = typeof obj.timestamp === "string" ? obj.timestamp : undefined;
-    if (!ts || ts.length < 10) continue;
-
-    // Skip tool-result-only "user" turns — these are responses from
-    // the tool harness, not the human user. Counting them would
-    // double-count assistant turns that triggered tools.
-    if (type === "user") {
-      const msg = obj.message as { content?: unknown } | undefined;
-      const content = msg?.content;
-      if (Array.isArray(content) && content.length > 0) {
-        const onlyTool = content.every(
-          (b) =>
-            typeof b === "object" &&
-            b !== null &&
-            (b as { type?: unknown }).type === "tool_result",
-        );
-        if (onlyTool) continue;
-      }
-    }
-
-    // UTC date bucketing. Local-timezone bucketing would be marginally
-    // more accurate near midnight but would invalidate the mtime cache
-    // when the user changes TZ; the rolling 24h window absorbs the
-    // edge cases anyway.
-    const date = ts.slice(0, 10);
-    const entry = buckets.get(date) ?? { messages: 0 };
-    entry.messages++;
-    buckets.set(date, entry);
-  }
-  if (mtimeMs !== undefined) {
-    claudeDailyCache.set(path, { mtimeMs, result: buckets });
+  if (!counts) return buckets;
+  for (const [date, messages] of counts) buckets.set(date, { messages });
+  if (version !== undefined) {
+    claudeDailyCache.set(path, { snapshot, result: buckets });
     if (claudeDailyCache.size > MAX_CLAUDE_DAILY_CACHE) {
       const oldest = claudeDailyCache.keys().next().value;
       if (oldest !== undefined) claudeDailyCache.delete(oldest);
     }
   }
-  logScan("scanDaily", path, performance.now() - startMs, stats);
   return buckets;
 }
 
@@ -323,7 +282,7 @@ const CACHE_READ_WEIGHT = 0.1;
  *  of the same file produce independent (correct) results. */
 const claudeTokenScanCache = new Map<
   string,
-  { mtimeMs: number; sinceMs: number; result: ClaudeSessionTokenTotals }
+  { snapshot: Stats; result: ClaudeSessionTokenTotals }
 >();
 const MAX_CLAUDE_TOKEN_SCAN_CACHE = 5000;
 
@@ -338,22 +297,12 @@ export function clearClaudeTokenScanCache(): void {
  *  thinking/tool/output. */
 export async function scanClaudeSessionTokenTotals(
   path: string,
-  mtimeMs: number | undefined,
+  version: number | Stats | undefined,
   sinceMs: number,
 ): Promise<ClaudeSessionTokenTotals> {
   const startMs = performance.now();
   const stats: ScanStats = { bytesRead: 0, linesScanned: 0, linesParsed: 0, cacheHit: false };
   const cacheKey = `${path}|${sinceMs}`;
-  if (mtimeMs !== undefined) {
-    const cached = claudeTokenScanCache.get(cacheKey);
-    if (cached && cached.mtimeMs === mtimeMs && cached.sinceMs === sinceMs) {
-      claudeTokenScanCache.delete(cacheKey);
-      claudeTokenScanCache.set(cacheKey, cached);
-      stats.cacheHit = true;
-      logScan("scanToken", path, performance.now() - startMs, stats);
-      return cached.result;
-    }
-  }
   const zero: ClaudeSessionTokenTotals = {
     inputTokens: 0,
     outputTokens: 0,
@@ -361,44 +310,26 @@ export async function scanClaudeSessionTokenTotals(
     cacheCreationTokens: 0,
     totalTokens: 0,
   };
-  let content: string;
-  try {
-    content = await readFile(path, "utf-8");
-  } catch {
-    logScan("scanToken", path, performance.now() - startMs, stats);
-    return zero;
+  const snapshot = typeof version === "object" ? version : await stat(path).catch(() => null);
+  if (!snapshot) return zero;
+  if (version !== undefined) {
+    const cached = claudeTokenScanCache.get(cacheKey);
+    if (cached && sameClaudeSnapshot(cached.snapshot, snapshot)) {
+      claudeTokenScanCache.delete(cacheKey);
+      claudeTokenScanCache.set(cacheKey, cached);
+      stats.cacheHit = true;
+      logScan("scanToken", path, performance.now() - startMs, stats);
+      return cached.result;
+    }
   }
-  stats.bytesRead = content.length;
   let inputTokens = 0;
   let outputTokens = 0;
   let cacheReadTokens = 0;
   let cacheCreationTokens = 0;
-  // Same event-loop yield as scanClaudeDailyBuckets — see that function's
-  // comment for the cold-start "Not responding" backstory. Both scanners
-  // run from buildClaudeDailyTotals / topClaudeSessionsByTokens under
-  // Promise.all over 200+ sessions, so either one can starve the loop.
-  const YIELD_EVERY = 500;
-  let sinceYield = 0;
-  for (const line of content.split("\n")) {
-    if (!line) continue;
-    stats.linesScanned++;
-    // Cheap prefilter — only assistant turns carry usage blocks.
-    if (!line.includes('"type":"assistant"')) continue;
-    let obj: Record<string, unknown>;
-    try {
-      obj = JSON.parse(line) as Record<string, unknown>;
-      stats.linesParsed++;
-    } catch {
-      continue;
-    }
-    if (++sinceYield >= YIELD_EVERY) {
-      sinceYield = 0;
-      await new Promise<void>((r) => setImmediate(r));
-    }
-    if (obj.type !== "assistant") continue;
+  const complete = await scanClaudeTurns(path, stats, snapshot, (obj) => {
     const ts =
       typeof obj.timestamp === "string" ? Date.parse(obj.timestamp) : NaN;
-    if (Number.isNaN(ts) || ts < sinceMs) continue;
+    if (Number.isNaN(ts) || ts < sinceMs) return;
     const msg = obj.message as { usage?: unknown } | undefined;
     const usage = msg?.usage as
       | {
@@ -408,7 +339,7 @@ export async function scanClaudeSessionTokenTotals(
           cache_creation_input_tokens?: unknown;
         }
       | undefined;
-    if (!usage || typeof usage !== "object") continue;
+    if (!usage || typeof usage !== "object") return;
     if (typeof usage.input_tokens === "number")
       inputTokens += usage.input_tokens;
     if (typeof usage.output_tokens === "number")
@@ -417,6 +348,10 @@ export async function scanClaudeSessionTokenTotals(
       cacheReadTokens += usage.cache_read_input_tokens;
     if (typeof usage.cache_creation_input_tokens === "number")
       cacheCreationTokens += usage.cache_creation_input_tokens;
+  });
+  if (!complete) {
+    logScan("scanToken", path, performance.now() - startMs, stats);
+    return zero;
   }
   const result: ClaudeSessionTokenTotals = {
     inputTokens,
@@ -430,8 +365,8 @@ export async function scanClaudeSessionTokenTotals(
         CACHE_READ_WEIGHT * cacheReadTokens,
     ),
   };
-  if (mtimeMs !== undefined) {
-    claudeTokenScanCache.set(cacheKey, { mtimeMs, sinceMs, result });
+  if (version !== undefined) {
+    claudeTokenScanCache.set(cacheKey, { snapshot, result });
     if (claudeTokenScanCache.size > MAX_CLAUDE_TOKEN_SCAN_CACHE) {
       const oldest = claudeTokenScanCache.keys().next().value;
       if (oldest !== undefined) claudeTokenScanCache.delete(oldest);
@@ -463,7 +398,6 @@ export async function topClaudeSessionsByTokens(
     sessionsScanned: 0,
     cacheHits: 0,
     totalScanMs: 0,
-    walkMs: 0,
   };
   const results = await Promise.all(
     sessions.map((s) =>
@@ -471,26 +405,19 @@ export async function topClaudeSessionsByTokens(
         if (s.agent !== "claude") return null;
         const lastActive = Date.parse(s.lastActive);
         if (Number.isNaN(lastActive) || lastActive < cutoffMtime) return null;
-        let mtimeMs: number | undefined;
+        let snapshot: Stats;
         try {
-          const st = await stat(s.source);
-          mtimeMs = st.mtimeMs;
+          snapshot = await stat(s.source);
         } catch {
           return null;
         }
         agg.sessionsScanned++;
         const cacheKey = `${s.source}|${sinceMs}`;
-        const wasCacheHit =
-          mtimeMs !== undefined &&
-          (() => {
-            const c = claudeTokenScanCache.get(cacheKey);
-            return c?.mtimeMs === mtimeMs && c?.sinceMs === sinceMs;
-          })();
-        if (wasCacheHit) agg.cacheHits++;
+        if (sameClaudeSnapshot(claudeTokenScanCache.get(cacheKey)?.snapshot, snapshot)) agg.cacheHits++;
         const scanStart = performance.now();
         const totals = await scanClaudeSessionTokenTotals(
           s.source,
-          mtimeMs,
+          snapshot,
           sinceMs,
         );
         agg.totalScanMs += performance.now() - scanStart;
@@ -509,7 +436,6 @@ export async function topClaudeSessionsByTokens(
       }),
     ),
   );
-  agg.walkMs = performance.now() - startMs - agg.totalScanMs;
   const populated = results.filter((r): r is ClaudeTopSession => r !== null);
   populated.sort((a, b) => b.totalTokens - a.totalTokens);
   logAggregate("topSessions", performance.now() - startMs, agg);
@@ -535,7 +461,6 @@ async function buildClaudeDailyTotals(
     sessionsScanned: 0,
     cacheHits: 0,
     totalScanMs: 0,
-    walkMs: 0,
   };
   await Promise.all(
     sessions.map((s) =>
@@ -543,21 +468,16 @@ async function buildClaudeDailyTotals(
         if (s.agent !== "claude") return;
         const lastActive = Date.parse(s.lastActive);
         if (Number.isNaN(lastActive) || lastActive < cutoff) return;
-        let mtimeMs: number | undefined;
+        let snapshot: Stats;
         try {
-          const st = await stat(s.source);
-          mtimeMs = st.mtimeMs;
+          snapshot = await stat(s.source);
         } catch {
           return;
         }
         agg.sessionsScanned++;
-        const wasCacheHit = (() => {
-          const c = claudeDailyCache.get(s.source);
-          return c?.mtimeMs === mtimeMs;
-        })();
-        if (wasCacheHit) agg.cacheHits++;
+        if (sameClaudeSnapshot(claudeDailyCache.get(s.source)?.snapshot, snapshot)) agg.cacheHits++;
         const scanStart = performance.now();
-        const buckets = await scanClaudeDailyBuckets(s.source, mtimeMs);
+        const buckets = await scanClaudeDailyBuckets(s.source, snapshot);
         agg.totalScanMs += performance.now() - scanStart;
         for (const [date, b] of buckets) {
           totals.set(date, (totals.get(date) ?? 0) + b.messages);
@@ -568,7 +488,6 @@ async function buildClaudeDailyTotals(
       }),
     ),
   );
-  agg.walkMs = performance.now() - startMs - agg.totalScanMs;
   logAggregate("dailyTotals", performance.now() - startMs, agg);
   return { totals, sessionsByDate };
 }
