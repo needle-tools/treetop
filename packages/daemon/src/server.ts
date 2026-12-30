@@ -10212,6 +10212,12 @@ const server = Bun.serve<TermWsData, never>({
           else if (typeof v === "string") patch[k] = v;
         }
         const updated = await workspace.patchPrefs(patch);
+        if (url.searchParams.get("return") === "minimal") {
+          return new Response(null, {
+            status: 204,
+            headers: { ...CORS, ...serverTimingHeaders(performance.now() - requestStartedAt) },
+          });
+        }
         return json(updated);
       }
 

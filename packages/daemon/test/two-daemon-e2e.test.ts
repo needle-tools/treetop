@@ -290,6 +290,22 @@ suite("two-daemon e2e — local daemon reverse-proxies a real remote daemon", ()
     for (const d of tmps) await rm(d, { recursive: true, force: true }).catch(() => {});
   });
 
+  test("minimal preference writes persist locally without returning or changing other settings", async () => {
+    const url = `http://127.0.0.1:${localPort}/api/prefs`;
+    const patch = (suffix: string, value: Record<string, string>) => fetch(url + suffix, {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(value),
+    });
+    const initial = { "supergit:openSessions": JSON.stringify({ project: [] }) };
+    expect(await (await patch("", initial)).json()).toMatchObject(initial);
+    const scroll = { "supergit:scrollY": "740" };
+    const ack = await patch("?return=minimal", scroll);
+    expect(ack.status).toBe(204);
+    expect(await ack.text()).toBe("");
+    expect(await (await fetch(url)).json()).toMatchObject({ ...initial, ...scroll });
+    const remote = await fetch(`http://127.0.0.1:${remotePort}/api/prefs`);
+    expect(await remote.json()).not.toHaveProperty("supergit:scrollY");
+  });
+
   test("the remote repo is NOT in the local daemon's own repo list", async () => {
     // Proves the next test's hit really came over the proxy, not from the
     // local daemon happening to know the repo.

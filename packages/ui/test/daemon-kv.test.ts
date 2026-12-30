@@ -191,4 +191,39 @@ describe("DaemonKVStore writes", () => {
       "supergit:notesHidden": "true",
     });
   });
+
+  test("a slow scroll write coalesces later offsets without delaying unrelated changes", async () => {
+    const calls = stubFetch({});
+    await initDaemonKV();
+    const first = Promise.withResolvers<void>();
+    const send = globalThis.fetch;
+    let writing = false;
+    globalThis.fetch = (async (input, init) => {
+      const response = await send(input, init);
+      if (!writing) {
+        writing = true;
+        await first.promise;
+      }
+      return response;
+    }) as typeof fetch;
+    const kv = getDaemonKV();
+    const patches = () => calls.filter(c => c.method === "PATCH");
+    try {
+      kv.setItem("supergit:scrollY", "1");
+      await Bun.sleep(350);
+      kv.setItem("supergit:scrollY", "2");
+      kv.setItem("supergit:foldedRows", "[1]");
+      await Bun.sleep(350);
+      kv.setItem("supergit:scrollY", "3");
+      kv.setItem("supergit:scrollX:project", "48");
+      await Bun.sleep(350);
+      expect(patches().map(c => c.body)).toEqual([
+        { "supergit:scrollY": "1" }, { "supergit:foldedRows": "[1]" },
+      ]);
+    } finally { first.resolve(); }
+    await Bun.sleep(10);
+    expect(patches()).toHaveLength(3);
+    expect(patches()[2]!.body).toEqual({ "supergit:scrollY": "3", "supergit:scrollX:project": "48" });
+    expect(patches().every(c => c.url.endsWith("/api/prefs?return=minimal"))).toBe(true);
+  });
 });

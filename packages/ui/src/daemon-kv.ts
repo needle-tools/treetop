@@ -42,6 +42,7 @@ class DaemonKVStore implements KVStore {
   private cache: Record<string, string>;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingPatch: Record<string, string> = {};
+  private savingScroll = false;
 
   constructor(initial: Record<string, string>) {
     this.cache = { ...initial };
@@ -65,14 +66,36 @@ class DaemonKVStore implements KVStore {
     if (this.flushTimer) return;
     this.flushTimer = setTimeout(() => {
       this.flushTimer = null;
-      const patch = this.pendingPatch;
-      this.pendingPatch = {};
-      fetch(apiUrl("/api/prefs"), {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(patch),
-      }).catch(() => {});
+      this.flush();
     }, 300);
+  }
+
+  private flush(): void {
+    // Keep only the latest offset per strip while the daemon is still
+    // saving a previous scroll. Other settings keep their usual debounce.
+    const patch: Record<string, string> = {};
+    let hasScroll = false;
+    for (const [key, value] of Object.entries(this.pendingPatch)) {
+      if (key === "supergit:scrollY" || key.startsWith("supergit:scrollX:")) {
+        if (this.savingScroll) continue;
+        hasScroll = true;
+      }
+      patch[key] = value;
+      delete this.pendingPatch[key];
+    }
+    if (!Object.keys(patch).length) return;
+    if (hasScroll) this.savingScroll = true;
+    fetch(apiUrl("/api/prefs?return=minimal"), {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    }).catch(() => {
+      // Fetch tracking reports failures. The local mirror remains current.
+    }).finally(() => {
+      if (!hasScroll) return;
+      this.savingScroll = false;
+      if (!this.flushTimer) this.flush();
+    });
   }
 }
 
