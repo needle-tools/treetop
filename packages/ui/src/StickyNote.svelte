@@ -1,5 +1,6 @@
 <script lang="ts" context="module">
   import { appMarkdown } from "./markdown-code";
+  import { observePaperRange } from "./col-visibility";
   import type { NoteSave, NoteShape, NoteLinkTargetShape as LinkTarget } from "./notes-counts";
   export type { NoteShape, LinkTarget };
   export type AttachmentKind = NonNullable<NoteShape["kind"]>;
@@ -2386,19 +2387,28 @@
     if (paperReadingPosition?.body === body) node.scrollTop = paperReadingPosition.top;
     paperReadingPosition = undefined;
     let observer: ResizeObserver | undefined;
+    let stopRange: (() => void) | undefined;
+    let nearby = false;
     let capped = false;
     function sync() {
-      node.classList.toggle("sticky-body-capped", capped && !node.scrollTop);
+      node.classList.toggle("sticky-body-capped", capped && !nearby && !node.scrollTop);
     }
     function disconnect() {
       observer?.disconnect();
+      stopRange?.();
+      stopRange = undefined;
       node.removeEventListener("scroll", sync);
     }
     function observe(text: string) {
       disconnect();
       capped = false;
+      nearby = false;
       sync();
       if (text.length < 1000) return;
+      stopRange = observePaperRange(node, visible => {
+        nearby = visible;
+        sync();
+      });
       observer ??= new ResizeObserver(([entry]) => {
         if (!entry?.contentRect.height) return;
         // Match the paper's 50vh cap. An edit starts with natural sizing.
@@ -2490,9 +2500,9 @@
         class="sticky-textarea"
         bind:value={draft}
         placeholder="Write something… markdown OK. Type @ to link a session or commit. Enter saves, Shift+Enter newline, Esc reverts."
-        on:keydown={(e) => onKey(e, "note")}
-        on:paste={(e) => onTextareaPaste(e, "note")}
-        on:input={() => onTextareaInput("note")}
+        onkeydown={(e) => onKey(e, "note")}
+        onpaste={(e) => onTextareaPaste(e, "note")}
+        oninput={() => onTextareaInput("note")}
         use:autosize
       ></textarea>
     {:else}
@@ -2501,9 +2511,9 @@
         class="sticky-textarea"
         bind:value={openAttachmentDraft}
         placeholder="Write something… markdown OK. Type @ to link a session or commit. Enter saves, Shift+Enter newline, Esc reverts."
-        on:keydown={(e) => onKey(e, "attachment")}
-        on:paste={(e) => onTextareaPaste(e, "attachment")}
-        on:input={() => onTextareaInput("attachment")}
+        onkeydown={(e) => onKey(e, "attachment")}
+        onpaste={(e) => onTextareaPaste(e, "attachment")}
+        oninput={() => onTextareaInput("attachment")}
         use:autosize
       ></textarea>
     {/if}
@@ -2569,14 +2579,15 @@
           title="View attachment"
           style:--stack-index={j}
           style:--stack-count={visualParts.length}
-          on:dragstart={(e) => {
+          ondragstart={(e) => {
             if (interactive)
               onInlineAttachmentDragStart(e, visual.raw, visual.attachment);
           }}
-          on:click|stopPropagation={() => {
+          onclick={(event) => {
+            event.stopPropagation();
             if (interactive) activateAttachment(visual.raw, visual.attachment);
           }}
-          on:dblclick|stopPropagation
+          ondblclick={(event) => event.stopPropagation()}
         >
           {@render attachmentPreview(visual.attachment, "stack")}
         </button>
@@ -2640,7 +2651,7 @@
           draggable={mode === "media" ? "true" : "false"}
           loading="lazy"
           decoding="async"
-          on:error={() => markAttachmentMissing(attachment.path)}
+          onerror={() => markAttachmentMissing(attachment.path)}
         />
       </span>
     {/if}
@@ -2742,9 +2753,9 @@
             role="link"
             tabindex="-1"
             title={`Open ${url}`}
-            on:mousedown|stopPropagation
-            on:click|stopPropagation={() => openUrl(url)}
-            on:keydown={(e) => {
+            onmousedown={(event) => event.stopPropagation()}
+            onclick={(event) => { event.stopPropagation(); openUrl(url); }}
+            onkeydown={(e) => {
               if (e.key === "Enter") openUrl(url);
             }}
           >
@@ -2784,11 +2795,11 @@
     : isLink
       ? "Sticky link"
       : "Sticky note"}
-  on:mousedown={() => dispatch("focus", { id: note.id })}
-  on:dragover={onNoteDragOver}
-  on:drop={onNoteDrop}
-  on:dragleave={onNoteDragLeave}
-  on:dblclick={() => {
+  onmousedown={() => dispatch("focus", { id: note.id })}
+  ondragover={onNoteDragOver}
+  ondrop={onNoteDrop}
+  ondragleave={onNoteDragLeave}
+  ondblclick={() => {
     if (editing || isEmoji) return;
     if (note.kind === "link" && note.target?.type === "command") {
       editCommandTarget(note.target);
@@ -2802,7 +2813,7 @@
     role="toolbar"
     tabindex="-1"
     aria-label="Note actions"
-    on:mousedown={onMouseDownHeader}
+    onmousedown={onMouseDownHeader}
     title="Drag to move"
   >
     {#if !editing && !isLink && !isEmoji && !isDetachedAttachment}
@@ -2821,10 +2832,10 @@
              action under the cursor avoids a wasted aim. -->
         <button
           class="sticky-btn primary"
-          on:click={saveEdit}
+          onclick={saveEdit}
           title="Save (Enter)">Save</button
         >
-        <button class="sticky-btn" on:click={cancelEdit} title="Cancel (Esc)"
+        <button class="sticky-btn" onclick={cancelEdit} title="Cancel (Esc)"
           >Cancel</button
         >
       {:else if editing && isLink}
@@ -2837,7 +2848,7 @@
         {#if !isEmoji}
           <button
             class="sticky-btn"
-            on:click={() => void copyNote()}
+            onclick={() => void copyNote()}
             title={copied
               ? "Copied"
               : note.kind === "link" && note.target?.type === "command"
@@ -2856,11 +2867,11 @@
           <button
             class="sticky-btn"
             class:active={isSecret}
-            on:click={toggleSecret}
-            on:mouseenter={onSecretToggleEnter}
-            on:mouseleave={onSecretToggleLeave}
-            on:focus={onSecretToggleEnter}
-            on:blur={onSecretToggleLeave}
+            onclick={toggleSecret}
+            onmouseenter={onSecretToggleEnter}
+            onmouseleave={onSecretToggleLeave}
+            onfocus={onSecretToggleEnter}
+            onblur={onSecretToggleLeave}
             title={isSecret
               ? "Secret note — hover to peek, click to reveal permanently"
               : "Hide body (secret note)"}
@@ -2870,7 +2881,7 @@
         {/if}
         <button
           class="sticky-btn"
-          on:click={() => {
+          onclick={() => {
             if (note.kind === "link" && note.target?.type === "command") {
               editCommandTarget(note.target);
               return;
@@ -2887,7 +2898,7 @@
         <button
           class="sticky-btn danger"
           class:confirming={confirmingDelete}
-          on:click={onDeleteClick}
+          onclick={onDeleteClick}
           title={confirmingDelete
             ? "Click to cancel — note will delete in 2 seconds"
             : "Delete (3-second grace; click again to cancel)"}
@@ -2906,13 +2917,14 @@
       class:sticky-emoji-glyph-app={isAppIconBody}
       class:sticky-emoji-glyph-sticker={bodySticker !== null}
       style="font-size: calc({EMOJI_STICKER_BASE_PX}px * {emojiScale})"
-      on:mousedown={onMouseDownHeader}
-      on:click|stopPropagation={() => {
+      onmousedown={onMouseDownHeader}
+      onclick={(event) => {
+        event.stopPropagation();
         if (shouldRenderMissingSticker) {
           showUnknownStickerDetails = !showUnknownStickerDetails;
         }
       }}
-      on:dblclick|stopPropagation={cycleEmojiScale}
+      ondblclick={(event) => { event.stopPropagation(); cycleEmojiScale(); }}
       title={shouldRenderMissingSticker
         ? `Missing sticker: ${note.body}`
         : "Drag to move — double-click to resize"}
@@ -2939,7 +2951,7 @@
     {/if}
     <button
       class="sticky-emoji-delete sticky-btn danger"
-      on:click={onDeleteClick}
+      onclick={onDeleteClick}
       title={confirmingDelete ? "Click to cancel" : "Delete"}
       aria-label={confirmingDelete ? "Cancel pending delete" : "Delete"}
       >{confirmingDelete ? "■" : "×"}</button
@@ -2978,7 +2990,7 @@
         <span class="sticky-action-anchor">
           <button
             class="sticky-btn tiny"
-            on:click={() =>
+            onclick={() =>
               (pickerMode = pickerMode === "move" ? null : "move")}
             class:active={pickerMode === "move"}
             title="Move this note to another repo/worktree">move to</button
@@ -3005,7 +3017,7 @@
         <span class="sticky-action-anchor">
           <button
             class="sticky-btn tiny"
-            on:click={() =>
+            onclick={() =>
               (pickerMode = pickerMode === "duplicate" ? null : "duplicate")}
             class:active={pickerMode === "duplicate"}
             title="Duplicate this note to another repo/worktree (original stays)"
@@ -3057,13 +3069,13 @@
         title={note.target.type === "command"
           ? `${isCommandRunning(note.target, repos, runningCommandIds) ? "Stop" : "Run"} command`
           : "Click to open"}
-        on:mousedown|stopPropagation={onMouseDownCard}
-        on:click={onLinkBodyClick}
-        on:dblclick|stopPropagation
-        on:mouseenter={onLinkCardEnter}
-        on:mouseleave={onLinkCardLeave}
-        on:focusin={onLinkCardEnter}
-        on:focusout={onLinkCardLeave}
+        onmousedown={(event) => { event.stopPropagation(); onMouseDownCard(event); }}
+        onclick={onLinkBodyClick}
+        ondblclick={(event) => event.stopPropagation()}
+        onmouseenter={onLinkCardEnter}
+        onmouseleave={onLinkCardLeave}
+        onfocusin={onLinkCardEnter}
+        onfocusout={onLinkCardLeave}
       >
         {#if note.target.type === "command"}
           {@render commandPowerPreview(note.target, "detached")}
@@ -3130,13 +3142,13 @@
         title={isCommandAttachment(detachedAttachmentPart.attachment)
           ? `${isCommandRunning(detachedAttachmentPart.attachment.target, repos, runningCommandIds) ? "Stop" : "Run"} command`
           : "View attachment"}
-        on:mousedown={onMouseDownCard}
-        on:click={() =>
+        onmousedown={onMouseDownCard}
+        onclick={() =>
           activateAttachment(
             detachedAttachmentPart.raw,
             detachedAttachmentPart.attachment,
           )}
-        on:dblclick|stopPropagation
+        ondblclick={(event) => event.stopPropagation()}
       >
         {@render attachmentPreview(
           detachedAttachmentPart.attachment,
@@ -3152,7 +3164,7 @@
         tabindex="0"
         aria-readonly="true"
         title="Double-click to edit"
-        on:click={onBodyClick}
+        onclick={onBodyClick}
       >
         {#if bodyHidden}
           <span class="secret-veil" aria-hidden="true">
@@ -3195,8 +3207,8 @@
         class="attachment-media-scrim"
         role="presentation"
         tabindex="-1"
-        on:click={closeInlineAttachment}
-        on:keydown={onAttachmentModalKeydown}
+        onclick={closeInlineAttachment}
+        onkeydown={onAttachmentModalKeydown}
       >
         <!-- svelte-ignore a11y_click_events_have_key_events -->
         <div
@@ -3213,8 +3225,8 @@
           aria-modal="true"
           aria-label="Attachment"
           tabindex="-1"
-          on:click|stopPropagation
-          on:dblclick|stopPropagation
+          onclick={(event) => event.stopPropagation()}
+          ondblclick={(event) => event.stopPropagation()}
         >
           <header class="attachment-media-head">
             <span class="attachment-media-title">
@@ -3236,7 +3248,7 @@
                 aria-label={isCommandAttachment(openPart.attachment)
                   ? "Copy command"
                   : "Copy attachment"}
-                on:click={() => void copyOpenAttachment(openPart.attachment)}
+                onclick={() => void copyOpenAttachment(openPart.attachment)}
                 >{copied ? "✓" : "⧉"}</button
               >
               <button
@@ -3248,7 +3260,7 @@
                 aria-label={isCommandAttachment(openPart.attachment)
                   ? "Edit command in toolbar"
                   : "Edit attachment"}
-                on:click={() =>
+                onclick={() =>
                   editOpenAttachment(openPart.raw, openPart.attachment)}
                 >✎</button
               >
@@ -3263,7 +3275,7 @@
                 aria-label={confirmingAttachmentDeleteRaw === openPart.raw
                   ? "Cancel pending attachment delete"
                   : "Delete attachment"}
-                on:click={() => deleteOpenAttachment(openPart.raw)}
+                onclick={() => deleteOpenAttachment(openPart.raw)}
                 >{confirmingAttachmentDeleteRaw === openPart.raw
                   ? "■"
                   : "×"}</button
@@ -3275,7 +3287,7 @@
                 class="attachment-media-nav"
                 aria-label="Previous attachment"
                 title="Previous attachment"
-                on:click={() => openAttachmentByStep(-1)}
+                onclick={() => openAttachmentByStep(-1)}
               >
                 <ChevronIcon kind="navigation" direction="left" />
               </button>
@@ -3284,7 +3296,7 @@
                 class="attachment-media-nav"
                 aria-label="Next attachment"
                 title="Next attachment"
-                on:click={() => openAttachmentByStep(1)}
+                onclick={() => openAttachmentByStep(1)}
               >
                 <ChevronIcon kind="navigation" />
               </button>
@@ -3296,7 +3308,7 @@
               type="button"
               class="sticky-btn tiny"
               title="Close"
-              on:click={closeInlineAttachment}>×</button
+              onclick={closeInlineAttachment}>×</button
             >
           </header>
 
@@ -3318,19 +3330,19 @@
                     bind:this={attachmentTextareaEl}
                     class="attachment-textarea"
                     bind:value={openAttachmentDraft}
-                    on:keydown={(e) => onKey(e, "attachment")}
+                    onkeydown={(e) => onKey(e, "attachment")}
                     use:autosize
                   ></textarea>
                   <footer class="attachment-text-editor-footer">
                     <button
                       type="button"
                       class="sticky-btn primary"
-                      on:click={mergeOpenTextAttachment}>merge in</button
+                      onclick={mergeOpenTextAttachment}>merge in</button
                     >
                     <button
                       type="button"
                       class="sticky-btn"
-                      on:click={closeInlineAttachment}>Cancel</button
+                      onclick={closeInlineAttachment}>Cancel</button
                     >
                   </footer>
                 </div>
@@ -3344,12 +3356,12 @@
                       <button
                         type="button"
                         class="sticky-btn primary"
-                        on:click={saveOpenNoteAttachment}>Save</button
+                        onclick={saveOpenNoteAttachment}>Save</button
                       >
                       <button
                         type="button"
                         class="sticky-btn"
-                        on:click={closeInlineAttachment}>Cancel</button
+                        onclick={closeInlineAttachment}>Cancel</button
                       >
                     </footer>
                   </div>
@@ -3366,7 +3378,7 @@
                       role="textbox"
                       tabindex="0"
                       aria-readonly="true"
-                      on:click={onBodyClick}
+                      onclick={onBodyClick}
                     >
                       {@render renderedNoteBody(
                         noteParts,
@@ -3380,7 +3392,7 @@
                         type="button"
                         class="sticky-btn"
                         title={copied ? "Copied" : "Copy note"}
-                        on:click={() => {
+                        onclick={() => {
                           if (openPart.attachment.kind === "note") {
                             void copyNoteBody(openPart.attachment.body);
                           }
@@ -3390,7 +3402,7 @@
                         type="button"
                         class="sticky-btn"
                         title="Edit"
-                        on:click={() => {
+                        onclick={() => {
                           if (openPart.attachment.kind === "note") {
                             startOpenNoteAttachmentEdit(openPart.attachment);
                           }
@@ -3416,8 +3428,8 @@
       style:top="{previewTop}px"
       style:left="{previewLeft}px"
       aria-hidden="true"
-      on:mouseenter={onPreviewPanelEnter}
-      on:mouseleave={onLinkCardLeave}
+      onmouseenter={onPreviewPanelEnter}
+      onmouseleave={onLinkCardLeave}
     >
       <ChatPreview
         items={previewItems}

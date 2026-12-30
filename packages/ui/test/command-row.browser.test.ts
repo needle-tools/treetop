@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { chromium } from "playwright-core";
+import { chromium, webkit } from "playwright-core";
 import { createServer } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 
@@ -519,6 +519,18 @@ test("standalone notes preserve Zen spacing and reader position and refresh ment
           return original.call(this, type, listener, ...args);
         };
       }
+      // Count direct interaction listeners on mounted note controls only.
+      // Shared document handlers and detached elements do not count.
+      const direct = new WeakMap();
+      const add = Element.prototype.addEventListener;
+      Element.prototype.addEventListener = function(type, ...args) {
+        if (type === "click" || type === "dblclick" || type === "mousedown") {
+          direct.set(this, (direct.get(this) ?? 0) + 1);
+        }
+        return add.call(this, type, ...args);
+      };
+      window.noteListeners = () => [...document.querySelectorAll(".sticky, .sticky *")]
+        .reduce((sum, node) => sum + (direct.get(node) ?? 0), 0);
       window.sanitized = 0;
       DOMPurify.addHook("beforeSanitizeElements", () => window.sanitized++);
       mount(Harness, { target: document.getElementById("app") });
@@ -559,7 +571,10 @@ test("standalone notes preserve Zen spacing and reader position and refresh ment
     await server.listen();
     const address = server.httpServer!.address();
     assert(address && typeof address !== "string");
-    browser = await chromium.launch({ channel: process.platform === "win32" ? "msedge" : "chrome" });
+    const engine = process.env.TREETOP_TEST_BROWSER ?? "chromium";
+    assert(engine === "chromium" || engine === "webkit");
+    browser = engine === "webkit" ? await webkit.launch({ headless: true })
+      : await chromium.launch({ channel: process.platform === "win32" ? "msedge" : "chrome" });
     const page = await browser.newPage();
     page.setDefaultTimeout(6000);
     await page.route("**/api/**", route => route.fulfill({ json: [] }));
@@ -584,6 +599,9 @@ test("standalone notes preserve Zen spacing and reader position and refresh ment
     const paper = page.locator('[data-note-id="paper"]');
     await paper.getByText("@Chat 0").waitFor({ timeout: 5000 });
     assert.equal(await page.evaluate(() => (window as any).keyListeners.size), 0);
+    const direct = await page.evaluate(() => (window as any).noteListeners());
+    console.info("Direct note interaction listeners", direct);
+    assert(direct <= await page.locator(".sticky").count(), "Note controls installed individual interaction handlers");
     const count = await page.evaluate(() => (window as any).sanitized);
     assert(count > 0);
     assert.equal(await page.locator(".command-power-state").textContent(), "OFF");
@@ -606,9 +624,18 @@ test("standalone notes preserve Zen spacing and reader position and refresh ment
     body = await page.evaluate(() => (window as any).attachment);
     await page.getByText("Refresh notes").dispatchEvent("click");
     await paper.locator(".sticky-detached-note").dispatchEvent("click");
-    await page.locator(".attachment-media-modal").waitFor();
+    const modal = page.locator(".attachment-media-modal");
+    await modal.waitFor();
+    // The modal is portaled outside the mount root. A click inside must
+    // stop before the backdrop, while the actual close action still works.
+    await modal.locator(".attachment-media-title").dispatchEvent("click");
+    assert(await modal.isVisible());
+    await modal.getByTitle("Close", { exact: true }).dispatchEvent("click");
+    await modal.waitFor({ state: "detached" });
+    await paper.locator(".sticky-detached-note").dispatchEvent("click");
+    await modal.waitFor();
     await page.keyboard.press("Escape");
-    await page.locator(".attachment-media-modal").waitFor({ state: "detached" });
+    await modal.waitFor({ state: "detached" });
     assert.equal(await page.evaluate(() => (window as any).keyListeners.size), 0);
 
     const margins = await page.evaluate(async () => {
@@ -637,10 +664,6 @@ test("standalone notes preserve Zen spacing and reader position and refresh ment
     await page.getByText("Refresh notes").dispatchEvent("click");
     const content = paper.locator(".sticky-body");
     await content.getByText("Checklist").waitFor();
-    await page.waitForFunction(() => {
-      const body = document.querySelector('[data-note-id="paper"] .sticky-body');
-      return body && getComputedStyle(body).contentVisibility === "auto";
-    });
     const dimensions = await content.evaluate(async (el) => {
       const row = document.querySelector<HTMLElement>("[data-wt-row]")!;
       const settle = async () => {
@@ -652,6 +675,16 @@ test("standalone notes preserve Zen spacing and reader position and refresh ment
       window.scrollTo(0, 10000);
       await settle();
       const cappedHeight = el.clientHeight;
+      const far = getComputedStyle(el).contentVisibility;
+      // Return to one screen below the paper. Its text must be laid out
+      // before a fling brings the still-offscreen paper back into view.
+      window.scrollBy(0, el.getBoundingClientRect().bottom + innerHeight);
+      await settle();
+      const approaching = {
+        offscreen: el.getBoundingClientRect().bottom < 0,
+        visibility: getComputedStyle(el).contentVisibility,
+        height: el.clientHeight,
+      };
       window.scrollTo(0, 0);
       await settle();
       el.scrollTop = 90;
@@ -664,7 +697,11 @@ test("standalone notes preserve Zen spacing and reader position and refresh ment
       await settle();
       const after = [el.clientHeight, el.scrollHeight, el.scrollTop, row.style.marginBottom];
       document.body.style.minHeight = "";
-      return { originalHeight, cappedHeight, before, away, after };
+      return { originalHeight, cappedHeight, far, approaching, before, away, after };
+    });
+    assert.equal(dimensions.far, "auto");
+    assert.deepEqual(dimensions.approaching, {
+      offscreen: true, visibility: "visible", height: dimensions.originalHeight,
     });
     assert.equal(dimensions.cappedHeight, dimensions.originalHeight);
     assert.equal(dimensions.before[2], 90, JSON.stringify(dimensions));
