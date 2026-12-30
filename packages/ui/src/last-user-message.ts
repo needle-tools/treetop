@@ -258,21 +258,33 @@ function createMessageCheckpoint<T>(summarize: (messages: readonly Message[], pr
 }
 
 export function createSessionActivityTracker() {
-  const track = createMessageCheckpoint<{ sampled: number; latest?: string }>((messages, prefix) => {
+  const track = createMessageCheckpoint<{ sampled: number; latest?: string; latestConversationMs: number }>((messages, prefix) => {
     let sampled = prefix?.sampled ?? 0;
+    let latest = prefix?.latest;
+    let latestMs = latest ? Date.parse(latest) : -Infinity;
+    let latestConversationMs = prefix?.latestConversationMs ?? -Infinity;
     for (const message of messages) {
       if (message.role !== "user" && message.role !== "assistant") continue;
+      // Summary freshness considers even empty assistant records. The
+      // activity indicator excludes them and also accepts an indexed time.
+      const ms = message.timestamp ? Date.parse(message.timestamp) : NaN;
+      if (ms > latestConversationMs) latestConversationMs = ms;
+      if (ms > latestMs && message.blocks.length) {
+        latestMs = ms;
+        latest = message.timestamp;
+      }
       if (message.blocks.some(block =>
         (block.type === "text" || block.type === "marker") && block.text?.trim()
       )) sampled++;
     }
-    return { sampled, latest: latestSessionMessageActivityIso(messages, prefix?.latest) };
+    return { sampled, latest, latestConversationMs };
   });
   return (messages: readonly Message[], indexed?: string) => {
-    const { sampled, latest } = track(messages);
+    const { sampled, latest, latestConversationMs } = track(messages);
     const indexedMs = indexed ? Date.parse(indexed) : NaN;
     return {
       sampled,
+      latestConversationMs,
       latest: Number.isFinite(indexedMs) && (!latest || indexedMs >= Date.parse(latest)) ? indexed : latest,
     };
   };

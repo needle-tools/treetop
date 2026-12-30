@@ -1,3 +1,4 @@
+import { createSessionActivityTracker } from "../src/last-user-message";
 import { test, expect, describe } from "bun:test";
 import {
   shouldCancelBackgroundSummary,
@@ -106,10 +107,20 @@ describe("shouldCancelBackgroundSummary", () => {
   });
 });
 
- test("summary freshness follows conversation timestamps across sliding transcript windows", () => {
+test("summary freshness follows conversation timestamps across sliding transcript windows", () => {
+  const track = createSessionActivityTracker();
   const summary = "2026-11-30T11:01:25Z";
-  expect(isSessionSummaryOutdated(summary, false, [{role: "user", timestamp: "2026-12-02T06:43:44Z"}])).toBe(true);
-  expect(isSessionSummaryOutdated(summary, false, [{role: "assistant", timestamp: "2026-11-30T10:00:00Z"}])).toBe(false);
-  expect(isSessionSummaryOutdated(summary, true, [])).toBe(true);
-  expect(isSessionSummaryOutdated(summary, false, [{role: "tool", timestamp: "2026-12-02T06:43:44Z"}])).toBe(false);
- });
+  const recent = "2026-12-02T06:43:44Z";
+  const old = "2026-11-30T10:00:00Z";
+  const rows = Array.from({ length: 256 }, () => ({ role: "assistant", timestamp: old, blocks: [] }));
+  const user = { role: "user", timestamp: recent, blocks: [] };
+  const tool = { role: "tool", timestamp: recent, blocks: [] };
+  const outdated = (messages: typeof rows, stale = false) =>
+    isSessionSummaryOutdated(summary, stale, track(messages, recent).latestConversationMs);
+  expect(outdated([user, ...rows])).toBe(true);
+  expect(outdated(rows)).toBe(false);
+  expect(outdated([], true)).toBe(true);
+  expect(outdated([...rows, tool])).toBe(false);
+  expect(outdated([...rows, { ...user, role: "assistant" }])).toBe(true);
+  expect(outdated([{ ...user, timestamp: "invalid" }, ...rows])).toBe(false);
+});

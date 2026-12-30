@@ -784,7 +784,7 @@
   $: activity = trackActivity(session?.messages ?? [], indexedLastMessageIso ?? session?.endedAt);
   $: currentSampledCount = activity.sampled;
   $: shouldShowRefresh = !!summarySnippet && isSessionSummaryOutdated(
-    summaryGeneratedAt, summaryReportedStale, session?.messages ?? [],
+    summaryGeneratedAt, summaryReportedStale, activity.latestConversationMs,
   );
   /** True while a Refresh summary stream is running in-place
    *  (chip-driven, no dialog). Drives the chip label/disabled
@@ -6630,7 +6630,7 @@
               type="button"
               class="tui-summary-refresh"
               title={summaryModel
-                ? `Refresh summary (${messagesSinceSummary} new messages since last) with ${summaryModel}`
+                ? `Refresh summary with ${summaryModel}`
                 : "Refresh summary"}
               on:click={() => void summarizeFromChip()}
               aria-label="Refresh summary"

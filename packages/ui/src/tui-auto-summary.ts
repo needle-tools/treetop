@@ -64,13 +64,10 @@ export function shouldCancelBackgroundSummary(i: {
 export function isSessionSummaryOutdated(
   generatedAt: string | undefined,
   stale: boolean,
-  messages: readonly { role: string; timestamp?: string }[],
+  latestConversationMs: number,
 ): boolean {
   if (stale) return true;
   const generated = Date.parse(generatedAt ?? "");
   if (!Number.isFinite(generated)) return true;
-  return messages.some(message =>
-    (message.role === "user" || message.role === "assistant") &&
-    Date.parse(message.timestamp ?? "") > generated,
-  );
+  return latestConversationMs > generated;
 }
